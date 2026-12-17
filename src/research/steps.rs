@@ -27,6 +27,7 @@ const COMPACT: &str = include_str!("../../include/research/compact.txt");
 pub struct Reply {
     pub value: Json,
     pub prompt_tokens: Option<u64>,
+    pub cached: Option<u64>, // prompt tokens the server already had from an earlier step
     pub bytes: usize, // size of what was sent, to correct the token guess
 }
 
@@ -58,6 +59,7 @@ impl Brain for Engine {
             let bytes = req.dump().len();
             let mut text = String::new();
             let mut prompt = None;
+            let mut cached = None;
             let tap = &mut self.tap;
             let r = api::chat_stream(&self.ep, &req, cancel.clone(), |d| {
                 if let Some(t) = tap.as_mut() {
@@ -65,7 +67,10 @@ impl Brain for Engine {
                 }
                 match d {
                     api::Delta::Content(s) => text.push_str(&s),
-                    api::Delta::Done { stats, .. } => prompt = stats.prompt,
+                    api::Delta::Done { stats, .. } => {
+                        prompt = stats.prompt;
+                        cached = stats.cached;
+                    }
                     api::Delta::Reasoning(_) | api::Delta::Progress { .. } => {}
                 }
             });
@@ -79,7 +84,7 @@ impl Brain for Engine {
                     last = e;
                 }
                 Ok(()) => match find_json(&text) {
-                    Some(v) if fits(&v, schema) => return Ok(Reply { value: v, prompt_tokens: prompt, bytes }),
+                    Some(v) if fits(&v, schema) => return Ok(Reply { value: v, prompt_tokens: prompt, cached, bytes }),
                     _ => last = format!("not JSON for the schema: {}", text.chars().take(200).collect::<String>()),
                 },
             }

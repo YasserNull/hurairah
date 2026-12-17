@@ -368,6 +368,10 @@ impl<'a> Run<'a> {
         match r {
             Ok((v, reply)) => {
                 self.fails = 0;
+                // how much of each prompt the engine had cached: the check that the stable start works
+                if let Some(p) = reply.prompt_tokens {
+                    self.log("prompt", &format!("{} tokens, {} cached", p, reply.cached.unwrap_or(0)));
+                }
                 if let Some(p) = reply.prompt_tokens {
                     self.tokens.calibrate(reply.bytes, p);
                 }

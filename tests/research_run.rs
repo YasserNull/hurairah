@@ -56,7 +56,7 @@ struct FakeBrain {
 }
 
 fn reply(v: &str) -> Result<Reply, String> {
-    Ok(Reply { value: json::parse(v).unwrap(), prompt_tokens: None, bytes: 0 })
+    Ok(Reply { value: json::parse(v).unwrap(), prompt_tokens: None, cached: None, bytes: 0 })
 }
 
 impl Brain for FakeBrain {

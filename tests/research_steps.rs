@@ -18,7 +18,7 @@ impl Brain for Script {
     fn ask(&mut self, name: &str, _system: &str, user: &str, _schema: &Json, _c: &Arc<AtomicBool>) -> Result<Reply, String> {
         self.asked.push((name.to_string(), user.to_string()));
         let r = self.replies.remove(0);
-        Ok(Reply { value: json::parse(r).unwrap(), prompt_tokens: Some(100), bytes: user.len() })
+        Ok(Reply { value: json::parse(r).unwrap(), prompt_tokens: Some(100), cached: None, bytes: user.len() })
     }
 }
 

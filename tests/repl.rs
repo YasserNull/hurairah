@@ -205,7 +205,7 @@ fn research_model_part_follows_each_step() {
     m.on("rank", &Delta::Content("x".into()));
     assert!(m.part().starts_with("model rank: writing ~1 tok"));
     m.on("rank", &Delta::Done { finish: None, stats: Stats { prompt: Some(500), tokens: Some(5), ..Default::default() } });
-    assert_eq!(m.totals(), "model: 2 steps · read 4500 tok · wrote 35 tok");
+    assert_eq!(m.totals(), "model: 2 steps · read 4500 tok (+200 cached, 4%) · wrote 35 tok");
     assert_eq!(m.part(), "");
 }
 

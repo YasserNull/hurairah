@@ -327,6 +327,7 @@ pub struct ModelLive {
     pub last: Option<(Option<f64>, Option<f64>)>, // the last step's reading and writing speed
     pub steps: u64,                            // steps finished
     pub read: u64,                             // prompt tokens read, over all steps (cached ones left out)
+    pub cached: u64,                           // prompt tokens the server had cached, over all steps
     pub wrote: u64,                            // tokens written, over all steps
 }
 
@@ -351,6 +352,7 @@ impl ModelLive {
                 let wrote = stats.tokens.unwrap_or(self.chunks);
                 self.steps += 1;
                 self.read += stats.read().unwrap_or(0);
+                self.cached += stats.cached.unwrap_or(0);
                 self.wrote += wrote;
                 let ws = stats.write_per_s.or_else(|| rate(wrote, stats.write_ms? / 1000.0)).or_else(|| rate(wrote, secs).filter(|_| secs >= 0.2)); // too short to time from here
                 self.last = Some((stats.read_per_s, ws));
@@ -394,7 +396,11 @@ impl ModelLive {
 
     // the line after a research: what the model did over all of it
     pub fn totals(&self) -> String {
-        let mut t = format!("model: {} step{} · read {} tok · wrote {} tok", self.steps, if self.steps == 1 { "" } else { "s" }, self.read, self.wrote);
+        let mut t = format!("model: {} step{} · read {} tok", self.steps, if self.steps == 1 { "" } else { "s" }, self.read);
+        if self.cached > 0 {
+            t.push_str(&format!(" (+{} cached, {}%)", self.cached, self.cached * 100 / (self.read + self.cached)));
+        }
+        t.push_str(&format!(" · wrote {} tok", self.wrote));
         if let Some((r, w)) = self.last {
             if let Some(r) = r {
                 t.push_str(&format!(" · last read {}", speed(r)));
