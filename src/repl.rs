@@ -1175,7 +1175,7 @@ impl Repl {
         let (question, st) = match arg {
             ResearchArg::Help => {
                 out(&format!(
-                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\nctrl+c stops it and shows what was found so far{}\n",
+                    "{}/research <question>   research the web from a to-do list the model writes and keeps changing, until the answer\n                        is found and checked, its budget is spent, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\nctrl+c stops it and shows what was found so far{}\n",
                     d, self.idle_minutes, r
                 ));
                 return Step::Idle;

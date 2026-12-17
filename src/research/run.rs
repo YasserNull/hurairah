@@ -1,13 +1,15 @@
-// The research loop. Code holds the clock, the queue of links and the context; the model is asked
-// small things one at a time (see steps.rs). Everything is written to the research folder as it
-// happens, so Ctrl+C, a crash or a closed terminal leave a run that `/research continue` continues.
+// The research loop. The model writes a to-do list for the question and changes it after every step
+// (see todo.rs); code runs the steps, holds the clock, the budget, the queue of links and the context,
+// and asks the model small things one at a time (see steps.rs). Everything is written to the research
+// folder as it happens.
 //
 // It stops when:
 //   - an answer is found, every quote it cites is in its source word for word, and a separate check
 //     of the answer against those quotes passes;
-//   - no new fact was found for `idle` (60 minutes by default): the clock restarts at each new fact,
-//     so a run that keeps learning keeps going;
-//   - three rounds of new queries bring no new link;
+//   - the budget of the list's size is spent (steps run, sources opened);
+//   - no new fact was found for the size's time or `idle`, the smaller: the clock restarts at each
+//     new fact, so a run that keeps learning keeps going;
+//   - three steps in a row search and bring no new link, or the list has nothing left to try;
 //   - Ctrl+C, the disk limit, or the engine failing three times in a row.
 
 use super::bm25;

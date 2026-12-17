@@ -57,18 +57,42 @@ Without a terminal it reads one prompt or command per line: `printf 'hello\n' | 
 ## Deep research
 
 `/research <question>` searches the web and reads for as long as it takes: whole pages and the pages they link to,
-docs, PDF and EPUB books, zip and tar archives, and whole code repositories. It stops when:
+docs, PDF and EPUB books, zip and tar archives, and whole code repositories.
+
+It works from a to-do list that the model writes for the question, not from a fixed recipe. The list has a goal,
+what counts as found, a size, smaller aims, and steps with a priority, each one of: search (and read the best
+results), read (one named link), collect (names, keywords or facts later steps need), verify (a second, independent
+source), compare (weigh the notes, no reading) and answer. A step can hold sub-steps, one level deep. After every
+step the model sees what it found and changes the list: it records what the step gave, keeps new keywords, adds steps
+or sub-steps, drops ones no longer needed, and says what runs next or that the notes already answer the question.
+Code picks the next step (the one named, else the most urgent; a step runs before its sub-steps), keeps the list in
+bounds (two levels, 12 open steps, no repeats, the answer step last) and holds the budget.
+
+The size sets the budget. A simple question like `/research what is llm?` is planned as quick: one search that reads
+one or two sources, an explanation, done. A question like "have famous people spoken about X?" is planned bigger:
+first find out who X is and collect names and keywords (projects, full name), then search with them and read where
+they come up. The model may raise the size once when a step shows the question is bigger, and says why.
+
+| Size | Steps | Sources | Minutes with no new fact |
+| --- | --- | --- | --- |
+| quick | 3 | 3 | 5 |
+| normal | 10 | 15 | 20 |
+| deep | 40 | 80 | 60 |
+
+It stops when:
 
 - it has an answer whose every quote is found word for word in a saved source and a separate check agrees, or
-- no new fact has turned up for `--time` minutes (60 by default; the clock restarts with each new fact), or
-- searching again finds nothing new three times, or
+- the size's budget is spent (the notes get one last answer try first), or
+- no new fact has turned up for the size's minutes, or `--time` if that is less (the clock restarts with each new
+  fact), or
+- three steps in a row search and find no new link, or the list has nothing left to try, or
 - you press Ctrl+C, the folder passes 2 GB, or the model fails three times in a row.
 
-Your model does all of it in small steps (plan, rank results, choose where to read, take facts with quotes, answer,
-check), each a JSON answer. The JSON Schema is written at the end of the prompt, not sent as `response_format`, for
+Your model does all of it in small steps (plan, review a step, write searches, rank results, choose where to read,
+take facts with quotes, answer, check), each a JSON answer. The JSON Schema is written at the end of the prompt, not sent as `response_format`, for
 two reasons: the engine then streams the step (with `response_format` PolyStrata holds the whole reply until it ends),
-and every step's prompt starts the same way (the system prompt, then the question, what counts as found and the notes),
-so the engine reuses its prompt cache. The status line and the end line show how many prompt tokens were cached.
+and every step's prompt starts the same way (the system prompt, then the question, what counts as found and the notes;
+the to-do list comes after them, since it changes after every step), so the engine reuses its prompt cache. The status line and the end line show how many prompt tokens were cached.
 
 Reading is done mostly by code, so the model reads little:
 
@@ -80,17 +104,23 @@ Reading is done mostly by code, so the model reads little:
   picks one, and its best parts are read. Repository file lists mark the paths that match.
 - A source is left when two steps in a row on it find nothing new.
 
-While it runs, every step it takes stays on screen, and the line under them says where it is and what the model is
-doing now:
+While it runs, the to-do list prints once, then only the lines that change: a step starting (✱), done with what it
+found (✓), added (+) or dropped (✗). Every thing it does stays on screen under its step, and the line under them says
+which step runs and what the model is doing now. The list prints again, as it ended, at the end:
 
 ```
+To-do (quick): what an LLM is
+○ 1 search: what a large language model is
+○ 2 answer: answer the question from the notes
+✱ 1 search: what a large language model is
 · Searched duckduckgo "rust ownership rules" · 8 results (5 new)
 · Fetched https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html · 46 KB
   │ extract: The page lists three rules; the first one answers ...
 · Read "What is Ownership?" lines 120-160 (Rules), lines 240-275 · +3 notes
 · Downloaded PDF https://... · 3.4 MB
 · Cloned https://github.com/... · Grepped ... for owner · 12 hits
-[2:14] reading 3/5 · "What is Ownership?" · notes 4 · sources 2 │ model extract: thinking ~40 tok · 3s
+✓ 1 search: what a large language model is · a model trained on text to predict the next token
+[2:14] step 1 of 2 · reading 3/5 · "What is Ownership?" · notes 4 · sources 2 │ model extract: thinking ~40 tok · 3s
 ```
 
 The `│` lines are the model's thinking (only with `/thinking` on), the `›` lines what it writes. Between steps the status line shows the last
@@ -101,8 +131,9 @@ message with `@research` taken out. Ctrl+C stops it and shows what was found so
 far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
-question: `task.json` (the plan, the queue, the state), `notes.jsonl` (each fact with its quote and source),
-`sources/NNN/` (what was downloaded and its text), `log.jsonl`, and `report.md` with the answer and its sources.
+question: `task.json` (the to-do list, the queue, the state), `plan.md` (the to-do list, readable while it runs),
+`notes.jsonl` (each fact with its quote and source), `sources/NNN/` (what was downloaded and its text), `log.jsonl`
+(every step, and each change to the list), and `report.md` with the answer, its sources and the list as it ended.
 The answer is also added to the conversation, so you can ask about it after.
 
 Search: DuckDuckGo's HTML page by default; it sometimes refuses programs, and then `--searx` with your own SearXNG
@@ -141,7 +172,8 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
 - `src/session.rs`: saved chats for `/resume`.
-- `src/research/`: deep research: `run.rs` the loop, `steps.rs` the model's steps, `store.rs` the folder,
+- `src/research/`: deep research: `run.rs` the loop, `todo.rs` the to-do list, `steps.rs` the model's steps,
+  `store.rs` the folder,
   `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `clean.rs` (repeated lines,
   copied pages), `chunk.rs`, `bm25.rs` (which parts match the question), `url.rs`, `proc.rs`.
 - `include/system.txt`: the system prompt, built into the program. Empty means none is sent.
