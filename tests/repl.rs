@@ -1,4 +1,5 @@
-use hurairah::repl::{command, menu, Command, Edit, Editor, Item};
+use hurairah::repl::{command, menu, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use std::path::PathBuf;
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -11,8 +12,8 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None)), vec!["/think", "/new", "/exit"]);
-    assert_eq!(texts(&menu("/", &[], None)), vec!["/new", "/exit"]); // no levels: no /think
+    assert_eq!(texts(&menu("/", &levels(), None)), vec!["/think", "/research", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &[], None)), vec!["/research", "/new", "/exit"]); // no levels: no /think
     assert_eq!(texts(&menu("/e", &levels(), None)), vec!["/exit"]);
     assert!(menu("hello /", &levels(), None).is_empty());
     assert!(menu("/new x", &levels(), None).is_empty());
@@ -87,7 +88,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 2);
+    assert_eq!(ed.sel, 3);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /think needs a level: Enter fills the line, then the levels show
@@ -101,4 +102,33 @@ fn editor_menu_pick() {
     assert_eq!(ed.buf, "/think high");
     let m = menu(&ed.buf, &lv, None);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/think high".into()));
+}
+
+#[test]
+fn research_command() {
+    let ask = |q: &str| Some(Command::Research(ResearchArg::Ask(q.into())));
+    assert_eq!(command("/research  how does  the borrow checker work? "), ask("how does  the borrow checker work?"));
+    assert_eq!(command("/research كيف يعمل المترجم"), ask("كيف يعمل المترجم"));
+    assert_eq!(command("/research"), Some(Command::Research(ResearchArg::Help)));
+    assert_eq!(command("/research list"), Some(Command::Research(ResearchArg::List)));
+    assert_eq!(command("/research resume"), Some(Command::Research(ResearchArg::Resume(None))));
+    assert_eq!(command("/research resume 2"), Some(Command::Research(ResearchArg::Resume(Some(2)))));
+    // anything longer is a question, even when it starts with a command word
+    assert_eq!(command("/research list of rust web frameworks"), ask("list of rust web frameworks"));
+    assert_eq!(command("/research resume writing tips"), ask("resume writing tips"));
+    assert_eq!(research_arg("resume 0"), ResearchArg::Ask("resume 0".into()));
+    assert_eq!(texts(&menu("/re", &[], None)), vec!["/research"]);
+    assert!(!menu("/re", &[], None)[0].submit); // taking it leaves room for the question
+}
+
+#[test]
+fn research_resume_pick() {
+    let e = |s: &str| (PathBuf::from("x"), "q".to_string(), s.to_string());
+    let list = vec![e("found"), e("stopped"), e("ended")];
+    assert_eq!(pick_resume(&list, None), Ok(1)); // newest that did not find its answer
+    assert_eq!(pick_resume(&list, Some(1)), Ok(0)); // a found one can still be continued by number
+    assert_eq!(pick_resume(&list, Some(3)), Ok(2));
+    assert!(pick_resume(&list, Some(4)).is_err());
+    assert!(pick_resume(&[e("found")], None).is_err());
+    assert!(pick_resume(&[], None).is_err());
 }

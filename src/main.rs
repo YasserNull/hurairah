@@ -16,6 +16,7 @@ fn main() {
         }
     };
     let ep = Endpoint { ip: a.ip, port: a.port, key: a.key };
+    let (searx, time) = (a.searx, a.time);
 
     // the model list tells us the name to send and the thinking levels it accepts
     let models = match api::models(&ep) {
@@ -44,7 +45,7 @@ fn main() {
     }
     model.vision |= p.vision;
 
-    if let Err(e) = Repl::new(ep, model, p.build).run() {
+    if let Err(e) = Repl::new(ep, model, p.build).research_options(searx, time).run() {
         eprintln!("hurairah: {}", e);
         std::process::exit(1);
     }

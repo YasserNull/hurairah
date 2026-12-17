@@ -1,11 +1,17 @@
 // The REPL: type a prompt, Enter sends it, the answer streams back.
 // Typing "/" at the start shows the commands under the line; Up/Down pick, Tab or Enter take one.
-// Ctrl+C stops an answer (or clears the line), Ctrl+D on an empty line or /exit quits.
+// Ctrl+C stops an answer or a research (or clears the line), Ctrl+D on an empty line or /exit quits.
+// /research <question> runs a long web research on its own thread; its status line redraws in place.
 // Without a terminal (piped input) it reads one prompt or command per line.
 
 use crate::api::{self, Delta, Model, StreamError};
 use crate::http::Endpoint;
 use crate::json::Json;
+use crate::research::run::{self as research, Config, Event, Outcome, RealWeb, Run};
+use crate::research::steps::Engine;
+use crate::research::store::{self, Store};
+use std::path::PathBuf;
+use std::time::Duration;
 use crate::term::{self, Decoder, Key};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
@@ -64,6 +70,7 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>) -> Vec<Item> {
     if !efforts.is_empty() {
         all.push(item("/think", &current, false));
     }
+    all.push(item("/research", "deep web research: <question> | resume [N] | list", false));
     all.push(item("/new", "new session", true));
     all.push(item("/exit", "quit", true));
     all.into_iter().filter(|i| i.text.starts_with(buf)).collect()
@@ -72,6 +79,7 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>) -> Vec<Item> {
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Think(Option<String>), // None: list the levels
+    Research(ResearchArg),
     New,
     Exit,
     Unknown(String),
@@ -85,12 +93,49 @@ pub fn command(line: &str) -> Option<Command> {
     let mut it = line.split_whitespace();
     let name = it.next().unwrap_or("");
     let arg = it.next().map(|s| s.to_string());
+    let rest = line[name.len()..].trim();
     Some(match name {
         "/think" => Command::Think(arg),
+        "/research" => Command::Research(research_arg(rest)),
         "/new" => Command::New,
         "/exit" | "/quit" => Command::Exit,
         _ => Command::Unknown(name.to_string()),
     })
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ResearchArg {
+    Ask(String),
+    Resume(Option<usize>), // None: the newest one that did not find its answer
+    List,
+    Help,
+}
+
+pub fn research_arg(rest: &str) -> ResearchArg {
+    let rest = rest.trim();
+    let mut it = rest.split_whitespace();
+    match (it.next(), it.next(), it.next()) {
+        (None, _, _) => ResearchArg::Help,
+        (Some("list"), None, _) => ResearchArg::List,
+        (Some("resume"), None, _) => ResearchArg::Resume(None),
+        (Some("resume"), Some(n), None) => match n.parse::<usize>() {
+            Ok(n) if n > 0 => ResearchArg::Resume(Some(n)),
+            _ => ResearchArg::Ask(rest.to_string()),
+        },
+        _ => ResearchArg::Ask(rest.to_string()),
+    }
+}
+
+// which folder /research resume [N] continues; `list` is newest first with (folder, question, status)
+pub fn pick_resume(list: &[(PathBuf, String, String)], n: Option<usize>) -> Result<usize, String> {
+    match n {
+        Some(n) if n <= list.len() => Ok(n - 1),
+        Some(n) => Err(format!("there is no research {} (/research list shows {})", n, list.len())),
+        None => list
+            .iter()
+            .position(|(_, _, status)| status != "found")
+            .ok_or_else(|| "no unfinished research to continue (/research list shows them all)".to_string()),
+    }
 }
 
 // ---------- the line editor (pure, tested) ----------
@@ -214,6 +259,14 @@ enum Ev {
     InputClosed,
     Delta(Delta),
     StreamEnd(Result<(), StreamError>),
+    Research(Event),
+    ResearchEnd(Result<Outcome, String>),
+}
+
+struct Researching {
+    question: String,
+    cancel: Arc<AtomicBool>,
+    status: String, // the line that redraws; empty: nothing on screen yet
 }
 
 pub struct Repl {
@@ -223,6 +276,8 @@ pub struct Repl {
     effort: Option<String>,
     messages: Vec<Json>,
     tty: bool,
+    searx: Option<String>,
+    idle_minutes: u64,
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -256,9 +311,16 @@ struct Answer {
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, messages: vec![], tty: term::is_tty() };
+        let mut r = Repl { ep, model, build, effort: None, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60 };
         r.reset();
         r
+    }
+
+    // --searx and --time, for /research
+    pub fn research_options(mut self, searx: Option<String>, minutes: Option<u64>) -> Repl {
+        self.searx = searx;
+        self.idle_minutes = minutes.unwrap_or(60).max(1);
+        self
     }
 
     fn reset(&mut self) {
@@ -314,7 +376,7 @@ impl Repl {
             out(&format!("{}{}{}\n", d, info.join(" · "), r));
         }
         if self.tty {
-            out(&format!("{}type / for commands, ctrl+c stops an answer, ctrl+d quits{}\n\n", d, r));
+            out(&format!("{}type / for commands, ctrl+c stops an answer or a research, ctrl+d quits{}\n\n", d, r));
         }
     }
 
@@ -324,17 +386,19 @@ impl Repl {
         let mut pending: VecDeque<String> = VecDeque::new(); // piped lines waiting for the answer to end
         let mut input_closed = false;
         let mut answer: Option<Answer> = None;
+        let mut research: Option<Researching> = None;
         let mut screen = Screen::default();
         if self.tty {
             screen.draw(&ed, &[]);
         }
         loop {
             // piped mode: take the next line once idle
-            if answer.is_none() && !self.tty {
+            if answer.is_none() && research.is_none() && !self.tty {
                 if let Some(line) = pending.pop_front() {
                     match self.submit(&line, &tx) {
                         Step::Quit => return,
                         Step::Answering(a) => answer = Some(a),
+                        Step::Researching(r) => research = Some(r),
                         Step::Idle => {}
                     }
                     continue;
@@ -351,7 +415,7 @@ impl Repl {
                 Ev::Line(l) => pending.push_back(l),
                 Ev::InputClosed => {
                     input_closed = true;
-                    if self.tty && answer.is_none() {
+                    if self.tty && answer.is_none() && research.is_none() {
                         return;
                     }
                 }
@@ -363,6 +427,13 @@ impl Repl {
                                     a.cancel.store(true, Ordering::Relaxed);
                                 }
                                 continue; // typing during an answer is dropped
+                            }
+                            if let Some(r) = &mut research {
+                                if k == Key::CtrlC && !r.cancel.swap(true, Ordering::Relaxed) {
+                                    let s = format!("{} · stopping…", r.status);
+                                    self.research_status(r, &s);
+                                }
+                                continue;
                             }
                             let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref());
                             match ed.key(k, &items) {
@@ -386,6 +457,7 @@ impl Repl {
                                     match self.submit(&line, &tx) {
                                         Step::Quit => return,
                                         Step::Answering(a) => answer = Some(a),
+                                        Step::Researching(r) => research = Some(r),
                                         Step::Idle => {
                                             screen = Screen::default();
                                             screen.draw(&ed, &[]);
@@ -399,6 +471,26 @@ impl Repl {
                 Ev::Delta(d) => {
                     if let Some(a) = &mut answer {
                         self.show_delta(a, d);
+                    }
+                }
+                Ev::Research(e) => {
+                    if let Some(r) = &mut research {
+                        match e {
+                            Event::Status(s) => self.research_status(r, &s),
+                            Event::Log(l) => self.research_log(r, &l),
+                        }
+                    }
+                }
+                Ev::ResearchEnd(res) => {
+                    if let Some(r) = research.take() {
+                        self.research_done(r, res);
+                    }
+                    if self.tty {
+                        if input_closed {
+                            return;
+                        }
+                        screen = Screen::default();
+                        screen.draw(&ed, &[]);
                     }
                 }
                 Ev::StreamEnd(res) => {
@@ -419,14 +511,14 @@ impl Repl {
 
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         if let Some(c) = command(line) {
-            self.run_command(c)
+            self.run_command(c, tx)
         } else {
             self.messages.push(msg("user", line));
             Step::Answering(self.ask(tx.clone()))
         }
     }
 
-    fn run_command(&mut self, c: Command) -> Step {
+    fn run_command(&mut self, c: Command, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         match c {
             Command::Exit => return Step::Quit,
@@ -457,11 +549,159 @@ impl Repl {
                     out(&format!("{}unknown level {} (levels: {}){}\n", d, level, self.model.efforts.join(", "), r));
                 }
             }
+            Command::Research(arg) => return self.research(arg, tx),
             Command::Unknown(name) => {
                 out(&format!("{}unknown command {} (type / to see them){}\n", d, name, r));
             }
         }
         Step::Idle
+    }
+
+    // ---- /research ----
+
+    fn research(&mut self, arg: ResearchArg, tx: &Sender<Ev>) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let root = store::root();
+        let mut question = String::new(); // stays empty on resume: then it comes from the folder
+        let st = match arg {
+            ResearchArg::Help => {
+                out(&format!(
+                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n/research resume [N]   continue one (N from /research list; default: the newest unfinished)\n/research list        past research, newest first\nctrl+c stops it; the folder keeps everything, so resume carries on{}\n",
+                    d, self.idle_minutes, r
+                ));
+                return Step::Idle;
+            }
+            ResearchArg::List => {
+                let list = research::list(&root);
+                if list.is_empty() {
+                    out(&format!("{}no research yet ({}){}\n", d, root.display(), r));
+                }
+                for (i, (dir, q, status)) in list.iter().enumerate() {
+                    out(&format!("{}{:>3}. [{}] {}  {}{}\n", d, i + 1, status, q, dir.display(), r));
+                }
+                return Step::Idle;
+            }
+            ResearchArg::Resume(n) => {
+                let list = research::list(&root);
+                let st = pick_resume(&list, n).and_then(|i| Store::open(&list[i].0).map_err(|e| format!("{}: {}", list[i].0.display(), e)));
+                match st {
+                    Ok(st) => st,
+                    Err(e) => {
+                        out(&format!("{}{}{}\n", d, e, r));
+                        return Step::Idle;
+                    }
+                }
+            }
+            ResearchArg::Ask(q) => match Store::create(&root, &q) {
+                Ok(st) => {
+                    question = q;
+                    st
+                }
+                Err(e) => {
+                    out(&format!("{}error: cannot make a folder in {}: {}{}\n", red, root.display(), e, r));
+                    return Step::Idle;
+                }
+            },
+        };
+        if !crate::research::proc::have("curl") {
+            out(&format!("{}error: /research needs curl (apt install curl, or pkg install curl on Termux){}\n", red, r));
+            return Step::Idle;
+        }
+        if question.is_empty() {
+            if let Some(t) = st.read("task.json").ok().and_then(|t| crate::json::parse(&t).ok()) {
+                question = t.get("question").and_then(Json::as_str).unwrap_or("").to_string();
+            }
+        }
+        let mut cfg = Config::new(&question, self.model.ctx);
+        cfg.idle = Duration::from_secs(self.idle_minutes * 60);
+        cfg.searx = self.searx.clone();
+        out(&format!("{}research folder: {}{}\n", d, st.dir.display(), r));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let brain = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone() };
+        let (c, tx) = (cancel.clone(), tx.clone());
+        thread::spawn(move || {
+            let t2 = tx.clone();
+            // a panic in the run must not leave the REPL waiting forever
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let mut brain = brain;
+                let mut web = RealWeb::default();
+                let mut on = move |e: Event| {
+                    let _ = t2.send(Ev::Research(e));
+                };
+                Run::new(cfg, st, &mut brain, &mut web, &mut on, c).run()
+            }));
+            let _ = tx.send(Ev::ResearchEnd(res.map_err(|p| {
+                p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "the research crashed".into())
+            })));
+        });
+        Step::Researching(Researching { question, cancel, status: String::new() })
+    }
+
+    // the one line that redraws; on a pipe only the lines that stay are printed
+    fn research_status(&self, rs: &mut Researching, s: &str) {
+        if !s.ends_with("stopping…") {
+            rs.status = s.to_string();
+        }
+        if !self.tty {
+            return;
+        }
+        let cols = term::size().1.max(2);
+        let line: String = s.chars().take(cols - 1).collect();
+        out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
+    }
+
+    fn research_log(&self, rs: &mut Researching, l: &str) {
+        if self.tty {
+            out(&format!("\r\x1b[2K{}\n", l));
+            let s = rs.status.clone();
+            if !s.is_empty() {
+                self.research_status(rs, &s);
+            }
+        } else {
+            out(&format!("{}\n", l));
+        }
+    }
+
+    fn research_done(&mut self, rs: Researching, res: Result<Outcome, String>) {
+        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        if self.tty {
+            out("\r\x1b[2K");
+        }
+        let o = match res {
+            Ok(o) => o,
+            Err(e) => {
+                out(&format!("{}research error: {}{}\n\n", red, e, r));
+                return;
+            }
+        };
+        let question = if rs.question.is_empty() { o.report.display().to_string() } else { rs.question.clone() };
+        let mut text = String::new();
+        if o.found {
+            out(&format!("{}answer{}\n{}\n", b, r, o.answer.trim()));
+            text.push_str(o.answer.trim());
+            if !o.sources.is_empty() {
+                out(&format!("\n{}sources{}\n", b, r));
+                text.push_str("\n\nSources:");
+                for s in &o.sources {
+                    out(&format!("{}\n", s));
+                    text.push_str(&format!("\n{}", s));
+                }
+            }
+        } else {
+            out(&format!("{}not found yet: {}{}\n", b, o.reason, r));
+            if !o.answer.trim().is_empty() {
+                out(&format!("{}best answer so far (not checked):{}\n{}\n", d, r, o.answer.trim()));
+                text.push_str(&format!("Not checked against the sources yet: {}", o.answer.trim()));
+            }
+            out(&format!("{}/research resume carries on{}\n", d, r));
+        }
+        out(&format!("{}report: {}{}\n\n", d, o.report.display(), r));
+        // the result joins the conversation, so a follow-up question can use it
+        if !text.is_empty() {
+            self.messages.push(msg("user", &format!("Research this on the web: {}", question)));
+            self.messages.push(msg("assistant", &text));
+        }
     }
 
     fn ask(&self, tx: Sender<Ev>) -> Answer {
@@ -564,6 +804,7 @@ impl Repl {
 enum Step {
     Idle,
     Answering(Answer),
+    Researching(Researching),
     Quit,
 }
 
