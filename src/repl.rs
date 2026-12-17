@@ -287,7 +287,26 @@ struct Researching {
     status: String, // the line that redraws; empty: nothing on screen yet
     model: ModelLive,
     think: String,  // thinking text not shown yet: it is shown a whole line at a time, above the status
-    think_named: bool, // this step's thinking already started with the step's name
+    text: String,   // the same for what the model writes
+    named: bool,    // this step's lines already started with the step's name
+}
+
+// whole lines out of `buf`; a line longer than `width` is cut at a space so it shows before its end comes
+pub fn take_lines(buf: &mut String, width: usize) -> Vec<String> {
+    let mut v = Vec::new();
+    loop {
+        let cut = match buf.find('\n') {
+            Some(i) if buf[..i].chars().count() <= width => i + 1,
+            _ if buf.chars().count() > width => {
+                let end = buf.char_indices().nth(width).map(|(i, _)| i).unwrap_or(buf.len());
+                buf[..end].rfind(' ').map(|i| i + 1).unwrap_or(end)
+            }
+            _ => break,
+        };
+        let line: String = buf.drain(..cut).collect();
+        v.push(line.trim_end().to_string());
+    }
+    v
 }
 
 // The research's status, then what the model is doing, in `width` cells. When it does not fit, the status
@@ -912,7 +931,7 @@ impl Repl {
                 p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "the research crashed".into())
             })));
         });
-        Step::Researching(Researching { question, cancel, status: String::new(), model: ModelLive::default(), think: String::new(), think_named: false })
+        Step::Researching(Researching { question, cancel, status: String::new(), model: ModelLive::default(), think: String::new(), text: String::new(), named: false })
     }
 
     // the one line that redraws; on a pipe only the lines that stay are printed
@@ -939,31 +958,33 @@ impl Repl {
         }
     }
 
-    // a model step's pieces: thinking shown a line at a time when /thinking is on, the rest in the status line
+    // a model step's pieces, shown a line at a time above the status as they come: what it writes
+    // always, its thinking when /thinking is on
     fn research_model(&self, rs: &mut Researching, step: &str, d: Delta) {
         rs.model.on(step, &d);
+        let width = self.cols.saturating_sub(6).max(20);
         match d {
             Delta::Reasoning(t) if self.show_thinking => {
                 rs.think.push_str(&t);
-                // whole lines; a long one is cut at a space so it shows before its end comes
-                let width = self.cols.saturating_sub(6).max(20);
-                loop {
-                    let cut = match rs.think.find('\n') {
-                        Some(i) if rs.think[..i].chars().count() <= width => i + 1,
-                        _ if rs.think.chars().count() > width => {
-                            let end = rs.think.char_indices().nth(width).map(|(i, _)| i).unwrap_or(rs.think.len());
-                            rs.think[..end].rfind(' ').map(|i| i + 1).unwrap_or(end)
-                        }
-                        _ => break,
-                    };
-                    let line: String = rs.think.drain(..cut).collect();
-                    self.think_line(rs, step, line.trim_end());
+                for l in take_lines(&mut rs.think, width) {
+                    self.model_line(rs, step, &l, false);
+                }
+            }
+            Delta::Content(t) => {
+                // thinking ends where writing starts
+                let rest = std::mem::take(&mut rs.think);
+                self.model_line(rs, step, rest.trim_end(), false);
+                rs.text.push_str(&t);
+                for l in take_lines(&mut rs.text, width) {
+                    self.model_line(rs, step, &l, true);
                 }
             }
             Delta::Done { .. } => {
                 let rest = std::mem::take(&mut rs.think);
-                self.think_line(rs, step, rest.trim_end());
-                rs.think_named = false;
+                self.model_line(rs, step, rest.trim_end(), false);
+                let rest = std::mem::take(&mut rs.text);
+                self.model_line(rs, step, rest.trim_end(), true);
+                rs.named = false;
             }
             _ => {}
         }
@@ -971,14 +992,15 @@ impl Repl {
         self.research_status(rs, &s);
     }
 
-    fn think_line(&self, rs: &mut Researching, step: &str, line: &str) {
+    // "│" before thinking, "›" before what the model writes
+    fn model_line(&self, rs: &mut Researching, step: &str, line: &str, written: bool) {
         if line.trim().is_empty() {
             return;
         }
-        // the first line of a step's thinking says which step it is
-        let name = if rs.think_named { String::new() } else { format!("{}: ", step) };
-        rs.think_named = true;
-        let l = format!("{}  │ {}{}{}", self.c(DIM), name, line, self.c(RESET));
+        // the first line of a step says which step it is
+        let name = if rs.named { String::new() } else { format!("{}: ", step) };
+        rs.named = true;
+        let l = format!("{}  {} {}{}{}", self.c(DIM), if written { "›" } else { "│" }, name, line, self.c(RESET));
         self.research_log(rs, &l);
     }
 

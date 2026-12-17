@@ -217,3 +217,14 @@ fn status_line_keeps_the_model_part() {
     assert_eq!(status_line("abcdef", "", 4), "abc…");
     assert_eq!(status_line("status", "a very long model part here", 20).chars().count(), 20);
 }
+
+#[test]
+fn model_text_comes_out_a_line_at_a_time() {
+    let mut buf = String::from("{\"facts\":[\n  {\"quote\":\"a");
+    assert_eq!(hurairah::repl::take_lines(&mut buf, 40), vec!["{\"facts\":["]);
+    assert_eq!(buf, "  {\"quote\":\"a"); // the rest waits for its end
+    // a long line is cut at a space before the end comes
+    let mut buf = String::from("one two three four five six");
+    assert_eq!(hurairah::repl::take_lines(&mut buf, 10), vec!["one two", "three", "four five"]);
+    assert_eq!(buf, "six");
+}
