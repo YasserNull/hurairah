@@ -28,6 +28,42 @@ pub struct Page {
 const SKIP: &[&str] = &["script", "style", "noscript", "svg", "template", "iframe", "object", "canvas", "select", "button"];
 // text is dropped but links are kept: menus and footers lead to the other pages of a site
 const QUIET: &[&str] = &["nav", "footer", "aside"];
+// boxes that hold either content or a site's chrome: the class, id, role or hidden flag says which
+const BOXES: &[&str] = &["div", "section", "header", "ul", "ol", "span", "table", "form", "dialog"];
+const NOISE_ROLES: &[&str] = &["navigation", "banner", "contentinfo", "complementary", "search", "dialog", "alertdialog"];
+const NOISE_WORDS: &[&str] = &[
+    "cookie", "cookies", "consent", "gdpr", "breadcrumb", "breadcrumbs", "sidebar", "navbar", "menu", "footer", "share", "sharing",
+    "social", "advert", "advertisement", "ads", "ad", "banner", "newsletter", "subscribe", "popup", "modal", "skip", "promo",
+];
+
+// a box whose text is the site around the content: menus, cookie notes, share buttons, ads
+pub fn is_noise(tag: &str) -> bool {
+    if attr(tag, "hidden").is_some() || attr(tag, "aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        return true;
+    }
+    if attr(tag, "role").is_some_and(|r| NOISE_ROLES.contains(&r.trim().to_ascii_lowercase().as_str())) {
+        return true;
+    }
+    for key in ["class", "id"] {
+        let v = match attr(tag, key) {
+            Some(v) => v.to_ascii_lowercase(),
+            None => continue,
+        };
+        for name in v.split_whitespace() {
+            // "has-sidebar" or "is-menu-open" describe the page, not a box of chrome
+            if ["has-", "with-", "no-", "is-", "js-"].iter().any(|p| name.starts_with(p)) {
+                continue;
+            }
+            let parts: Vec<&str> = name.split(['-', '_']).filter(|p| !p.is_empty()).collect();
+            let (first, last) = (parts.first().copied().unwrap_or(""), parts.last().copied().unwrap_or(""));
+            if NOISE_WORDS.contains(&first) || NOISE_WORDS.contains(&last) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 const BLOCK: &[&str] = &[
     "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "header", "main", "blockquote", "dt", "dd", "dl", "hr", "pre",
     "form", "figure", "figcaption", "details", "summary", "h1", "h2", "h3", "h4", "h5", "h6", "title", "caption", "body",
@@ -191,8 +227,22 @@ impl Out {
     }
 }
 
+// The page's text without the site's chrome. A page built so that the chrome test takes most of its
+// text away (a whole article inside <div class="...-menu">) is read again without that test.
 pub fn to_text(html: &str) -> Page {
+    let clean = scan(html, true);
+    let all = scan(html, false);
+    if clean.text.len() * 4 < all.text.len() {
+        all
+    } else {
+        clean
+    }
+}
+
+fn scan(html: &str, drop_noise: bool) -> Page {
     let mut page = Page::default();
+    let mut open: std::collections::HashMap<String, usize> = std::collections::HashMap::new(); // open BOXES by name
+    let mut noisy: Vec<(String, usize)> = Vec::new(); // the noise boxes we are in: name, depth of that name
     let mut out = Out { text: String::new(), space: false };
     let mut skip: Option<String> = None; // inside a SKIP tag until its end tag
     let mut quiet = 0usize;
@@ -277,6 +327,22 @@ pub fn to_text(html: &str) -> Page {
                 quiet += 1;
             }
             continue;
+        }
+        if drop_noise && BOXES.contains(&name.as_str()) && !inner.ends_with('/') {
+            let depth = open.entry(name.clone()).or_insert(0);
+            if closing {
+                if noisy.last().is_some_and(|(n, d)| *n == name && *d == *depth) {
+                    noisy.pop();
+                    quiet = quiet.saturating_sub(1);
+                }
+                *depth = depth.saturating_sub(1);
+            } else {
+                *depth += 1;
+                if is_noise(inner_t) {
+                    noisy.push((name.clone(), *depth));
+                    quiet += 1;
+                }
+            }
         }
         if name == "title" {
             in_title = !closing && page.title.is_empty();

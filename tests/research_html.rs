@@ -79,3 +79,35 @@ fn broken_html_does_not_panic() {
     assert_eq!(html::to_text("if a < b and b > c").text, "if a < b and b > c\n");
     assert_eq!(html::to_text("<p>x").text, "x\n");
 }
+
+#[test]
+fn site_chrome_is_dropped() {
+    assert!(html::is_noise(r#"div class="cookie-banner""#));
+    assert!(html::is_noise(r#"div id="sidebar""#));
+    assert!(html::is_noise(r#"ul class="site-menu""#));
+    assert!(html::is_noise(r#"div role="navigation""#));
+    assert!(html::is_noise(r#"section aria-hidden="true""#));
+    assert!(html::is_noise("div hidden"));
+    assert!(!html::is_noise(r#"div class="content has-sidebar""#));
+    assert!(!html::is_noise(r#"main class="article""#));
+    assert!(!html::is_noise(r#"div class="admonition""#));
+
+    let p = html::to_text(r#"<html><body>
+<div class="cookie-banner"><p>We use cookies.</p><div><p>Accept all</p></div></div>
+<div class="breadcrumbs"><a href="/docs">Docs</a> › <a href="/docs/io">IO</a></div>
+<article><h1>Reading files</h1><p>Use read_to_string to read a whole file at once into a String value.</p>
+<div class="note"><p>It fails when the file is not UTF-8.</p></div></article>
+<div class="share-buttons"><span>Share on X</span></div>
+</body></html>"#);
+    assert!(p.text.contains("Use read_to_string"), "{}", p.text);
+    assert!(p.text.contains("not UTF-8"), "{}", p.text);
+    for gone in ["cookies", "Accept all", "Share on", "›"] {
+        assert!(!p.text.contains(gone), "{} still in {}", gone, p.text);
+    }
+    // the links of the chrome are kept, without a place in the text, like a menu's
+    assert!(p.links.iter().any(|l| l.href == "/docs/io" && l.at.is_none()));
+
+    // a page whose whole text sits in a box that looks like chrome is read whole
+    let p = html::to_text(r#"<div class="main-menu"><p>The only text on this page is quite long and it matters a lot.</p></div>"#);
+    assert!(p.text.contains("only text"));
+}
