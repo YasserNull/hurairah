@@ -1,0 +1,6 @@
+// Deep research: a long web search that reads whole pages, books, docs and repos, and stops when the answer
+// is found and checked, or when an hour passes with nothing new learned.
+// The code drives the loop, the clock and the context; the model only makes small choices and pulls facts
+// out of one piece of text at a time. Everything lives on disk, so a book never has to fit in the context.
+
+pub mod store;
