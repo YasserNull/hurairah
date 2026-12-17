@@ -344,3 +344,49 @@ fn the_list_grows_from_what_a_step_finds() {
     assert_eq!(steps, ["1 search done", "1.1 collect done", "2 search done", "3 answer done"]);
     let _ = fs::remove_dir_all(r);
 }
+
+// a quick question spends little: three steps or three sources, then one answer from the notes
+struct Quick(FakeBrain);
+
+impl Brain for Quick {
+    fn ask(&mut self, name: &str, s: &str, user: &str, schema: &Json, c: &Arc<AtomicBool>) -> Result<Reply, String> {
+        match name {
+            "plan" => {
+                self.0.steps.push(name.into());
+                let steps: Vec<String> = (1..=5).map(|i| format!(r#"{{"do":"search","what":"s{}","priority":"high","queries":[{{"q":"q{}","source":"web"}}]}}"#, i, i)).collect();
+                reply(&format!(r#"{{"goal":"g","done_when":"d","size":"quick","aims":[],"steps":[{}]}}"#, steps.join(",")))
+            }
+            "review" => {
+                self.0.steps.push(name.into());
+                reply(r#"{"result":"r","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":false}"#)
+            }
+            "answer" => {
+                self.0.steps.push(name.into());
+                reply(r#"{"found":false,"answer":"best guess","cites":[],"missing":"m"}"#)
+            }
+            _ => self.0.ask(name, s, user, schema, c),
+        }
+    }
+}
+
+#[test]
+fn a_quick_question_stops_at_its_budget() {
+    let r = root("quick");
+    let st = Store::create(&r, "q").unwrap();
+    let mut b = Quick(brain());
+    let mut w = web();
+    w.hits = (0..6).map(|i| Hit { url: format!("https://doc.example/p{}", i), title: format!("p{}", i), snippet: "".into(), from: "test" }).collect();
+    for i in 0..6 {
+        w.pages.insert(format!("https://doc.example/p{}", i), ("text/html", format!("<p>page {} text</p>", i)));
+    }
+    let mut on = |_e: Event| {};
+    let out = Run::new(Config::new("q", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
+    assert!(!out.found);
+    assert_eq!(out.reason, "the budget for a quick question is spent (3 steps, 3 sources)", "{:?}", b.0.steps);
+    // even a quick step reads one or two sources; the third source ends it
+    assert_eq!(w.fetched.len(), 3, "{:?}", w.fetched);
+    assert_eq!(b.0.steps.iter().filter(|s| *s == "review").count(), 2);
+    assert_eq!(b.0.steps.last().map(String::as_str), Some("answer"));
+    assert_eq!(out.answer, "best guess");
+    let _ = fs::remove_dir_all(r);
+}

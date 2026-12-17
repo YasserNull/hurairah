@@ -233,6 +233,7 @@ pub struct Run<'a> {
     trail: Vec<String>, // tool lines of the step running, for its review
     added: usize,      // links ever put in the queue, to see whether a step found any
     answered: bool,    // an answer was tried since the last new note
+    steps_run: usize,  // steps of the list run so far, for the budget
     fails: usize,
     last_new: usize, // notes the last extract gave, for its tool line
     status: String,
@@ -290,6 +291,7 @@ impl<'a> Run<'a> {
             trail: Vec::new(),
             added: 0,
             answered: false,
+            steps_run: 0,
             fails: 0,
             last_new: 0,
             status: String::new(),
@@ -327,6 +329,7 @@ impl<'a> Run<'a> {
                 self.tried = v.get("tried").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_string).collect();
                 self.sources = v.get("sources").and_then(Json::as_f64).unwrap_or(0.0) as usize;
                 self.dry = v.get("dry").and_then(Json::as_f64).unwrap_or(0.0) as usize;
+                self.steps_run = v.get("steps_run").and_then(Json::as_f64).unwrap_or(0.0) as usize;
             }
         }
         self.frontier = self.st.read_jsonl("frontier.jsonl").iter().filter_map(Item::from_json).collect();
@@ -356,6 +359,7 @@ impl<'a> Run<'a> {
             ("sources", Json::Num(self.sources as f64)),
             ("notes", Json::Num(self.notes.len() as f64)),
             ("dry", Json::Num(self.dry as f64)),
+            ("steps_run", Json::Num(self.steps_run as f64)),
             ("missing", Json::str(&self.missing)),
             ("draft", Json::str(&self.draft)),
             ("idle_minutes", Json::Num((self.cfg.idle.as_secs() / 60) as f64)),
@@ -435,12 +439,23 @@ impl<'a> Run<'a> {
         }
     }
 
+    // the time with no new fact that ends the run: the size's, or less when set lower
+    fn idle(&self) -> Duration {
+        self.cfg.idle.min(Duration::from_secs(self.plan.size.budget().2 * 60))
+    }
+
+    fn budget_spent(&self) -> bool {
+        let (steps, sources, _) = self.plan.size.budget();
+        self.steps_run >= steps || self.sources >= sources
+    }
+
     fn checks(&mut self) -> Result<(), Stop> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Stop::Because("stopped with Ctrl+C".into()));
         }
-        if self.last_useful.elapsed() >= self.cfg.idle {
-            return Err(Stop::Because(format!("no new fact for {} minutes", self.cfg.idle.as_secs() / 60)));
+        let idle = self.idle();
+        if self.last_useful.elapsed() >= idle {
+            return Err(Stop::Because(format!("no new fact for {} minutes", idle.as_secs() / 60)));
         }
         if self.st.size() > self.cfg.max_disk {
             return Err(Stop::Because(format!("the research folder passed {} MB", self.cfg.max_disk >> 20)));
@@ -469,6 +484,16 @@ impl<'a> Run<'a> {
         }
         loop {
             self.checks()?;
+            // the size's budget spent: one last answer from the notes, then the end
+            if self.budget_spent() {
+                if !(self.answered && self.notes.len() == self.notes_at_last_answer) {
+                    if let Some(stop) = self.try_answer()? {
+                        return Err(stop);
+                    }
+                }
+                let (steps, sources, _) = self.plan.size.budget();
+                return Err(Stop::Because(format!("the budget for a {} question is spent ({} steps, {} sources)", self.plan.size.name(), steps, sources)));
+            }
             let i = match self.plan.next(&self.hint) {
                 Some(i) => i,
                 None => return Err(Stop::Because("the to-do list has no open step left".into())),
@@ -482,6 +507,7 @@ impl<'a> Run<'a> {
             }
             self.plan.steps[i].status = Status::Doing;
             self.plan.steps[i].runs += 1;
+            self.steps_run += 1;
             let st = self.plan.steps[i].clone();
             self.now = st.title();
             self.trail.clear();
@@ -582,7 +608,7 @@ impl<'a> Run<'a> {
         let hosts: Vec<String> = self.notes.iter().filter_map(|x| url::parse(&x.url).map(|u| u.host.clone())).collect();
         for _ in 0..n {
             self.checks()?;
-            if self.frontier.is_empty() {
+            if self.frontier.is_empty() || self.budget_spent() {
                 return Ok(());
             }
             let new_site = |it: &Item| !other_site || !url::parse(&it.url).map(|u| hosts.contains(&u.host)).unwrap_or(false);
@@ -629,6 +655,9 @@ impl<'a> Run<'a> {
             None => return Ok(rv.answer_now),
         };
         let c = self.plan.apply(i, &rv);
+        if let Some(r) = &c.raised {
+            self.say(&format!("bigger than planned: {}", r));
+        }
         if !c.is_empty() {
             self.log("plan-edit", &format!("closed {:?} added {:?} dropped {:?} raised {:?}", c.closed, c.added, c.dropped, c.raised));
         }
