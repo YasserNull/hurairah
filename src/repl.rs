@@ -290,6 +290,32 @@ struct Researching {
     think_named: bool, // this step's thinking already started with the step's name
 }
 
+// The research's status, then what the model is doing, in `width` cells. When it does not fit, the status
+// is cut (it says where the research is), so the model's part, which shows it is moving, stays whole.
+pub fn status_line(status: &str, model: &str, width: usize) -> String {
+    let cut = |t: &str, n: usize| -> String {
+        if t.chars().count() <= n {
+            t.to_string()
+        } else if n == 0 {
+            String::new()
+        } else {
+            t.chars().take(n - 1).collect::<String>() + "…"
+        }
+    };
+    match (status.is_empty(), model.is_empty()) {
+        (_, true) => cut(status, width),
+        (true, false) => cut(model, width),
+        (false, false) => {
+            let room = width.saturating_sub(model.chars().count() + 3);
+            if room < 12 {
+                cut(&format!("{} │ {}", status, model), width)
+            } else {
+                format!("{} │ {}", cut(status, room), model)
+            }
+        }
+    }
+}
+
 // the model's side of a research, for its status line and the totals at the end
 #[derive(Debug, Clone, Default)]
 pub struct ModelLive {
@@ -891,14 +917,7 @@ impl Repl {
         if !self.tty {
             return;
         }
-        let model = rs.model.part();
-        let s = match (s.is_empty(), model.is_empty()) {
-            (_, true) => s.to_string(),
-            (true, false) => model,
-            (false, false) => format!("{} │ {}", s, model),
-        };
-        let cols = self.cols.max(2);
-        let line: String = s.chars().take(cols - 1).collect();
+        let line = status_line(s, &rs.model.part(), self.cols.max(2) - 1);
         out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
     }
 

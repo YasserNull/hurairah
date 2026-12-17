@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{command, live_line, menu, stats_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -207,4 +207,13 @@ fn research_model_part_follows_each_step() {
     m.on("rank", &Delta::Done { finish: None, stats: Stats { prompt: Some(500), tokens: Some(5), ..Default::default() } });
     assert_eq!(m.totals(), "model: 2 steps · read 4500 tok · wrote 35 tok");
     assert_eq!(m.part(), "");
+}
+
+#[test]
+fn status_line_keeps_the_model_part() {
+    assert_eq!(status_line("[0:05] reading", "model extract: thinking ~4 tok · 2s", 80), "[0:05] reading │ model extract: thinking ~4 tok · 2s");
+    assert_eq!(status_line("[0:05] reading 1/3 · \"a long title\" · notes 2", "model x: waiting · 1s", 40), "[0:05] reading … │ model x: waiting · 1s");
+    assert_eq!(status_line("", "model x: waiting · 1s", 40), "model x: waiting · 1s");
+    assert_eq!(status_line("abcdef", "", 4), "abc…");
+    assert_eq!(status_line("status", "a very long model part here", 20).chars().count(), 20);
 }
