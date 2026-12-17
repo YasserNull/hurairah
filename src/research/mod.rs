@@ -9,3 +9,4 @@ pub mod fetch;
 pub mod html;
 pub mod proc;
 pub mod doc;
+pub mod search;
