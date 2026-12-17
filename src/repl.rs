@@ -544,7 +544,7 @@ impl ModelLive {
                 self.think_chunks += 1;
                 self.chunks += 1;
             }
-            Delta::Content(_) => self.chunks += 1,
+            Delta::Content(_) | Delta::ToolCall { .. } => self.chunks += 1,
             Delta::Done { stats, .. } => {
                 let secs = self.step_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 let wrote = stats.tokens.unwrap_or(self.chunks);
@@ -1557,6 +1557,7 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Done { .. } => a.done = Some(d),
+            Delta::ToolCall { .. } => {}
         }
     }
 

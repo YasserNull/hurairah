@@ -6,7 +6,10 @@
 //   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE].
 //                                 The last chunk has usage and llama.cpp's timings (both servers). With
 //                                 "return_progress": true both send prompt_progress chunks while the prompt is read.
+//                                 With "tools", calls stream as delta.tool_calls (index, id, function name,
+//                                 arguments in pieces) and the finish reason is "tool_calls".
 // The thinking level is sent as top-level "reasoning_effort" (PolyStrata reads it; "none" turns thinking off).
+// /props also gives the chat template's text (both servers), which says how the model writes tool calls.
 
 use crate::http::{self, Endpoint};
 use crate::json::{self, Json};
@@ -48,6 +51,9 @@ pub enum Delta {
     Progress { processed: u64, total: u64, cache: u64, ms: u64 },
     Reasoning(String),
     Content(String),
+    // a piece of a tool call (OpenAI streaming): the first piece of a call has its id and name, the
+    // rest add to its arguments, a JSON text that comes in parts
+    ToolCall { index: usize, id: Option<String>, name: Option<String>, args: String },
     // the end of the answer: why it stopped and the numbers the server reports
     Done { finish: Option<String>, stats: Stats },
 }
@@ -137,6 +143,7 @@ pub struct Props {
     pub ctx: Option<u64>,
     pub vision: bool,
     pub build: Option<String>,
+    pub template: Option<String>, // the chat template's text: it says how the model writes tool calls
 }
 
 pub fn props(ep: &Endpoint) -> Props {
@@ -171,10 +178,16 @@ pub fn parse_props(body: &str) -> Props {
         .map(|n| n as u64);
     let vision = v.get("modalities").and_then(|m| m.get("vision")) == Some(&Json::Bool(true));
     let build = v.get("build_info").and_then(|b| b.as_str()).filter(|b| !b.is_empty()).map(|b| b.to_string());
-    Props { levels, ctx, vision, build }
+    let template = v.get("chat_template").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(|t| t.to_string());
+    Props { levels, ctx, vision, build, template }
 }
 
 pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Json {
+    chat_request_tools(model, messages, effort, None)
+}
+
+// the same with OpenAI tool definitions; the server answers with tool_calls when the model calls one
+pub fn chat_request_tools(model: &str, messages: &[Json], effort: Option<&str>, tools: Option<&Json>) -> Json {
     let mut kv = vec![
         ("model", Json::str(model)),
         ("messages", Json::Arr(messages.to_vec())),
@@ -185,6 +198,11 @@ pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Jso
     ];
     if let Some(e) = effort {
         kv.push(("reasoning_effort", Json::str(e)));
+    }
+    if let Some(t) = tools {
+        if t.as_arr().map(|a| !a.is_empty()).unwrap_or(false) {
+            kv.push(("tools", t.clone()));
+        }
     }
     Json::obj(kv)
 }
@@ -220,6 +238,16 @@ pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
                 out.push(Delta::Content(s.to_string()));
             }
         }
+        for (k, c) in d.get("tool_calls").and_then(|t| t.as_arr()).unwrap_or(&[]).iter().enumerate() {
+            let f = c.get("function");
+            let text = |o: Option<&Json>, key: &str| o.and_then(|x| x.get(key)).and_then(|x| x.as_str()).map(|x| x.to_string());
+            out.push(Delta::ToolCall {
+                index: c.get("index").and_then(|i| i.as_f64()).map(|i| i as usize).unwrap_or(k),
+                id: text(Some(c), "id").filter(|x| !x.is_empty()),
+                name: text(f, "name").filter(|x| !x.is_empty()),
+                args: text(f, "arguments").unwrap_or_default(),
+            });
+        }
     }
     let finish = choice.and_then(|c| c.get("finish_reason")).and_then(|f| f.as_str()).map(|s| s.to_string());
     if finish.is_some() {
@@ -253,11 +281,20 @@ pub enum StreamError {
 }
 
 // Streams one answer, calling `on` for every delta.
-pub fn chat_stream(
+pub fn chat_stream(ep: &Endpoint, req: &Json, cancel: Arc<AtomicBool>, mut on: impl FnMut(Delta)) -> Result<(), StreamError> {
+    chat_stream_ctl(ep, req, cancel, |d| {
+        on(d);
+        true
+    })
+}
+
+// The same, but `on` can end the answer early by returning false (a tool call written as text is
+// complete): the connection is closed, which stops the server writing, and Ok comes back without a Done.
+pub fn chat_stream_ctl(
     ep: &Endpoint,
     req: &Json,
     cancel: Arc<AtomicBool>,
-    mut on: impl FnMut(Delta),
+    mut on: impl FnMut(Delta) -> bool,
 ) -> Result<(), StreamError> {
     use StreamError::*;
     let body = req.dump();
@@ -286,7 +323,9 @@ pub fn chat_stream(
             if matches!(d, Delta::Done { .. }) {
                 finished = true;
             }
-            on(d);
+            if !on(d) {
+                return Ok(());
+            }
         }
     }
     if !finished {

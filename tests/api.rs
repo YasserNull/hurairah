@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
+use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -137,11 +137,11 @@ fn cancelled_before_start() {
 fn props_both_servers() {
     // llama-server
     let p = r#"{"default_generation_settings":{"n_ctx":8192,"params":{}},"modalities":{"vision":false},"build_info":"b9000-abc","chat_template_caps":{"supports_tools":true,"reasoning_effort_levels":["low","medium","high"],"reasoning_effort_rejected":[]}}"#;
-    assert_eq!(parse_props(p), Props { levels: vec!["none".into(), "low".into(), "medium".into(), "high".into()], ctx: Some(8192), vision: false, build: Some("b9000-abc".into()) });
+    assert_eq!(parse_props(p), Props { levels: vec!["none".into(), "low".into(), "medium".into(), "high".into()], ctx: Some(8192), vision: false, build: Some("b9000-abc".into()), template: None });
     assert_eq!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":["none","high"]}}"#).levels, vec!["none", "high"]);
     // PolyStrata: capability flags only, no levels
     let p = r#"{"default_generation_settings":{"n_ctx":32768},"chat_template_caps":{"supports_tools":true},"modalities":{"vision":true},"build_info":"PolyStrata 0.1.66"}"#;
-    assert_eq!(parse_props(p), Props { levels: vec![], ctx: Some(32768), vision: true, build: Some("PolyStrata 0.1.66".into()) });
+    assert_eq!(parse_props(p), Props { levels: vec![], ctx: Some(32768), vision: true, build: Some("PolyStrata 0.1.66".into()), template: None });
     assert!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).levels.is_empty());
     assert_eq!(parse_props("not json"), Props::default());
 }
@@ -168,4 +168,50 @@ fn picks_the_loaded_model() {
     let m = parse_models(r#"{"data":[{"id":"a","status":{"value":"unloaded"}},{"id":"b","status":{"value":"unloaded"}}]}"#).unwrap();
     assert_eq!(pick_model(&m, None).unwrap().id, "a");
     assert!(pick_model(&[], None).is_none());
+}
+
+#[test]
+fn props_template() {
+    let p = parse_props(r#"{"chat_template":"{% for m in messages %}<tool_call>{% endfor %}"}"#);
+    assert_eq!(p.template.as_deref(), Some("{% for m in messages %}<tool_call>{% endfor %}"));
+    assert_eq!(parse_props(r#"{"chat_template":""}"#).template, None);
+}
+
+#[test]
+fn tools_in_the_request() {
+    let tools = Json::Arr(vec![json::parse(r#"{"type":"function","function":{"name":"search","parameters":{"type":"object"}}}"#).unwrap()]);
+    let r = chat_request_tools("m", &[], None, Some(&tools));
+    assert_eq!(r.get("tools"), Some(&tools));
+    // no tools, or an empty list: no "tools" key, so a server without tool support is not upset
+    assert!(chat_request_tools("m", &[], None, None).get("tools").is_none());
+    assert!(chat_request_tools("m", &[], None, Some(&Json::Arr(vec![]))).get("tools").is_none());
+    assert_eq!(chat_request("m", &[], None), chat_request_tools("m", &[], None, None));
+}
+
+#[test]
+fn streamed_tool_calls() {
+    // the first piece names the call, the rest add to its arguments (llama-server and PolyStrata both stream this way)
+    let a = parse_chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search","arguments":""}}]}}]}"#).unwrap();
+    assert_eq!(a, vec![Delta::ToolCall { index: 0, id: Some("call_1".into()), name: Some("search".into()), args: "".into() }]);
+    let b = parse_chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"query\":"}}]}}]}"#).unwrap();
+    assert_eq!(b, vec![Delta::ToolCall { index: 0, id: None, name: None, args: "{\"query\":".into() }]);
+    let c = parse_chunk(r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","function":{"name":"command","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#).unwrap();
+    assert_eq!(c[0], Delta::ToolCall { index: 1, id: Some("call_2".into()), name: Some("command".into()), args: "{}".into() });
+    assert!(matches!(&c[1], Delta::Done { finish: Some(f), .. } if f == "tool_calls"));
+}
+
+#[test]
+fn stream_stops_early() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}", sse.len(), sse).into_boxed_str());
+    let (ep, h) = fake(reply);
+    let mut got = vec![];
+    // false after the first piece: nothing more comes, and no Done is made up
+    chat_stream_ctl(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(false)), |d| {
+        got.push(d);
+        false
+    })
+    .unwrap();
+    assert_eq!(got, vec![Delta::Content("a".into())]);
+    h.join().unwrap();
 }
