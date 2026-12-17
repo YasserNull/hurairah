@@ -41,6 +41,11 @@ fn main() {
         },
     };
 
+    let mut model = model;
+    if model.efforts.is_empty() {
+        model.efforts = api::props_levels(&ep); // llama-server lists its levels there
+    }
+
     if let Err(e) = Repl::new(ep, model).run() {
         eprintln!("hurairah: {}", e);
         std::process::exit(1);

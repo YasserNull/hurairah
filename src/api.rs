@@ -1,6 +1,7 @@
 // The engine's API: OpenAI-style chat completions, as served by PolyStrata / Strata (terminal/serve/server.py)
 // and llama-server. Only what both serve:
 //   GET  /v1/models            -> data[].id, and PolyStrata's data[].supported_reasoning_efforts
+//   GET  /props                -> llama-server's chat_template_caps.reasoning_effort_levels (when /v1/models has none)
 //   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE]
 // The thinking level is sent as top-level "reasoning_effort" (PolyStrata reads it; "none" turns thinking off).
 
@@ -62,6 +63,30 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, String> {
         out.push(Model { id, efforts });
     }
     Ok(out)
+}
+
+// llama-server probes the chat template for the levels it honors. "none" is always accepted there
+// (it turns thinking off), so it is offered first when the list lacks it. No list: no levels.
+pub fn props_levels(ep: &Endpoint) -> Vec<String> {
+    let r = match http::request(ep, "GET", "/props", None, Arc::new(AtomicBool::new(false))) {
+        Ok(r) if r.status == 200 => r,
+        _ => return vec![],
+    };
+    r.text().map(|b| parse_props_levels(&b)).unwrap_or_default()
+}
+
+pub fn parse_props_levels(body: &str) -> Vec<String> {
+    let mut levels: Vec<String> = json::parse(body)
+        .ok()
+        .and_then(|v| {
+            let a = v.get("chat_template_caps")?.get("reasoning_effort_levels")?.as_arr()?.to_vec();
+            Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        })
+        .unwrap_or_default();
+    if !levels.is_empty() && !levels.iter().any(|l| l == "none") {
+        levels.insert(0, "none".into());
+    }
+    levels
 }
 
 pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Json {

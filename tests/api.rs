@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, Delta, Model, StreamError};
+use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props_levels, Delta, Model, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -106,4 +106,16 @@ fn cancelled_before_start() {
     let (ep, _h) = fake("HTTP/1.1 200 OK\r\n\r\n");
     let e = chat_stream(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(true)), |_| {}).unwrap_err();
     assert_eq!(e, StreamError::Cancelled);
+}
+
+#[test]
+fn llama_props_levels() {
+    let p = r#"{"chat_template_caps":{"supports_tools":true,"reasoning_effort_levels":["low","medium","high"],"reasoning_effort_rejected":[]}}"#;
+    assert_eq!(parse_props_levels(p), vec!["none", "low", "medium", "high"]);
+    let p = r#"{"chat_template_caps":{"reasoning_effort_levels":["none","high"]}}"#;
+    assert_eq!(parse_props_levels(p), vec!["none", "high"]);
+    // PolyStrata's /props: capability flags only, no levels
+    assert!(parse_props_levels(r#"{"chat_template_caps":{"supports_tools":true}}"#).is_empty());
+    assert!(parse_props_levels(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).is_empty());
+    assert!(parse_props_levels("not json").is_empty());
 }
