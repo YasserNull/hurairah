@@ -1,6 +1,11 @@
-// The model's part: small steps, each one request with a JSON schema. The request always starts the
-// same way (system, question, notes) and ends with the step, so the engine's prefix cache can reuse
-// the start from one step to the next.
+// The model's part: small steps, each one request that asks for a JSON object. The request always starts
+// the same way (system, question, notes) and ends with the step and its schema, so the engine's prefix
+// cache can reuse the start from one step to the next.
+//
+// The schema is written at the end of the user message and the reply is checked here, not sent as
+// response_format: PolyStrata holds back a structured reply (thinking included) until it is whole and
+// valid, so nothing would stream, and it adds the schema to the end of the system message, so the system
+// message would differ from step to step and the cache would stop right after it.
 
 use crate::api;
 use crate::http::Endpoint;
@@ -45,11 +50,11 @@ pub const CANCELLED: &str = "cancelled";
 
 impl Brain for Engine {
     fn ask(&mut self, name: &str, system: &str, user: &str, schema: &Json, cancel: &Arc<AtomicBool>) -> Result<Reply, String> {
-        let mut messages = vec![msg("system", system), msg("user", user)];
+        let mut messages = vec![msg("system", system), msg("user", &with_schema(user, schema))];
         let mut last = String::new();
         // one more try when the answer is not JSON or does not fit
         for _ in 0..2 {
-            let req = api::json_request(&self.model, &messages, self.effort.as_deref(), name, schema);
+            let req = api::chat_request(&self.model, &messages, self.effort.as_deref());
             let bytes = req.dump().len();
             let mut text = String::new();
             let mut prompt = None;
@@ -67,6 +72,7 @@ impl Brain for Engine {
             match r {
                 Err(api::StreamError::Cancelled) => return Err(CANCELLED.into()),
                 Err(api::StreamError::Failed(e)) => {
+                    // a server that still checks a schema on its own may refuse a reply: one more try
                     if !e.contains("structured_output") && !e.contains("schema") {
                         return Err(e);
                     }
@@ -82,6 +88,11 @@ impl Brain for Engine {
         }
         Err(format!("{} step failed: {}", name, last))
     }
+}
+
+// the user message with what the reply must look like at its end, after everything that stays the same
+pub fn with_schema(user: &str, schema: &Json) -> String {
+    format!("{}\n\nREPLY FORMAT:\nOnly one JSON object that fits this JSON Schema. No text, Markdown or code fence around it.\n{}\n", user.trim_end(), schema.dump())
 }
 
 fn msg(role: &str, content: &str) -> Json {

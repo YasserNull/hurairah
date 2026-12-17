@@ -146,9 +146,12 @@ fn engine_retries_once_after_a_bad_answer() {
     let bodies = got.lock().unwrap();
     assert_eq!(bodies.len(), 2);
     let first = json::parse(&bodies[0]).unwrap();
-    let rf = first.get("response_format").unwrap();
-    assert_eq!(rf.get("type").unwrap().as_str(), Some("json_schema"));
-    assert_eq!(rf.get("json_schema").unwrap().get("name").unwrap().as_str(), Some("verify"));
+    // no response_format: the server would hold the stream back and change the system message
+    assert!(first.get("response_format").is_none());
+    let msgs = first.get("messages").unwrap().as_arr().unwrap();
+    assert_eq!(msgs[0].get("content").unwrap().as_str(), Some(steps::SYSTEM));
+    let user = msgs[1].get("content").unwrap().as_str().unwrap();
+    assert!(user.contains("REPLY FORMAT:") && user.trim_end().ends_with('}') && user.contains("\"supported\""));
     assert_eq!(first.get("reasoning_effort").unwrap().as_str(), Some("low"));
     // the second try carries the first answer and a correction
     assert_eq!(json::parse(&bodies[1]).unwrap().get("messages").unwrap().as_arr().unwrap().len(), 4);
