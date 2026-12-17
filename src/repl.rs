@@ -28,6 +28,7 @@ const BOLD: &str = "\x1b[1m";
 const RED: &str = "\x1b[31m";
 const INV: &str = "\x1b[7m";
 const RESET: &str = "\x1b[0m";
+const GREY: &str = "\x1b[90m";
 const PROMPT: &str = "\x1b[1;36m›\x1b[0m ";
 const PROMPT_WIDTH: usize = 2;
 
@@ -37,11 +38,25 @@ const PROMPT_WIDTH: usize = 2;
 pub struct Item {
     pub text: String,
     pub desc: String,
-    pub submit: bool, // false: taking it fills the line (it needs an argument)
+    pub submit: bool,  // false: taking it fills the line (it needs an argument)
+    pub enabled: bool, // false: shown grey, the arrows pass over it and it cannot be taken
 }
 
 fn item(text: &str, desc: &str, submit: bool) -> Item {
-    Item { text: text.into(), desc: desc.into(), submit }
+    Item { text: text.into(), desc: desc.into(), submit, enabled: true }
+}
+
+// the item the selection is on: `sel`, or the next one that can be taken; None when none can
+pub fn selected(items: &[Item], sel: usize) -> Option<usize> {
+    let n = items.len();
+    (0..n).map(|k| (sel.min(n.saturating_sub(1)) + k) % n).find(|&i| items[i].enabled)
+}
+
+// the next item that can be taken, going down (step 1) or up (step n-1)
+fn move_sel(items: &[Item], sel: usize, step: usize) -> usize {
+    let n = items.len();
+    let from = selected(items, sel).unwrap_or(0);
+    (1..=n).map(|k| (from + k * step) % n).find(|&i| items[i].enabled).unwrap_or(from)
 }
 
 // efforts: the model's thinking levels, effort: the one chosen, thinking: whether thinking is shown
@@ -75,7 +90,10 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool)
         return vec![];
     }
     let mut all = vec![];
-    if !efforts.is_empty() {
+    // always listed, so it is clear the model has no levels when it is grey
+    if efforts.is_empty() {
+        all.push(Item { enabled: false, ..item("/effort", "thinking level (this model has none)", false) });
+    } else {
         all.push(item("/effort", &format!("thinking level ({})", effort.unwrap_or("server default")), false));
     }
     let shown = if thinking { "shown, enter hides it" } else { "hidden, enter shows it" };
@@ -222,23 +240,23 @@ impl Editor {
                 self.sel = 0;
                 Edit::Changed
             }
-            Key::Up if !items.is_empty() => {
-                self.sel = (self.sel + items.len() - 1) % items.len();
+            Key::Up if selected(items, self.sel).is_some() => {
+                self.sel = move_sel(items, self.sel, items.len() - 1);
                 Edit::Changed
             }
-            Key::Down if !items.is_empty() => {
-                self.sel = (self.sel + 1) % items.len();
+            Key::Down if selected(items, self.sel).is_some() => {
+                self.sel = move_sel(items, self.sel, 1);
                 Edit::Changed
             }
-            Key::Tab if !items.is_empty() => {
-                let it = &items[self.sel.min(items.len() - 1)];
+            Key::Tab if selected(items, self.sel).is_some() => {
+                let it = &items[selected(items, self.sel).unwrap()];
                 self.buf = if it.submit { it.text.clone() } else { format!("{} ", it.text) };
                 self.sel = 0;
                 Edit::Changed
             }
             Key::Cr | Key::Lf => {
-                if !items.is_empty() {
-                    let it = &items[self.sel.min(items.len() - 1)];
+                if let Some(i) = selected(items, self.sel) {
+                    let it = &items[i];
                     self.sel = 0;
                     if !it.submit {
                         self.buf = format!("{} ", it.text);
@@ -250,6 +268,11 @@ impl Editor {
                 if self.buf.trim().is_empty() {
                     self.buf.clear();
                     return Edit::Changed;
+                }
+                // only grey items match: Enter runs the command, which says why it is grey
+                if let Some(it) = items.iter().find(|i| !i.enabled && !self.buf.contains(' ')) {
+                    self.buf.clear();
+                    return Edit::Submit(it.text.clone());
                 }
                 Edit::Submit(std::mem::take(&mut self.buf))
             }
@@ -1269,13 +1292,17 @@ impl Screen {
         // after exactly `cols` cells the cursor waits at the last column (deferred wrap)
         let row = if w > 0 && w.is_multiple_of(cols) { w / cols - 1 } else { w / cols };
         let col = w - row * cols;
+        let sel = selected(items, ed.sel);
         for (i, it) in items.iter().enumerate() {
             let line: String = format!("  {:<10} {}", it.text, it.desc).chars().take(cols.saturating_sub(1)).collect();
-            if i == ed.sel.min(items.len() - 1) {
-                s.push_str(&format!("\r\n{}{}{}", INV, line, RESET));
+            let look = if !it.enabled {
+                GREY
+            } else if Some(i) == sel {
+                INV
             } else {
-                s.push_str(&format!("\r\n{}{}{}", DIM, line, RESET));
-            }
+                "" // plain, so a grey item stands out
+            };
+            s.push_str(&format!("\r\n{}{}{}", look, line, RESET));
         }
         if !items.is_empty() {
             s.push_str(&format!("\x1b[{}A", items.len()));

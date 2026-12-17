@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -14,7 +14,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 #[test]
 fn menu_lists_commands() {
     assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/research", "/new", "/exit"]);
-    assert_eq!(texts(&menu("/", &[], None, true)), vec!["/thinking", "/research", "/new", "/exit"]); // no levels: no /effort
+    // no levels: /effort is still listed, but grey and cannot be taken
+    let m = menu("/", &[], None, true);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/research", "/new", "/exit"]);
+    assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
     assert!(menu("hello /", &levels(), None, true).is_empty());
@@ -227,4 +230,27 @@ fn model_text_comes_out_a_line_at_a_time() {
     let mut buf = String::from("one two three four five six");
     assert_eq!(hurairah::repl::take_lines(&mut buf, 10), vec!["one two", "three", "four five"]);
     assert_eq!(buf, "six");
+}
+
+#[test]
+fn a_grey_item_cannot_be_chosen() {
+    let m = menu("/", &[], None, true);
+    let mut ed = Editor::default();
+    ed.buf = "/".into();
+    // the selection starts on the first item that can be taken
+    assert_eq!(selected(&m, ed.sel), Some(1));
+    // up from there goes round to the last, passing over /effort
+    assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
+    assert_eq!(selected(&m, ed.sel), Some(4));
+    assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
+    assert_eq!(selected(&m, ed.sel), Some(1));
+    // only /effort left: Enter runs it, and it says the model has no levels
+    let m = menu("/eff", &[], None, true);
+    assert_eq!(m.len(), 1);
+    assert_eq!(selected(&m, 0), None);
+    let mut ed = Editor::default();
+    ed.buf = "/eff".into();
+    assert_eq!(ed.key(Key::Tab, &m), Edit::Nothing);
+    assert_eq!(ed.key(Key::Down, &m), Edit::Nothing);
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/effort".into()));
 }
