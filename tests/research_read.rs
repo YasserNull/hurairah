@@ -142,7 +142,9 @@ fn the_map_marks_matching_sections() {
     let line = |w: &str| map.lines().find(|l| l.contains(w)).unwrap().to_string();
     assert!(line("Dropping values").contains("[matches]"), "{}", map);
     assert!(!line("Gardening").contains("[matches]"), "{}", map);
-    // the section chosen is the one read, and only it
+    // the section chosen is the one read, and only it; then the map shows it as read
     assert_eq!(b.pieces.len(), 1);
+    assert!(b.maps.len() >= 2, "{:?}", b.maps);
+    assert!(b.maps[1].lines().find(|l| l.contains("Dropping values")).unwrap().contains("(read)"));
     assert!(b.pieces[0].contains(KEY) && !b.pieces[0].contains("Tomatoes"));
 }

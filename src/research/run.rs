@@ -799,9 +799,11 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let mut greps: Vec<Vec<String>> = Vec::new();
+        // sections already chosen: shown as read even when their other parts did not match
+        let mut chosen = vec![false; d.places.len()];
         for _round in 0..12 {
             self.checks()?;
-            let map = self.doc_map(d, &read, &chunks, &scores);
+            let map = self.doc_map(d, &read, &chosen, &chunks, &scores);
             self.show(&format!("choosing where to read in \"{}\" ({} sections)", short(title, 50), d.places.len()));
             let head = self.head();
             let r2 = steps::choose(self.brain, &head, title, &map, &self.cancel);
@@ -814,6 +816,10 @@ impl<'a> Run<'a> {
                         Some(p) => p.at,
                         None => continue,
                     };
+                    if chosen[k - 1] {
+                        return Ok(()); // the same section twice: nothing more here
+                    }
+                    chosen[k - 1] = true;
                     let end = d.places.get(k).map(|p| p.at).unwrap_or(d.text.len()).max(start + 1);
                     self.read_best(&r, &mut read, Some((start, end)))?;
                 }
@@ -1191,13 +1197,13 @@ impl<'a> Run<'a> {
     }
 
     // the text's sections, each marked by how well its best part matches the question
-    fn doc_map(&self, d: &Doc, read: &[bool], chunks: &[(usize, usize)], scores: &[f64]) -> String {
+    fn doc_map(&self, d: &Doc, read: &[bool], chosen: &[bool], chunks: &[(usize, usize)], scores: &[f64]) -> String {
         let mut sec = Vec::new();
         for (i, p) in d.places.iter().enumerate() {
             let end = d.places.get(i + 1).map(|x| x.at).unwrap_or(d.text.len()).max(p.at + 1);
             let inside: Vec<usize> = (0..chunks.len()).filter(|&k| chunks[k].0 < end && chunks[k].1 > p.at).collect();
             let best = inside.iter().map(|&k| scores[k]).fold(0.0, f64::max);
-            let done = !inside.is_empty() && inside.iter().all(|&k| read[k]);
+            let done = chosen[i] || (!inside.is_empty() && inside.iter().all(|&k| read[k]));
             sec.push((short(&p.label, 90), best, done));
         }
         let all: Vec<f64> = sec.iter().map(|x| x.1).collect();
