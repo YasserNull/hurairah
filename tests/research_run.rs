@@ -158,7 +158,7 @@ fn finds_follows_links_and_checks_quotes() {
     let report = fs::read_to_string(&out.report).unwrap();
     assert!(report.contains("## Answer") && report.contains("> There can only be one owner at a time."));
     assert!(report.contains("## To-do (normal)\n\nGoal: ownership rules\n\n    ✓ 1 search: the rules · read\n    ✓ 2 answer: answer the question from the notes · found and checked\n"), "{}", report);
-    assert!(fs::read_to_string(st.path("plan.md")).unwrap().contains("Done when: the rules of ownership"));
+    assert!(fs::read_to_string(st.path("Todo.md")).unwrap().contains("Done when: the rules of ownership"));
     let task = json::parse(&fs::read_to_string(st.path("task.json")).unwrap()).unwrap();
     assert_eq!(task.get("status").unwrap().as_str(), Some("found"));
     assert!(b.steps.contains(&"verify".to_string()));

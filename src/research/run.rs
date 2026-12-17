@@ -372,7 +372,7 @@ impl<'a> Run<'a> {
         let _ = self.st.write_jsonl("frontier.jsonl", &self.frontier.iter().map(Item::to_json).collect::<Vec<_>>());
         let _ = self.st.write("digest.md", &self.digest);
         if !self.plan.steps.is_empty() {
-            let _ = self.st.write("plan.md", &self.plan.markdown());
+            let _ = self.st.write("Todo.md", &self.plan.markdown());
         }
     }
 

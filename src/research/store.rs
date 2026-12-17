@@ -1,7 +1,7 @@
 // The research folder on disk: one folder per research, so a long run survives Ctrl+C or a crash
 // and nothing big has to stay in memory or in the model's context.
 //   task.json      the question, limits, clocks
-//   plan.md        sub-questions and what counts as found
+//   Todo.md        the to-do list: goal, what counts as found, steps and what each found
 //   frontier.jsonl links waiting to be opened, with their scores
 //   seen.txt       links already opened
 //   sources/NNN/   one folder per source: meta.json, the raw file, text.txt

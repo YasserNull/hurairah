@@ -120,7 +120,7 @@ impl Step {
     pub fn added_line(&self) -> String {
         format!("{}+ {}", "  ".repeat(self.level() - 1), self.title())
     }
-    // the line in the terminal and in plan.md
+    // the line in the terminal and in Todo.md
     pub fn line(&self) -> String {
         let pad = "  ".repeat(self.level() - 1);
         let mut l = format!("{}{} {}", pad, self.status.mark(), self.title());

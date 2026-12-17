@@ -131,7 +131,7 @@ message with `@research` taken out. Ctrl+C stops it and shows what was found so
 far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
-question: `task.json` (the to-do list, the queue, the state), `plan.md` (the to-do list, readable while it runs),
+question: `task.json` (the to-do list, the queue, the state), `Todo.md` (the to-do list, rewritten as it changes),
 `notes.jsonl` (each fact with its quote and source), `sources/NNN/` (what was downloaded and its text), `log.jsonl`
 (every step, and each change to the list), and `report.md` with the answer, its sources and the list as it ended.
 The answer is also added to the conversation, so you can ask about it after.
