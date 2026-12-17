@@ -604,6 +604,10 @@ impl Repl {
                         match e {
                             Event::Status(s) => self.research_status(r, &s),
                             Event::Log(l) => self.research_log(r, &l),
+                            Event::Tool(l) => {
+                                let line = format!("{}·{} {}", self.c(DIM), self.c(RESET), l);
+                                self.research_log(r, &line)
+                            }
                         }
                     }
                 }

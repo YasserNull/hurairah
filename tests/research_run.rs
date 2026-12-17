@@ -160,6 +160,19 @@ fn finds_follows_links_and_checks_quotes() {
     assert_eq!(task.get("status").unwrap().as_str(), Some("found"));
     assert!(b.steps.contains(&"verify".to_string()));
     assert!(events.iter().any(|e| matches!(e, Event::Status(s) if s.contains("notes"))));
+    // a line that stays for each thing done, so the way it went can be followed
+    let tools: Vec<&str> = events.iter().filter_map(|e| if let Event::Tool(t) = e { Some(t.as_str()) } else { None }).collect();
+    assert_eq!(
+        tools,
+        vec![
+            "Searched duckduckgo \"rust ownership rules\" · 2 results",
+            "Fetched https://doc.example/book/own.html · 264 B",
+            "Read \"Ownership\" lines 1-7 (What is ownership) · +1 note",
+            "Fetched https://doc.example/book/rules.html · 187 B",
+            "Read \"Rules\" lines 1-5 (Rules) · +2 notes",
+        ]
+    );
+    assert!(fs::read_to_string(st.path("log.jsonl")).unwrap().contains("\"tool\""));
     let _ = fs::remove_dir_all(r);
 }
 
@@ -228,7 +241,12 @@ fn reads_a_repository() {
     let mut b = brain();
     let mut w = web();
     w.hits = vec![Hit { url: "https://github.com/demo/own".into(), title: "demo/own".into(), snippet: "".into(), from: "github" }];
-    let mut on = |_e: Event| {};
+    let mut tools = Vec::new();
+    let mut on = |e: Event| {
+        if let Event::Tool(t) = e {
+            tools.push(t)
+        }
+    };
     let mut cfg = Config::new("q", None);
     cfg.idle = Duration::from_secs(60);
     let out = Run::new(cfg, st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
@@ -238,6 +256,8 @@ fn reads_a_repository() {
     assert!(notes.contains("search for owner"));
     assert!(st.source_dir(1).join("repo/src/lib.rs").is_file());
     assert!(fs::read_to_string(st.source_dir(1).join("map.txt")).unwrap().contains("src/lib.rs"));
+    assert!(tools.iter().any(|t| t == "Cloned https://github.com/demo/own"), "{:?}", tools);
+    assert!(tools.iter().any(|t| t.starts_with("Grepped demo/own for owner · ") && t.ends_with("note")), "{:?}", tools);
     let _ = fs::remove_dir_all(r);
 }
 

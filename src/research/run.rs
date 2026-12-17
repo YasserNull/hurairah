@@ -84,6 +84,7 @@ impl Config {
 pub enum Event {
     Status(String), // one line that replaces the last one
     Log(String),    // a line that stays
+    Tool(String),   // a line that stays, for each thing done on the web or on disk: Searched, Fetched, Read...
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +166,16 @@ impl Note {
     }
 }
 
+pub fn size_text(b: u64) -> String {
+    if b >= 1 << 20 {
+        format!("{:.1} MB", b as f64 / (1u64 << 20) as f64)
+    } else if b >= 1024 {
+        format!("{} KB", b / 1024)
+    } else {
+        format!("{} B", b)
+    }
+}
+
 fn short(s: &str, n: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= n {
@@ -208,6 +219,7 @@ pub struct Run<'a> {
     draft: String,
     notes_at_last_answer: usize,
     fails: usize,
+    last_new: usize, // notes the last extract gave, for its tool line
     status: String,
 }
 
@@ -241,6 +253,7 @@ impl<'a> Run<'a> {
             draft: String::new(),
             notes_at_last_answer: 0,
             fails: 0,
+            last_new: 0,
             status: String::new(),
         };
         r.load();
@@ -319,6 +332,12 @@ impl<'a> Run<'a> {
     fn say(&mut self, line: &str) {
         self.log("say", line);
         (self.on)(Event::Log(line.to_string()));
+    }
+
+    // what was just done, as a line that stays: the way the research went, step by step
+    fn tool(&mut self, line: &str) {
+        self.log("tool", line);
+        (self.on)(Event::Tool(line.to_string()));
     }
 
     fn show(&mut self, doing: &str) {
@@ -472,12 +491,15 @@ impl<'a> Run<'a> {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err(Stop::Because("stopped with Ctrl+C".into()));
                 }
-                self.say(&format!("search failed ({}): {}", b.name(), e));
+                self.tool(&format!("Searched {} \"{}\" · failed: {}", b.name(), short(&q.q, 80), e));
                 return Ok(());
             }
         };
         self.log("search", &format!("{} \"{}\": {} hits", b.name(), q.q, hits.len()));
+        let all = hits.len();
         let fresh: Vec<Hit> = hits.into_iter().filter(|h| self.is_new(&h.url)).take(10).collect();
+        let new = if fresh.len() < all { format!(" ({} new)", fresh.len()) } else { String::new() };
+        self.tool(&format!("Searched {} \"{}\" · {} results{}", b.name(), short(&q.q, 80), all, new));
         if fresh.is_empty() {
             return Ok(());
         }
@@ -561,7 +583,7 @@ impl<'a> Run<'a> {
             if r.cancel.load(Ordering::Relaxed) {
                 return Err(Stop::Because("stopped with Ctrl+C".into()));
             }
-            r.say(&format!("skipped {}: {}", short(&item.url, 80), e));
+            r.tool(&format!("Skipped {} · {}", short(&item.url, 80), e));
             Ok(None)
         };
         // a whole repository is cloned; one file of it is read raw
@@ -572,7 +594,10 @@ impl<'a> Run<'a> {
             self.show(&format!("cloning {}", short(&item.url, 80)));
             let root = dir.join("repo");
             return match self.web.clone_repo(&item.url, &root, &self.cancel) {
-                Ok(()) => Ok(Some(Body::Tree(root))),
+                Ok(()) => {
+                    self.tool(&format!("Cloned {}", short(&item.url, 80)));
+                    Ok(Some(Body::Tree(root)))
+                }
                 Err(e) => failed(self, e),
             };
         }
@@ -589,6 +614,17 @@ impl<'a> Run<'a> {
         let n = fs::File::open(&raw).and_then(|mut h| std::io::Read::read(&mut h, &mut head)).unwrap_or(0);
         head.truncate(n);
         let kind = doc::kind(&head, &f.ctype, &f.url);
+        if !matches!(kind, Kind::Html | Kind::Text) || f.size <= self.cfg.max_page {
+            let what = match &kind {
+                Kind::Html => "Fetched",
+                Kind::Text => "Fetched text",
+                Kind::Pdf => "Downloaded PDF",
+                Kind::Epub => "Downloaded EPUB",
+                Kind::Zip | Kind::Tar(_) => "Downloaded archive",
+                Kind::Other => "Downloaded",
+            };
+            self.tool(&format!("{} {} · {}", what, short(&f.url, 80), size_text(f.size)));
+        }
         let base = url::parse(&f.url).or_else(|| url::parse(&item.url));
         match kind {
             Kind::Html | Kind::Text if f.size > self.cfg.max_page => failed(self, format!("page is over {} MB", self.cfg.max_page >> 20)),
@@ -681,10 +717,13 @@ impl<'a> Run<'a> {
                     let found = grep_text(&d.text, &words, size);
                     if found.is_empty() {
                         self.log("grep", "nothing");
+                        self.tool(&format!("Searched in \"{}\" for {} · nothing", short(title, 50), words.join(", ")));
                         continue;
                     }
                     self.show(&format!("searching \"{}\" for {}", short(title, 50), words.join(", ")));
                     self.extract(n, link, title, &format!("lines with {}", words.join(", ")), &found, &[], depth)?;
+                    let got = self.got();
+                    self.tool(&format!("Searched in \"{}\" for {} · {} lines{}", short(title, 50), words.join(", "), found.lines().count(), got));
                 }
                 Choice::Read => {
                     let first = match done.iter().position(|x| !x) {
@@ -726,6 +765,10 @@ impl<'a> Run<'a> {
                 .take(40)
                 .collect();
             let keep = self.extract(n, link, title, &place, &d.text[a..b], &here, depth)?;
+            let got = self.got();
+            let part = if total > 1 { format!(" part {}/{}", i + 1, total) } else { String::new() };
+            let place = if place.is_empty() { String::new() } else { format!(" {}", place) };
+            self.tool(&format!("Read \"{}\"{}{}{}", short(title, 60), part, place, got));
             let _ = fs::write(self.st.source_dir(n).join("pos"), b.to_string());
             if !keep {
                 return Ok(i + 1);
@@ -766,6 +809,7 @@ impl<'a> Run<'a> {
                     greps.push(words.clone());
                     let hits = repo::grep(root, &files, &words, 200);
                     if hits.is_empty() {
+                        self.tool(&format!("Grepped {} for {} · nothing", short(title, 50), words.join(", ")));
                         continue;
                     }
                     let mut text = String::new();
@@ -775,6 +819,8 @@ impl<'a> Run<'a> {
                     let text = fit(&text, self.piece_bytes());
                     self.show(&format!("searching {} for {}", short(title, 50), words.join(", ")));
                     self.extract(n, link, title, &format!("search for {}", words.join(", ")), &text, &[], depth)?;
+                    let got = self.got();
+                    self.tool(&format!("Grepped {} for {} · {} hits{}", short(title, 50), words.join(", "), hits.len(), got));
                 }
                 other => {
                     let k = match k_of(&other, &read) {
@@ -821,10 +867,11 @@ impl<'a> Run<'a> {
             self.notes.push(note);
             new += 1;
         }
+        self.last_new = new;
         if new > 0 {
             // the hour counts from the last useful fact
             self.last_useful = Instant::now();
-            self.say(&format!("+{} notes from \"{}\" {}", new, short(title, 50), place));
+            self.log("say", &format!("+{} notes from \"{}\" {}", new, short(title, 50), place));
         }
         for k in e.links {
             if let Some(u) = links.get(k - 1) {
@@ -832,6 +879,15 @@ impl<'a> Run<'a> {
             }
         }
         Ok(e.keep_reading)
+    }
+
+    // the end of a tool line: the notes the last piece gave
+    fn got(&mut self) -> String {
+        match std::mem::take(&mut self.last_new) {
+            0 => String::new(),
+            1 => " · +1 note".into(),
+            n => format!(" · +{} notes", n),
+        }
     }
 
     fn compact(&mut self) -> Result<(), Stop> {
