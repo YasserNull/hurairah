@@ -6,3 +6,4 @@
 pub mod store;
 pub mod url;
 pub mod fetch;
+pub mod html;
