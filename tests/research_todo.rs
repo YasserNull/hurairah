@@ -121,7 +121,13 @@ fn text_folds_old_done_steps_and_survives_task_json() {
         t.apply(i, &Review { done: true, result: "x".repeat(200), ..Review::default() });
     }
     t.steps[7].status = Status::Dropped;
+    for i in 0..7 {
+        let j = t.steps.iter().position(|s| s.id == "7").unwrap();
+        t.apply(j, &Review { notice: format!("lead {}", i), ..Review::default() });
+    }
+    assert_eq!(t.notices.len(), 7);
     let full = t.text(100_000);
+    assert!(full.contains("NOTICED 7: lead 2\n") && full.contains("NOTICED 7: lead 6\n") && !full.contains("lead 1"), "{}", full);
     assert!(full.starts_with("GOAL: find it\nSIZE: deep\nAIM: aim one\n"));
     assert!(full.contains("[1] done search · step number 0 → xxx"));
     assert!(full.contains("[7] open search (normal): step number 6"));

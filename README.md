@@ -132,6 +132,8 @@ far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
 question: `task.json` (the to-do list, the queue, the state), `Todo.md` (the to-do list, rewritten as it changes),
+`Notes.md` (the research's notes as they come: each fact found and where, with its step, what the model noticed
+along the way, like a lead, a doubt or two sources that disagree, and the keywords it gathered),
 `notes.jsonl` (each fact with its quote and source), `sources/NNN/` (what was downloaded and its text), `log.jsonl`
 (every step, and each change to the list), and `report.md` with the answer, its sources and the list as it ended.
 The answer is also added to the conversation, so you can ask about it after.

@@ -263,7 +263,7 @@ pub fn review(b: &mut dyn Brain, head: &Head, ran: &str, gave: &str, cancel: &Ar
     let mut add = step_schema(false);
     add.insert_str(add.find(r#""do":"#).unwrap(), r#""under":{"type":"string"},"#);
     let sch = schema(&format!(
-        r#"{{"type":"object","properties":{{"result":{{"type":"string"}},"done":{{"type":"boolean"}},"keywords":{{"type":"array","items":{{"type":"string"}}}},"add":{{"type":"array","items":{}}},"drop":{{"type":"array","items":{{"type":"string"}}}},"next":{{"type":"string"}},"answer_now":{{"type":"boolean"}},"size":{{"type":"string","enum":["","normal","deep"]}},"why":{{"type":"string"}}}},"required":["result","done","keywords","add","drop","next","answer_now"]}}"#,
+        r#"{{"type":"object","properties":{{"result":{{"type":"string"}},"done":{{"type":"boolean"}},"keywords":{{"type":"array","items":{{"type":"string"}}}},"add":{{"type":"array","items":{}}},"drop":{{"type":"array","items":{{"type":"string"}}}},"next":{{"type":"string"}},"answer_now":{{"type":"boolean"}},"size":{{"type":"string","enum":["","normal","deep"]}},"why":{{"type":"string"}},"notice":{{"type":"string"}}}},"required":["result","done","keywords","add","drop","next","answer_now"]}}"#,
         add
     ));
     let user = format!("{}\nSTEP THAT RAN: {}\nWHAT IT GAVE:\n{}\n", head.task(REVIEW).trim_end(), ran.trim(), gave.trim_end());
@@ -287,6 +287,7 @@ pub fn review(b: &mut dyn Brain, head: &Head, ran: &str, gave: &str, cancel: &Ar
         answer_now: flag(v, "answer_now"),
         size: Size::named(&s(v, "size")),
         why: s(v, "why"),
+        notice: s(v, "notice"),
     };
     Ok((rv, r))
 }

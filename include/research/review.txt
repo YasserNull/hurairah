@@ -1,6 +1,7 @@
 A step of the to-do list just ran. What it gave is below the task. Update the list.
 - result: what the step found, in one short line, or that it found nothing.
 - done: true if the step did what it was for; false to run it once more.
+- notice: something worth remembering that is not a fact for the answer, in one short line: a lead, a doubt, a pattern, two sources that disagree; or "".
 - keywords: new names, terms and spellings found that later searches should use.
 - add: new steps the result calls for. Each has "under" (the id of the step it goes inside, or "" for a new top step) and the fields of a planned step: do, what, aim, priority, queries.
 - drop: ids of open steps that are no longer needed.

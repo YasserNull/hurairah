@@ -140,11 +140,12 @@ pub struct Todo {
     pub aims: Vec<String>,
     pub steps: Vec<Step>, // in id order: 1, 1.1, 1.2, 2, ...
     pub keywords: Vec<String>,
+    pub notices: Vec<String>, // what the model noticed along the way, "2.1: ..."; the last few go to the model
 }
 
 impl Default for Todo {
     fn default() -> Todo {
-        Todo { goal: String::new(), done_when: String::new(), size: Size::Normal, raised: false, aims: Vec::new(), steps: Vec::new(), keywords: Vec::new() }
+        Todo { goal: String::new(), done_when: String::new(), size: Size::Normal, raised: false, aims: Vec::new(), steps: Vec::new(), keywords: Vec::new(), notices: Vec::new() }
     }
 }
 
@@ -171,6 +172,7 @@ pub struct Review {
     pub answer_now: bool,
     pub size: Option<Size>, // a bigger size, if the step showed the question is bigger than planned
     pub why: String,
+    pub notice: String, // something worth remembering that is not a fact for the answer
 }
 
 // what a review changed, for the lines printed and the log
@@ -409,6 +411,13 @@ impl Todo {
         } else {
             self.steps[i].status = Status::Open;
         }
+        let n = r.notice.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !n.is_empty() {
+            self.notices.push(format!("{}: {}", id, n));
+            if self.notices.len() > 50 {
+                self.notices.remove(0);
+            }
+        }
         if let Some(sz) = r.size {
             if sz > self.size && !self.raised {
                 self.raised = true;
@@ -459,6 +468,9 @@ impl Todo {
         }
         if !self.keywords.is_empty() {
             head.push_str(&format!("KEYWORDS: {}\n", self.keywords.join(", ")));
+        }
+        for n in self.notices.iter().rev().take(5).rev() {
+            head.push_str(&format!("NOTICED {}\n", cut(n, 160)));
         }
         let lines: Vec<(bool, String)> = self
             .steps
@@ -549,6 +561,7 @@ impl Todo {
             ("raised", Json::Bool(self.raised)),
             ("aims", Json::Arr(self.aims.iter().map(|a| Json::str(a)).collect())),
             ("keywords", Json::Arr(self.keywords.iter().map(|a| Json::str(a)).collect())),
+            ("notices", Json::Arr(self.notices.iter().map(|a| Json::str(a)).collect())),
             ("steps", Json::Arr(steps)),
         ])
     }
@@ -582,6 +595,7 @@ impl Todo {
             aims: list("aims"),
             steps,
             keywords: list("keywords"),
+            notices: list("notices"),
         })
     }
 }

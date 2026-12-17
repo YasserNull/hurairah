@@ -100,7 +100,7 @@ Plan the research"));
 #[test]
 fn review_reads_changes_to_the_list() {
     let mut b = Script {
-        replies: vec![r#"{"result":"a developer","done":true,"keywords":["ModA"],"add":[{"under":1,"do":"search","what":"ModA comments","priority":"high","queries":[{"q":"ModA","source":"web"}]},{"under":"","do":"verify","what":"second source","priority":"low"}],"drop":[3,"4"],"next":"1.1","answer_now":false,"size":"deep","why":"many projects"}"#],
+        replies: vec![r#"{"result":"a developer","done":true,"keywords":["ModA"],"add":[{"under":1,"do":"search","what":"ModA comments","priority":"high","queries":[{"q":"ModA","source":"web"}]},{"under":"","do":"verify","what":"second source","priority":"low"}],"drop":[3,"4"],"next":"1.1","answer_now":false,"size":"deep","why":"many projects","notice":"two sources disagree"}"#],
         asked: vec![],
     };
     let head = steps::head("q", "d", "").with_todo("GOAL: g\n[1] doing search (high): who", "1 search: who").with_unknown("who");
@@ -115,6 +115,7 @@ fn review_reads_changes_to_the_list() {
     assert_eq!(r.drop, ["3", "4"]);
     assert_eq!(r.next, "1.1");
     assert_eq!(r.size, Some(Size::Deep));
+    assert_eq!(r.notice, "two sources disagree");
     // the list and the step come after the shared start and before the task; what ran comes last
     let user = &b.asked[0].1;
     assert!(user.starts_with(&format!("{}TO-DO:\nGOAL: g\n[1] doing search (high): who\nSTEP NOW: 1 search: who\n\nTASK:\nA step of the to-do list just ran.", head.start)), "{}", user);

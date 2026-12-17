@@ -68,6 +68,7 @@ pub struct Config {
     pub max_file: u64,
     pub max_disk: u64,
     pub max_depth: u64,
+    pub notes: bool, // write Notes.md: what was found where, and what the model noticed
 }
 
 impl Config {
@@ -81,6 +82,7 @@ impl Config {
             max_file: 200 << 20,
             max_disk: 2 << 30,
             max_depth: 3,
+            notes: true,
         }
     }
 }
@@ -395,6 +397,17 @@ impl<'a> Run<'a> {
         (self.on)(Event::Tool(line.to_string()));
     }
 
+    // a line of Notes.md, when notes are on; the file starts with the question
+    fn note_md(&mut self, line: &str) {
+        if !self.cfg.notes {
+            return;
+        }
+        if !self.st.path("Notes.md").exists() {
+            let _ = self.st.write("Notes.md", &format!("# Notes\n\nQuestion: {}\n\n", self.cfg.question.trim()));
+        }
+        let _ = self.st.append("Notes.md", line);
+    }
+
     fn todo(&mut self, line: &str) {
         self.log("todo", line);
         (self.on)(Event::Todo(line.to_string()));
@@ -676,7 +689,19 @@ impl<'a> Run<'a> {
             Some(i) => i,
             None => return Ok(rv.answer_now),
         };
+        let kw = self.plan.keywords.len();
         let c = self.plan.apply(i, &rv);
+        let notice = rv.notice.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !notice.is_empty() {
+            self.note_md(&format!("- Noticed (step {}): {}", id, notice));
+            if self.cfg.notes {
+                (self.on)(Event::Log(format!("noticed: {}", notice)));
+            }
+        }
+        if self.plan.keywords.len() > kw {
+            let k = self.plan.keywords[kw..].join(", ");
+            self.note_md(&format!("- Keywords (step {}): {}", id, k));
+        }
         // only the lines that changed: steps closed, added and dropped
         let mut lines: Vec<String> = c.closed.iter().filter_map(|id| self.plan.get(id)).map(|s| s.line()).collect();
         lines.extend(c.added.iter().filter_map(|id| self.plan.get(id)).map(|s| s.added_line()));
@@ -1222,6 +1247,8 @@ impl<'a> Run<'a> {
             let at = parts.iter().find(|p| steps::quote_in(&p.1, &f.quote)).map(|p| p.0.as_str()).unwrap_or(place);
             let note = Note { n: self.notes.len() + 1, quote: q, note: f.note, source: n, place: at.to_string(), url: link.to_string(), title: title.to_string() };
             let _ = self.st.append_json("notes.jsonl", &note.to_json());
+            let step = self.now.split(' ').next().filter(|s| !s.is_empty()).map(|s| format!(" (step {})", s)).unwrap_or_default();
+            self.note_md(&format!("- Found [{}]{}: {} · \"{}\", {} · {}", note.n, step, note.note, short(&note.title, 80), note.place, note.url));
             self.digest.push_str(&note.line());
             self.notes.push(note);
             new += 1;

@@ -313,7 +313,7 @@ impl Brain for Grows {
                     // then its sub-step: it gathers a name and asks for a search with it
                     2 => {
                         assert!(user.contains("STEP NOW: 1.1 collect: project names"), "{}", user);
-                        reply(r#"{"result":"one project: ModA","done":true,"keywords":["ModA"],"add":[{"under":"","do":"search","what":"who mentions ModA","priority":"high","queries":[{"q":"ModA famous","source":"web"}]}],"drop":[],"next":"","answer_now":false,"size":"normal","why":"needs a search by project name"}"#)
+                        reply(r#"{"result":"one project: ModA","done":true,"keywords":["ModA"],"add":[{"under":"","do":"search","what":"who mentions ModA","priority":"high","queries":[{"q":"ModA famous","source":"web"}]}],"drop":[],"next":"","answer_now":false,"size":"normal","why":"needs a search by project name","notice":"the name is also used by an unrelated band"}"#)
                     }
                     _ => reply(r#"{"result":"read","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":true}"#),
                 }
@@ -360,6 +360,12 @@ fn the_list_grows_from_what_a_step_finds() {
         ]
     );
     assert!(status.iter().any(|s| s.contains("] step 1.1 of 3 · ")), "{:?}", status);
+    // Notes.md: what was found where, and what was noticed, in the order it happened
+    let notes = fs::read_to_string(st.path("Notes.md")).unwrap();
+    assert!(notes.starts_with("# Notes\n\nQuestion: Have famous people spoken about X?\n\n- Found [1] (step 1): rule · \"Ownership\", lines 1-7 (What is ownership) · https://doc.example/book/own.html\n"), "{}", notes);
+    assert!(notes.contains("- Noticed (step 1.1): the name is also used by an unrelated band\n- Keywords (step 1.1): ModA\n"), "{}", notes);
+    let task = fs::read_to_string(st.path("task.json")).unwrap();
+    assert!(task.contains("1.1: the name is also used by an unrelated band"));
     assert!(out.found, "{:?} {:?}", out, b.0.steps);
     let log = fs::read_to_string(st.path("log.jsonl")).unwrap();
     // the plan's query ran; the collect step had none, so the model wrote them; the added step used its own
@@ -419,5 +425,21 @@ fn a_quick_question_stops_at_its_budget() {
     assert_eq!(b.0.steps.iter().filter(|s| *s == "review").count(), 2);
     assert_eq!(b.0.steps.last().map(String::as_str), Some("answer"));
     assert_eq!(out.answer, "best guess");
+    let _ = fs::remove_dir_all(r);
+}
+
+#[test]
+fn notes_off_writes_no_notes_file() {
+    let r = root("nonotes");
+    let st = Store::create(&r, "q").unwrap();
+    let (mut b, mut w) = (brain(), web());
+    let mut on = |_e: Event| {};
+    let mut cfg = Config::new("What are the rules of ownership in Rust?", Some(8192));
+    cfg.notes = false;
+    let out = Run::new(cfg, st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
+    assert!(out.found);
+    assert!(!st.path("Notes.md").exists());
+    // the notes the answer cites are kept all the same
+    assert_eq!(fs::read_to_string(st.path("notes.jsonl")).unwrap().lines().count(), 3);
     let _ = fs::remove_dir_all(r);
 }
