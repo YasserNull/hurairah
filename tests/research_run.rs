@@ -1,7 +1,7 @@
 // The whole loop with a fake model and a fake web.
 use hurairah::json::{self, Json};
 use hurairah::research::fetch::{FetchError, Fetched};
-use hurairah::research::run::{self, Config, Event, Run, Web};
+use hurairah::research::run::{Config, Event, Run, Web};
 use hurairah::research::search::{Backend, Hit};
 use hurairah::research::steps::{Brain, Reply};
 use hurairah::research::store::Store;
@@ -200,7 +200,6 @@ fn stops_when_searches_run_dry() {
     let out = Run::new(Config::new("q", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
     assert!(out.reason.contains("three rounds"), "{}", out.reason);
     assert_eq!(b.steps.iter().filter(|s| *s == "queries").count(), 3);
-    assert!(fs::read_to_string(&out.report).unwrap().contains("/research continue"));
     let _ = fs::remove_dir_all(r);
 }
 
@@ -227,10 +226,6 @@ fn ctrl_c_then_resume() {
     assert!(out.found, "{:?}", out);
     assert!(!b.steps.contains(&"plan".to_string()));
     assert!(events.iter().any(|e| matches!(e, Event::Log(s) if s.starts_with("resuming"))));
-    let listed = run::list(&r);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].1, "What are the rules of ownership in Rust?");
-    assert_eq!(listed[0].2, "found");
     let _ = fs::remove_dir_all(r);
 }
 

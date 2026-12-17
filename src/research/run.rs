@@ -1179,7 +1179,6 @@ impl<'a> Run<'a> {
             if !self.missing.is_empty() {
                 r.push_str(&format!("Still unknown: {}\n\n", self.missing));
             }
-            r.push_str("Continue with: /research continue\n\n");
         }
         r.push_str(&format!("## Notes ({})\n\n", self.notes.len()));
         for n in &self.notes {
@@ -1316,16 +1315,4 @@ fn grep_text(text: &str, words: &[String], cap: usize) -> String {
         }
     }
     out
-}
-
-// research folders that can be continued, newest first, with their question and status
-pub fn list(root: &Path) -> Vec<(PathBuf, String, String)> {
-    store::list(root)
-        .into_iter()
-        .map(|p| {
-            let t = fs::read_to_string(p.join("task.json")).ok().and_then(|s| json::parse(&s).ok());
-            let g = |k: &str| t.as_ref().and_then(|v| v.get(k)).and_then(Json::as_str).unwrap_or("").to_string();
-            (p, g("question"), g("status"))
-        })
-        .collect()
 }

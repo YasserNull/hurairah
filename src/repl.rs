@@ -7,7 +7,7 @@
 use crate::api::{self, Delta, Model, StreamError};
 use crate::http::Endpoint;
 use crate::json::Json;
-use crate::research::run::{self as research, Config, Event, Outcome, RealWeb, Run};
+use crate::research::run::{Config, Event, Outcome, RealWeb, Run};
 use crate::research::steps::Engine;
 use crate::research::store::{self, now_secs, Store};
 use crate::session;
@@ -114,7 +114,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/thinking", &format!("thinking is {}", shown), true));
     let scroll = if auto_scroll { "on, enter turns it off" } else { "off, enter turns it on" };
     all.push(item("/auto-scroll", &format!("auto-scroll is {}", scroll), true));
-    all.push(item("/research", "deep web research: <question> | continue [N] | list", false));
+    all.push(item("/research", "deep web research: <question>", false));
     all.push(item("/resume", "go back to a saved chat", false));
     all.push(item("/clear", "clear the screen and start a new chat", true));
     all.push(item("/new", "new chat (the screen stays)", true));
@@ -183,36 +183,16 @@ pub fn command(line: &str) -> Option<Command> {
 #[derive(Debug, PartialEq)]
 pub enum ResearchArg {
     Ask(String),
-    Resume(Option<usize>), // None: the newest one that did not find its answer
-    List,
     Help,
 }
 
+// everything after /research is the question; nothing after it shows how to use it
 pub fn research_arg(rest: &str) -> ResearchArg {
     let rest = rest.trim();
-    let mut it = rest.split_whitespace();
-    match (it.next(), it.next(), it.next()) {
-        (None, _, _) => ResearchArg::Help,
-        (Some("list"), None, _) => ResearchArg::List,
-        // "resume" was its first name; /resume alone is for chats now
-        (Some("continue" | "resume"), None, _) => ResearchArg::Resume(None),
-        (Some("continue" | "resume"), Some(n), None) => match n.parse::<usize>() {
-            Ok(n) if n > 0 => ResearchArg::Resume(Some(n)),
-            _ => ResearchArg::Ask(rest.to_string()),
-        },
-        _ => ResearchArg::Ask(rest.to_string()),
-    }
-}
-
-// which folder /research continue [N] continues; `list` is newest first with (folder, question, status)
-pub fn pick_resume(list: &[(PathBuf, String, String)], n: Option<usize>) -> Result<usize, String> {
-    match n {
-        Some(n) if n <= list.len() => Ok(n - 1),
-        Some(n) => Err(format!("there is no research {} (/research list shows {})", n, list.len())),
-        None => list
-            .iter()
-            .position(|(_, _, status)| status != "found")
-            .ok_or_else(|| "no unfinished research to continue (/research list shows them all)".to_string()),
+    if rest.is_empty() {
+        ResearchArg::Help
+    } else {
+        ResearchArg::Ask(rest.to_string())
     }
 }
 
@@ -1127,41 +1107,16 @@ impl Repl {
     fn research(&mut self, arg: ResearchArg, tx: &Sender<Ev>) -> Step {
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         let root = store::root();
-        let mut question = String::new(); // stays empty on resume: then it comes from the folder
-        let st = match arg {
+        let (question, st) = match arg {
             ResearchArg::Help => {
                 out(&format!(
-                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n/research continue [N] continue one (N from /research list; default: the newest unfinished)\n/research list        past research, newest first\nctrl+c stops it; the folder keeps everything, so continue carries on{}\n",
+                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\nctrl+c stops it and shows what was found so far{}\n",
                     d, self.idle_minutes, r
                 ));
                 return Step::Idle;
             }
-            ResearchArg::List => {
-                let list = research::list(&root);
-                if list.is_empty() {
-                    out(&format!("{}no research yet ({}){}\n", d, root.display(), r));
-                }
-                for (i, (dir, q, status)) in list.iter().enumerate() {
-                    out(&format!("{}{:>3}. [{}] {}  {}{}\n", d, i + 1, status, q, dir.display(), r));
-                }
-                return Step::Idle;
-            }
-            ResearchArg::Resume(n) => {
-                let list = research::list(&root);
-                let st = pick_resume(&list, n).and_then(|i| Store::open(&list[i].0).map_err(|e| format!("{}: {}", list[i].0.display(), e)));
-                match st {
-                    Ok(st) => st,
-                    Err(e) => {
-                        out(&format!("{}{}{}\n", d, e, r));
-                        return Step::Idle;
-                    }
-                }
-            }
             ResearchArg::Ask(q) => match Store::create(&root, &q) {
-                Ok(st) => {
-                    question = q;
-                    st
-                }
+                Ok(st) => (q, st),
                 Err(e) => {
                     out(&format!("{}error: cannot make a folder in {}: {}{}\n", red, root.display(), e, r));
                     return Step::Idle;
@@ -1171,11 +1126,6 @@ impl Repl {
         if !crate::research::proc::have("curl") {
             out(&format!("{}error: /research needs curl (apt install curl, or pkg install curl on Termux){}\n", red, r));
             return Step::Idle;
-        }
-        if question.is_empty() {
-            if let Some(t) = st.read("task.json").ok().and_then(|t| crate::json::parse(&t).ok()) {
-                question = t.get("question").and_then(Json::as_str).unwrap_or("").to_string();
-            }
         }
         let mut cfg = Config::new(&question, self.model.ctx);
         cfg.idle = Duration::from_secs(self.idle_minutes * 60);
@@ -1311,7 +1261,6 @@ impl Repl {
                 out(&format!("{}best answer so far (not checked):{}\n{}\n", d, r, o.answer.trim()));
                 text.push_str(&format!("Not checked against the sources yet: {}", o.answer.trim()));
             }
-            out(&format!("{}/research continue carries on{}\n", d, r));
         }
         out(&format!("{}report: {}{}\n\n", d, o.report.display(), r));
         // the result joins the conversation, so a follow-up question can use it

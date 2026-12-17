@@ -43,7 +43,7 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/research <question>`: deep research on the web (below).
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
-  `$HURAIRAH_HOME/sessions/`). Research has its own list (`/research list`).
+  `$HURAIRAH_HOME/sessions/`).
 - `/clear`: clear the screen and start a new chat; the last one stays in `/resume`.
 - `/new`: a new chat, the screen stays.
 - `/exit`: quit.
@@ -94,8 +94,8 @@ doing now:
 The `│` lines are the model's thinking (only with `/thinking` on), the `›` lines what it writes. Between steps the status line shows the last
 step's read and write speed, and at the end a line sums up the model's steps and tokens.
 
-- `/research continue [N]`: carry on from where one stopped (default: the newest that did not find its answer).
-- `/research list`: past research, newest first, with its status.
+`/research` has no sub-commands: every word after it is the question. Ctrl+C stops it and shows what was found so
+far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
 question: `task.json` (the plan, the queue, the state), `notes.jsonl` (each fact with its quote and source),

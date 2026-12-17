@@ -1,6 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
-use std::path::PathBuf;
+use hurairah::repl::{menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -132,18 +131,14 @@ fn research_command() {
     assert_eq!(command("/research  how does  the borrow checker work? "), ask("how does  the borrow checker work?"));
     assert_eq!(command("/research كيف يعمل المترجم"), ask("كيف يعمل المترجم"));
     assert_eq!(command("/research"), Some(Command::Research(ResearchArg::Help)));
-    assert_eq!(command("/research list"), Some(Command::Research(ResearchArg::List)));
-    assert_eq!(command("/research resume"), Some(Command::Research(ResearchArg::Resume(None))));
-    assert_eq!(command("/research resume 2"), Some(Command::Research(ResearchArg::Resume(Some(2)))));
-    // anything longer is a question, even when it starts with a command word
-    assert_eq!(command("/research list of rust web frameworks"), ask("list of rust web frameworks"));
-    assert_eq!(command("/research resume writing tips"), ask("resume writing tips"));
-    assert_eq!(research_arg("resume 0"), ResearchArg::Ask("resume 0".into()));
+    // there are no sub-commands: every word after /research is the question
+    assert_eq!(command("/research list"), ask("list"));
+    assert_eq!(command("/research continue"), ask("continue"));
+    assert_eq!(command("/research resume 2"), ask("resume 2"));
+    assert_eq!(research_arg("  what is llm?  "), ResearchArg::Ask("what is llm?".into()));
     assert_eq!(texts(&menu("/re", &[], None, true)), vec!["/research", "/resume"]);
     assert!(!menu("/re", &[], None, true)[0].submit); // taking it leaves room for the question
-    // "continue" is the word now; "resume" still works
-    assert_eq!(command("/research continue"), Some(Command::Research(ResearchArg::Resume(None))));
-    assert_eq!(command("/research continue 3"), Some(Command::Research(ResearchArg::Resume(Some(3)))));
+    assert_eq!(menu("/re", &[], None, true)[0].desc, "deep web research: <question>");
 }
 
 #[test]
@@ -160,18 +155,6 @@ fn chat_commands() {
     assert_eq!(texts(&resume_menu("/resume term", &chats).unwrap()), vec!["/resume 2"]);
     assert_eq!(texts(&resume_menu("/resume 1", &chats).unwrap()), vec!["/resume 1"]);
     assert!(resume_menu("/resum", &chats).is_none());
-}
-
-#[test]
-fn research_resume_pick() {
-    let e = |s: &str| (PathBuf::from("x"), "q".to_string(), s.to_string());
-    let list = vec![e("found"), e("stopped"), e("ended")];
-    assert_eq!(pick_resume(&list, None), Ok(1)); // newest that did not find its answer
-    assert_eq!(pick_resume(&list, Some(1)), Ok(0)); // a found one can still be continued by number
-    assert_eq!(pick_resume(&list, Some(3)), Ok(2));
-    assert!(pick_resume(&list, Some(4)).is_err());
-    assert!(pick_resume(&[e("found")], None).is_err());
-    assert!(pick_resume(&[], None).is_err());
 }
 
 #[test]
