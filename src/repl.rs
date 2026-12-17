@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -62,6 +62,11 @@ fn move_sel(items: &[Item], sel: usize, step: usize) -> usize {
 
 // efforts: the model's thinking levels, effort: the one chosen, thinking: whether thinking is shown
 pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool) -> Vec<Item> {
+    menu_with(buf, efforts, effort, thinking, true)
+}
+
+// the same, with auto_scroll: whether new text shows as it comes (/auto-scroll)
+pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool, auto_scroll: bool) -> Vec<Item> {
     if !buf.starts_with('/') {
         return vec![];
     }
@@ -87,6 +92,14 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool)
             .map(|(w, d)| item(&format!("/thinking {}", w), d, true))
             .collect();
     }
+    if let Some(arg) = buf.strip_prefix("/auto-scroll ") {
+        let arg = arg.trim_start();
+        return [("on", "new text shows as it comes"), ("off", "hold it until the end or a key press, so the view stays put")]
+            .iter()
+            .filter(|(w, _)| w.starts_with(arg))
+            .map(|(w, d)| item(&format!("/auto-scroll {}", w), d, true))
+            .collect();
+    }
     if buf.contains(char::is_whitespace) {
         return vec![];
     }
@@ -99,6 +112,8 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool)
     }
     let shown = if thinking { "shown, enter hides it" } else { "hidden, enter shows it" };
     all.push(item("/thinking", &format!("thinking is {}", shown), true));
+    let scroll = if auto_scroll { "on, enter turns it off" } else { "off, enter turns it on" };
+    all.push(item("/auto-scroll", &format!("auto-scroll is {}", scroll), true));
     all.push(item("/research", "deep web research: <question> | continue [N] | list", false));
     all.push(item("/resume", "go back to a saved chat", false));
     all.push(item("/clear", "clear the screen and start a new chat", true));
@@ -124,6 +139,7 @@ pub fn resume_menu(buf: &str, chats: &[(String, String)]) -> Option<Vec<Item>> {
 pub enum Command {
     Effort(Option<String>),   // None: list the levels. /think is its old name
     Thinking(Option<bool>),   // None: toggle
+    AutoScroll(Option<bool>), // None: toggle
     Research(ResearchArg),
     Resume(Option<String>), // None: list the saved chats
     Clear,
@@ -147,6 +163,12 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Thinking(None),
             Some("on" | "show") => Command::Thinking(Some(true)),
             Some("off" | "hide") => Command::Thinking(Some(false)),
+            Some(_) => Command::Unknown(line.to_string()),
+        },
+        "/auto-scroll" => match arg.as_deref() {
+            None => Command::AutoScroll(None),
+            Some("on") => Command::AutoScroll(Some(true)),
+            Some("off") => Command::AutoScroll(Some(false)),
             Some(_) => Command::Unknown(line.to_string()),
         },
         "/research" => Command::Research(research_arg(rest)),
@@ -482,6 +504,8 @@ pub struct Repl {
     build: Option<String>,
     effort: Option<String>,
     show_thinking: bool, // /thinking: the thinking text, or only a line that says it is thinking
+    auto_scroll: bool,   // /auto-scroll: off holds the output of an answer or a research
+    told_hold: bool,     // the line that says output is held was shown once
     cols: usize,         // terminal width, read once
     messages: Vec<Json>,
     tty: bool,
@@ -496,10 +520,69 @@ fn msg(role: &str, content: &str) -> Json {
     Json::obj(vec![("role", Json::str(role)), ("content", Json::str(content))])
 }
 
-fn out(s: &str) {
+// With /auto-scroll off, what an answer or a research prints is held here, so a terminal that jumps
+// to the bottom on new text (Termux does, whatever the program asks) leaves the view alone. A key
+// press shows what is held so far; the end shows the rest. The status line that redraws is kept
+// apart: only its last state is shown.
+struct Held {
+    text: String,
+    status: Option<String>,
+}
+
+static HOLD: Mutex<Option<Held>> = Mutex::new(None);
+
+fn write_now(s: &str) {
     let mut o = io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
     let _ = o.flush();
+}
+
+fn out(s: &str) {
+    if let Ok(mut h) = HOLD.lock() {
+        if let Some(h) = h.as_mut() {
+            h.text.push_str(s);
+            return;
+        }
+    }
+    write_now(s);
+}
+
+// a line that redraws in place
+fn out_status(s: &str) {
+    if let Ok(mut h) = HOLD.lock() {
+        if let Some(h) = h.as_mut() {
+            h.status = Some(s.to_string());
+            return;
+        }
+    }
+    write_now(s);
+}
+
+pub fn holding() -> bool {
+    HOLD.lock().map(|h| h.is_some()).unwrap_or(false)
+}
+
+fn hold_start() {
+    if let Ok(mut h) = HOLD.lock() {
+        *h = Some(Held { text: String::new(), status: None });
+    }
+}
+
+// show what is held; `stop` ends holding
+fn hold_flush(stop: bool) {
+    let held = match HOLD.lock() {
+        Ok(mut h) => {
+            let taken = if stop { h.take() } else { h.as_mut().map(|x| Held { text: std::mem::take(&mut x.text), status: x.status.take() }) };
+            taken
+        }
+        Err(_) => None,
+    };
+    if let Some(x) = held {
+        write_now(&x.text);
+        if let Some(st) = x.status {
+            write_now(&st);
+        }
+    }
 }
 
 // at most n characters, with … when cut
@@ -629,7 +712,7 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
+        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
         r.reset();
         r
     }
@@ -691,7 +774,7 @@ impl Repl {
                 return v;
             }
         }
-        menu(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking)
+        menu_with(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking, self.auto_scroll)
     }
 
     fn resume(&mut self, arg: Option<String>) {
@@ -855,6 +938,8 @@ impl Repl {
                             if let Some(a) = &answer {
                                 if k == Key::CtrlC {
                                     a.cancel.store(true, Ordering::Relaxed);
+                                } else if holding() {
+                                    hold_flush(false); // a key shows what is held so far
                                 }
                                 continue; // typing during an answer is dropped
                             }
@@ -862,6 +947,9 @@ impl Repl {
                                 if k == Key::CtrlC && !r.cancel.swap(true, Ordering::Relaxed) {
                                     let s = format!("{} · stopping…", r.status);
                                     self.research_status(r, &s);
+                                    hold_flush(false); // so "stopping" shows with auto-scroll off too
+                                } else if k != Key::CtrlC && holding() {
+                                    hold_flush(false);
                                 }
                                 continue;
                             }
@@ -886,8 +974,14 @@ impl Repl {
                                     out("\n");
                                     match self.submit(&line, &tx) {
                                         Step::Quit => return,
-                                        Step::Answering(a) => answer = Some(a),
-                                        Step::Researching(r) => research = Some(r),
+                                        Step::Answering(a) => {
+                                            answer = Some(a);
+                                            self.started();
+                                        }
+                                        Step::Researching(r) => {
+                                            research = Some(r);
+                                            self.started();
+                                        }
                                         Step::Idle => {
                                             screen = Screen::default();
                                             screen.draw(&ed, &[]);
@@ -921,6 +1015,7 @@ impl Repl {
                     }
                 }
                 Ev::ResearchEnd(res) => {
+                    hold_flush(true);
                     if let Some(r) = research.take() {
                         self.research_done(r, res);
                     }
@@ -933,6 +1028,7 @@ impl Repl {
                     }
                 }
                 Ev::StreamEnd(res) => {
+                    hold_flush(true);
                     if let Some(a) = answer.take() {
                         self.finish(a, res);
                     }
@@ -946,6 +1042,18 @@ impl Repl {
                 }
             }
         }
+    }
+
+    // an answer or a research starts: with /auto-scroll off its output is held from here
+    fn started(&mut self) {
+        if !self.tty || self.auto_scroll {
+            return;
+        }
+        if !self.told_hold {
+            out(&format!("{}auto-scroll is off: this shows at the end, or press any key to see it so far{}\n", DIM, RESET));
+            self.told_hold = true;
+        }
+        hold_start();
     }
 
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
@@ -973,6 +1081,11 @@ impl Repl {
                 out(&format!("{}new chat (the last one is in /resume){}\n\n", d, r));
             }
             Command::Resume(arg) => self.resume(arg),
+            Command::AutoScroll(on) => {
+                self.auto_scroll = on.unwrap_or(!self.auto_scroll);
+                let what = if self.auto_scroll { "on: new text shows as it comes" } else { "off: answers and research show at the end, or when you press a key" };
+                out(&format!("{}auto-scroll {}{}\n", d, what, r));
+            }
             Command::Thinking(on) => {
                 self.show_thinking = on.unwrap_or(!self.show_thinking);
                 let what = if self.show_thinking { "shown" } else { "hidden (a line counts it while it runs)" };
@@ -1103,7 +1216,7 @@ impl Repl {
             return;
         }
         let line = status_line(s, &rs.model.part(), self.cols.max(2) - 1);
-        out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
+        out_status(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
     }
 
     fn research_log(&self, rs: &mut Researching, l: &str) {
@@ -1239,7 +1352,7 @@ impl Repl {
     }
 
     fn draw_live(&self, a: &mut Answer) {
-        if !self.tty {
+        if !self.tty || holding() {
             return;
         }
         match live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress) {

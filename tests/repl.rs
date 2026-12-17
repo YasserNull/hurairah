@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/research", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/research", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
@@ -105,7 +105,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 6);
+    assert_eq!(ed.sel, 7);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -260,7 +260,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(6));
+    assert_eq!(selected(&m, ed.sel), Some(7));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels
@@ -272,4 +272,16 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(ed.key(Key::Tab, &m), Edit::Nothing);
     assert_eq!(ed.key(Key::Down, &m), Edit::Nothing);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/effort".into()));
+}
+
+#[test]
+fn auto_scroll_command() {
+    assert_eq!(command("/auto-scroll"), Some(Command::AutoScroll(None)));
+    assert_eq!(command("/auto-scroll off"), Some(Command::AutoScroll(Some(false))));
+    assert_eq!(command("/auto-scroll on"), Some(Command::AutoScroll(Some(true))));
+    assert_eq!(command("/auto-scroll maybe"), Some(Command::Unknown("/auto-scroll maybe".into())));
+    // on by default; the menu says what Enter will do
+    assert!(menu("/auto", &[], None, true)[0].desc.contains("is on"));
+    assert!(menu_with("/auto", &[], None, true, false)[0].desc.contains("is off"));
+    assert_eq!(texts(&menu("/auto-scroll o", &[], None, true)), vec!["/auto-scroll on", "/auto-scroll off"]);
 }
