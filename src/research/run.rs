@@ -499,7 +499,7 @@ impl<'a> Run<'a> {
         let all = hits.len();
         let fresh: Vec<Hit> = hits.into_iter().filter(|h| self.is_new(&h.url)).take(10).collect();
         let new = if fresh.len() < all { format!(" ({} new)", fresh.len()) } else { String::new() };
-        self.tool(&format!("Searched {} \"{}\" · {} results{}", b.name(), short(&q.q, 80), all, new));
+        self.tool(&format!("Searched {} \"{}\" · {} result{}{}", b.name(), short(&q.q, 80), all, if all == 1 { "" } else { "s" }, new));
         if fresh.is_empty() {
             return Ok(());
         }

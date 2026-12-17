@@ -30,10 +30,15 @@ pub trait Brain {
     fn ask(&mut self, name: &str, system: &str, user: &str, schema: &Json, cancel: &Arc<AtomicBool>) -> Result<Reply, String>;
 }
 
+// sees every piece of every model step as it streams, with the step's name: the REPL shows thinking,
+// prompt reading and speeds from it
+pub type Tap = Box<dyn FnMut(&str, &api::Delta) + Send>;
+
 pub struct Engine {
     pub ep: Endpoint,
     pub model: String,
     pub effort: Option<String>,
+    pub tap: Option<Tap>,
 }
 
 pub const CANCELLED: &str = "cancelled";
@@ -48,10 +53,16 @@ impl Brain for Engine {
             let bytes = req.dump().len();
             let mut text = String::new();
             let mut prompt = None;
-            let r = api::chat_stream(&self.ep, &req, cancel.clone(), |d| match d {
-                api::Delta::Content(s) => text.push_str(&s),
-                api::Delta::Done { stats, .. } => prompt = stats.prompt,
-                api::Delta::Reasoning(_) | api::Delta::Progress { .. } => {}
+            let tap = &mut self.tap;
+            let r = api::chat_stream(&self.ep, &req, cancel.clone(), |d| {
+                if let Some(t) = tap.as_mut() {
+                    t(name, &d);
+                }
+                match d {
+                    api::Delta::Content(s) => text.push_str(&s),
+                    api::Delta::Done { stats, .. } => prompt = stats.prompt,
+                    api::Delta::Reasoning(_) | api::Delta::Progress { .. } => {}
+                }
             });
             match r {
                 Err(api::StreamError::Cancelled) => return Err(CANCELLED.into()),

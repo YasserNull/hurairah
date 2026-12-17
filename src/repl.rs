@@ -277,6 +277,7 @@ enum Ev {
     Delta(Delta),
     StreamEnd(Result<(), StreamError>),
     Research(Event),
+    ResearchModel(String, Delta), // a piece of a research's model step, with the step's name
     ResearchEnd(Result<Outcome, String>),
 }
 
@@ -284,6 +285,100 @@ struct Researching {
     question: String,
     cancel: Arc<AtomicBool>,
     status: String, // the line that redraws; empty: nothing on screen yet
+    model: ModelLive,
+    think: String,  // thinking text not shown yet: it is shown a whole line at a time, above the status
+    think_named: bool, // this step's thinking already started with the step's name
+}
+
+// the model's side of a research, for its status line and the totals at the end
+#[derive(Debug, Clone, Default)]
+pub struct ModelLive {
+    pub step: String,                          // the step running now; empty: none
+    pub step_at: Option<Instant>,
+    pub progress: Option<(u64, u64, u64)>,     // prompt reading: processed, total, cached
+    pub think_chunks: u64,                     // in this step
+    pub chunks: u64,                           // in this step, thinking included
+    pub last: Option<(Option<f64>, Option<f64>)>, // the last step's reading and writing speed
+    pub steps: u64,                            // steps finished
+    pub read: u64,                             // prompt tokens read, over all steps (cached ones left out)
+    pub wrote: u64,                            // tokens written, over all steps
+}
+
+impl ModelLive {
+    pub fn on(&mut self, step: &str, d: &Delta) {
+        if self.step != step || self.step_at.is_none() {
+            self.step = step.to_string();
+            self.step_at = Some(Instant::now());
+            self.progress = None;
+            self.think_chunks = 0;
+            self.chunks = 0;
+        }
+        match d {
+            Delta::Progress { processed, total, cache, .. } => self.progress = Some((*processed, *total, *cache)),
+            Delta::Reasoning(_) => {
+                self.think_chunks += 1;
+                self.chunks += 1;
+            }
+            Delta::Content(_) => self.chunks += 1,
+            Delta::Done { stats, .. } => {
+                let secs = self.step_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                let wrote = stats.tokens.unwrap_or(self.chunks);
+                self.steps += 1;
+                self.read += stats.read().unwrap_or(0);
+                self.wrote += wrote;
+                let ws = stats.write_per_s.or_else(|| rate(wrote, stats.write_ms? / 1000.0)).or_else(|| rate(wrote, secs).filter(|_| secs >= 0.2)); // too short to time from here
+                self.last = Some((stats.read_per_s, ws));
+                self.step.clear();
+                self.step_at = None;
+            }
+        }
+    }
+
+    // what the model is doing now, for the end of the status line
+    pub fn part(&self) -> String {
+        let speeds = |(r, w): (Option<f64>, Option<f64>)| {
+            let mut v = vec![];
+            if let Some(r) = r {
+                v.push(format!("read {}", speed(r)));
+            }
+            if let Some(w) = w {
+                v.push(format!("write {}", speed(w)));
+            }
+            v.join(" · ")
+        };
+        let secs = match self.step_at {
+            Some(t) => t.elapsed().as_secs_f64(),
+            None => return self.last.map(speeds).unwrap_or_default(),
+        };
+        let doing = if self.chunks > self.think_chunks {
+            format!("writing ~{} tok", self.chunks - self.think_chunks)
+        } else if self.think_chunks > 0 {
+            format!("thinking ~{} tok", self.think_chunks)
+        } else {
+            match self.progress {
+                Some((done, total, cache)) if total > cache => {
+                    let (d, t) = (done.saturating_sub(cache).min(total - cache), total - cache);
+                    format!("reading {}/{} tok", d, t)
+                }
+                _ => "waiting".into(),
+            }
+        };
+        format!("model {}: {} · {:.0}s", self.step, doing, secs)
+    }
+
+    // the line after a research: what the model did over all of it
+    pub fn totals(&self) -> String {
+        let mut t = format!("model: {} step{} · read {} tok · wrote {} tok", self.steps, if self.steps == 1 { "" } else { "s" }, self.read, self.wrote);
+        if let Some((r, w)) = self.last {
+            if let Some(r) = r {
+                t.push_str(&format!(" · last read {}", speed(r)));
+            }
+            if let Some(w) = w {
+                t.push_str(&format!(" · last write {}", speed(w)));
+            }
+        }
+        t
+    }
 }
 
 pub struct Repl {
@@ -533,6 +628,12 @@ impl Repl {
                     if let Some(a) = &mut answer {
                         self.draw_live(a);
                     }
+                    if let Some(r) = &mut research {
+                        if r.model.step_at.is_some() {
+                            let s = r.status.clone();
+                            self.research_status(r, &s);
+                        }
+                    }
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -609,6 +710,11 @@ impl Repl {
                                 self.research_log(r, &line)
                             }
                         }
+                    }
+                }
+                Ev::ResearchModel(step, d) => {
+                    if let Some(r) = &mut research {
+                        self.research_model(r, &step, d);
                     }
                 }
                 Ev::ResearchEnd(res) => {
@@ -753,7 +859,11 @@ impl Repl {
         out(&format!("{}research folder: {}{}\n", d, st.dir.display(), r));
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let brain = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone() };
+        let tap_tx = tx.clone();
+        let tap: crate::research::steps::Tap = Box::new(move |step: &str, d: &Delta| {
+            let _ = tap_tx.send(Ev::ResearchModel(step.to_string(), d.clone()));
+        });
+        let brain = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone(), tap: Some(tap) };
         let (c, tx) = (cancel.clone(), tx.clone());
         thread::spawn(move || {
             let t2 = tx.clone();
@@ -770,7 +880,7 @@ impl Repl {
                 p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "the research crashed".into())
             })));
         });
-        Step::Researching(Researching { question, cancel, status: String::new() })
+        Step::Researching(Researching { question, cancel, status: String::new(), model: ModelLive::default(), think: String::new(), think_named: false })
     }
 
     // the one line that redraws; on a pipe only the lines that stay are printed
@@ -781,7 +891,13 @@ impl Repl {
         if !self.tty {
             return;
         }
-        let cols = term::size().1.max(2);
+        let model = rs.model.part();
+        let s = match (s.is_empty(), model.is_empty()) {
+            (_, true) => s.to_string(),
+            (true, false) => model,
+            (false, false) => format!("{} │ {}", s, model),
+        };
+        let cols = self.cols.max(2);
         let line: String = s.chars().take(cols - 1).collect();
         out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
     }
@@ -798,10 +914,56 @@ impl Repl {
         }
     }
 
+    // a model step's pieces: thinking shown a line at a time when /thinking is on, the rest in the status line
+    fn research_model(&self, rs: &mut Researching, step: &str, d: Delta) {
+        rs.model.on(step, &d);
+        match d {
+            Delta::Reasoning(t) if self.show_thinking => {
+                rs.think.push_str(&t);
+                // whole lines; a long one is cut at a space so it shows before its end comes
+                let width = self.cols.saturating_sub(6).max(20);
+                loop {
+                    let cut = match rs.think.find('\n') {
+                        Some(i) if rs.think[..i].chars().count() <= width => i + 1,
+                        _ if rs.think.chars().count() > width => {
+                            let end = rs.think.char_indices().nth(width).map(|(i, _)| i).unwrap_or(rs.think.len());
+                            rs.think[..end].rfind(' ').map(|i| i + 1).unwrap_or(end)
+                        }
+                        _ => break,
+                    };
+                    let line: String = rs.think.drain(..cut).collect();
+                    self.think_line(rs, step, line.trim_end());
+                }
+            }
+            Delta::Done { .. } => {
+                let rest = std::mem::take(&mut rs.think);
+                self.think_line(rs, step, rest.trim_end());
+                rs.think_named = false;
+            }
+            _ => {}
+        }
+        let s = rs.status.clone();
+        self.research_status(rs, &s);
+    }
+
+    fn think_line(&self, rs: &mut Researching, step: &str, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        // the first line of a step's thinking says which step it is
+        let name = if rs.think_named { String::new() } else { format!("{}: ", step) };
+        rs.think_named = true;
+        let l = format!("{}  │ {}{}{}", self.c(DIM), name, line, self.c(RESET));
+        self.research_log(rs, &l);
+    }
+
     fn research_done(&mut self, rs: Researching, res: Result<Outcome, String>) {
         let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
         if self.tty {
             out("\r\x1b[2K");
+        }
+        if rs.model.steps > 0 {
+            out(&format!("{}{}{}\n", d, rs.model.totals(), r));
         }
         let o = match res {
             Ok(o) => o,

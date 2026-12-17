@@ -1,5 +1,5 @@
-use hurairah::api::Stats;
-use hurairah::repl::{command, live_line, menu, stats_line, Clock, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::api::{Delta, Stats};
+use hurairah::repl::{command, live_line, menu, stats_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -184,4 +184,27 @@ fn stats_line_from_the_server_and_from_the_clock() {
     // usage only: read speed from the time to the first piece
     let st = Stats { prompt: Some(800), tokens: Some(12), ..Default::default() };
     assert_eq!(stats_line(&st, Some(1000), &ck, None), "read 800 tok at ~500 tok/s · wrote 12 tok at ~10.0 tok/s (~16 thinking) · context 812/1000 (81%) · 2.8s");
+}
+
+#[test]
+fn research_model_part_follows_each_step() {
+    let mut m = ModelLive::default();
+    assert_eq!(m.part(), "");
+    m.on("extract", &Delta::Progress { processed: 1200, total: 4200, cache: 200, ms: 500 });
+    assert!(m.part().starts_with("model extract: reading 1000/4000 tok · "), "{}", m.part());
+    m.on("extract", &Delta::Reasoning("a".into()));
+    m.on("extract", &Delta::Reasoning("b".into()));
+    assert!(m.part().starts_with("model extract: thinking ~2 tok"), "{}", m.part());
+    m.on("extract", &Delta::Content("{".into()));
+    assert!(m.part().starts_with("model extract: writing ~1 tok"), "{}", m.part());
+    let stats = Stats { prompt: Some(4200), cached: Some(200), read_per_s: Some(2000.0), tokens: Some(30), write_per_s: Some(25.0), ..Default::default() };
+    m.on("extract", &Delta::Done { finish: Some("stop".into()), stats });
+    // between steps: the last step's speeds
+    assert_eq!(m.part(), "read 2000 tok/s · write 25.0 tok/s");
+    // a new step starts fresh, totals add up
+    m.on("rank", &Delta::Content("x".into()));
+    assert!(m.part().starts_with("model rank: writing ~1 tok"));
+    m.on("rank", &Delta::Done { finish: None, stats: Stats { prompt: Some(500), tokens: Some(5), ..Default::default() } });
+    assert_eq!(m.totals(), "model: 2 steps · read 4500 tok · wrote 35 tok");
+    assert_eq!(m.part(), "");
 }

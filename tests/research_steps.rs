@@ -1,3 +1,4 @@
+use hurairah::api::Delta;
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use hurairah::research::steps::{self, Brain, Choice, Engine, Reply};
@@ -131,9 +132,16 @@ fn engine_retries_once_after_a_bad_answer() {
         sse(&[r#"{"error":{"type":"structured_output_failed","code":"structured_output_failed","message":"reply did not match the schema"}}"#]),
         sse(&[&format!(r#"{{"choices":[{{"delta":{}}}]}}"#, content), r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":321,"completion_tokens":9}}"#]),
     ]);
-    let mut e = Engine { ep, model: "spark".into(), effort: Some("low".into()) };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let tap: steps::Tap = Box::new(move |name: &str, d: &Delta| s2.lock().unwrap().push((name.to_string(), d.clone())));
+    let mut e = Engine { ep, model: "spark".into(), effort: Some("low".into()), tap: Some(tap) };
     let ((ok, _), r) = steps::verify(&mut e, "q", "a", "[1] x", &no()).unwrap();
     assert!(ok);
+    // the tap saw the second try stream, named by its step
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().all(|(n, _)| n == "verify"));
+    assert!(matches!(seen.last(), Some((_, Delta::Done { stats, .. })) if stats.prompt == Some(321)));
     assert_eq!(r.prompt_tokens, Some(321));
     let bodies = got.lock().unwrap();
     assert_eq!(bodies.len(), 2);
@@ -150,12 +158,12 @@ fn engine_retries_once_after_a_bad_answer() {
 fn engine_gives_up_after_two_bad_answers_and_passes_other_errors() {
     let bad = sse(&[r#"{"choices":[{"delta":{"content":"not json"}}]}"#, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#]);
     let (ep, _) = engine(vec![bad.clone(), bad]);
-    let mut e = Engine { ep, model: "m".into(), effort: None };
+    let mut e = Engine { ep, model: "m".into(), effort: None, tap: None };
     assert!(steps::verify(&mut e, "q", "a", "x", &no()).unwrap_err().contains("verify step failed"));
 
     let body = r#"{"error":{"message":"context full"}}"#;
     let (ep, got) = engine(vec![format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{}", body.len(), body)]);
-    let mut e = Engine { ep, model: "m".into(), effort: None };
+    let mut e = Engine { ep, model: "m".into(), effort: None, tap: None };
     assert!(steps::verify(&mut e, "q", "a", "x", &no()).unwrap_err().contains("context full"));
     assert_eq!(got.lock().unwrap().len(), 1);
 }
