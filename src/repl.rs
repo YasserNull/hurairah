@@ -44,32 +44,42 @@ fn item(text: &str, desc: &str, submit: bool) -> Item {
     Item { text: text.into(), desc: desc.into(), submit }
 }
 
-pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>) -> Vec<Item> {
+// efforts: the model's thinking levels, effort: the one chosen, thinking: whether thinking is shown
+pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool) -> Vec<Item> {
     if !buf.starts_with('/') {
         return vec![];
     }
-    if let Some(arg) = buf.strip_prefix("/think ") {
-        if efforts.is_empty() {
-            return vec![];
+    // the argument of /effort (and its old name /think): the levels
+    for name in ["/effort", "/think"] {
+        if let Some(arg) = buf.strip_prefix(name).and_then(|a| a.strip_prefix(' ')) {
+            let arg = arg.trim_start();
+            return efforts
+                .iter()
+                .filter(|e| e.starts_with(arg))
+                .map(|e| {
+                    let desc = if Some(e.as_str()) == effort { "current" } else { "" };
+                    item(&format!("{} {}", name, e), desc, true)
+                })
+                .collect();
         }
+    }
+    if let Some(arg) = buf.strip_prefix("/thinking ") {
         let arg = arg.trim_start();
-        return efforts
+        return [("on", "show the model's thinking"), ("off", "hide it, show only that it is thinking")]
             .iter()
-            .filter(|e| e.starts_with(arg))
-            .map(|e| {
-                let desc = if Some(e.as_str()) == effort { "current" } else { "" };
-                item(&format!("/think {}", e), desc, true)
-            })
+            .filter(|(w, _)| w.starts_with(arg))
+            .map(|(w, d)| item(&format!("/thinking {}", w), d, true))
             .collect();
     }
     if buf.contains(char::is_whitespace) {
         return vec![];
     }
-    let current = format!("thinking level ({})", effort.unwrap_or("server default"));
     let mut all = vec![];
     if !efforts.is_empty() {
-        all.push(item("/think", &current, false));
+        all.push(item("/effort", &format!("thinking level ({})", effort.unwrap_or("server default")), false));
     }
+    let shown = if thinking { "shown, enter hides it" } else { "hidden, enter shows it" };
+    all.push(item("/thinking", &format!("thinking is {}", shown), true));
     all.push(item("/research", "deep web research: <question> | resume [N] | list", false));
     all.push(item("/new", "new session", true));
     all.push(item("/exit", "quit", true));
@@ -78,7 +88,8 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>) -> Vec<Item> {
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    Think(Option<String>), // None: list the levels
+    Effort(Option<String>),   // None: list the levels. /think is its old name
+    Thinking(Option<bool>),   // None: toggle
     Research(ResearchArg),
     New,
     Exit,
@@ -95,7 +106,13 @@ pub fn command(line: &str) -> Option<Command> {
     let arg = it.next().map(|s| s.to_string());
     let rest = line[name.len()..].trim();
     Some(match name {
-        "/think" => Command::Think(arg),
+        "/effort" | "/think" => Command::Effort(arg),
+        "/thinking" => match arg.as_deref() {
+            None => Command::Thinking(None),
+            Some("on" | "show") => Command::Thinking(Some(true)),
+            Some("off" | "hide") => Command::Thinking(Some(false)),
+            Some(_) => Command::Unknown(line.to_string()),
+        },
         "/research" => Command::Research(research_arg(rest)),
         "/new" => Command::New,
         "/exit" | "/quit" => Command::Exit,
@@ -274,6 +291,8 @@ pub struct Repl {
     model: Model,
     build: Option<String>,
     effort: Option<String>,
+    show_thinking: bool, // /thinking: the thinking text, or only a line that says it is thinking
+    cols: usize,         // terminal width, read once
     messages: Vec<Json>,
     tty: bool,
     searx: Option<String>,
@@ -307,11 +326,34 @@ struct Answer {
     started: Instant,
     cancel: Arc<AtomicBool>,
     done: Option<Delta>,
+    first_at: Option<Instant>,          // the first thinking or text: the prompt was read by then
+    progress: Option<(u64, u64, u64)>,  // prompt reading: processed, total, cached
+    think_chunks: u64,                  // thinking pieces streamed, about one token each
+    hidden_thinking: bool,              // thinking now, with /thinking off
+    live: bool,                         // the live line is on screen
+}
+
+// The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
+// or the model thinking with /thinking off. None once text is streaming (the text itself shows it moving).
+pub fn live_line(secs: f64, any_output: bool, hidden_thinking: bool, think_chunks: u64, progress: Option<(u64, u64, u64)>) -> Option<String> {
+    if hidden_thinking {
+        return Some(format!("· thinking · ~{} tokens · {:.1}s", think_chunks, secs));
+    }
+    if any_output {
+        return None;
+    }
+    Some(match progress {
+        Some((done, total, cache)) if total > cache => {
+            let (d, t) = (done.saturating_sub(cache), total - cache);
+            format!("· reading the prompt {}/{} tokens ({}%) · {:.1}s", d.min(t), t, d.min(t) * 100 / t, secs)
+        }
+        _ => format!("· waiting for the model · {:.1}s", secs),
+    })
 }
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60 };
+        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60 };
         r.reset();
         r
     }
@@ -346,6 +388,9 @@ impl Repl {
         if self.tty && _raw.is_none() {
             self.tty = false; // stty missing or refused: fall back to plain lines
         }
+        if self.tty {
+            self.cols = term::size().1;
+        }
         spawn_input(tx.clone(), self.tty);
         self.banner();
         self.event_loop(tx, rx);
@@ -364,7 +409,7 @@ impl Repl {
             info.push(format!("context {} tokens", n));
         }
         if !self.model.efforts.is_empty() {
-            info.push(format!("thinking: {}", self.model.efforts.join(", ")));
+            info.push(format!("effort: {}", self.model.efforts.join(", ")));
         }
         if self.model.vision {
             info.push("images".into());
@@ -407,9 +452,16 @@ impl Repl {
                     return;
                 }
             }
-            let ev = match rx.recv() {
+            // a quarter-second tick keeps the live line's clock moving while nothing arrives
+            let ev = match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(ev) => ev,
-                Err(_) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(a) = &mut answer {
+                        self.draw_live(a);
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             match ev {
                 Ev::Line(l) => pending.push_back(l),
@@ -435,11 +487,11 @@ impl Repl {
                                 }
                                 continue;
                             }
-                            let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref());
+                            let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking);
                             match ed.key(k, &items) {
                                 Edit::Nothing => {}
                                 Edit::Changed => {
-                                    let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref());
+                                    let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking);
                                     screen.draw(&ed, &items);
                                 }
                                 Edit::Interrupt => {
@@ -526,12 +578,17 @@ impl Repl {
                 self.reset();
                 out(&format!("{}new session{}\n\n", d, r));
             }
-            Command::Think(None) => {
+            Command::Thinking(on) => {
+                self.show_thinking = on.unwrap_or(!self.show_thinking);
+                let what = if self.show_thinking { "shown" } else { "hidden (a line counts it while it runs)" };
+                out(&format!("{}thinking {}{}\n", d, what, r));
+            }
+            Command::Effort(None) => {
                 if self.model.efforts.is_empty() {
                     out(&format!("{}this model does not offer thinking levels{}\n", d, r));
                 } else {
                     out(&format!(
-                        "{}thinking: {} (levels: {}){}\n",
+                        "{}effort: {} (levels: {}){}\n",
                         d,
                         self.effort.as_deref().unwrap_or("server default"),
                         self.model.efforts.join(", "),
@@ -539,9 +596,9 @@ impl Repl {
                     ));
                 }
             }
-            Command::Think(Some(level)) => {
+            Command::Effort(Some(level)) => {
                 if self.model.efforts.contains(&level) {
-                    out(&format!("{}thinking: {}{}\n", d, level, r));
+                    out(&format!("{}effort: {}{}\n", d, level, r));
                     self.effort = Some(level);
                 } else if self.model.efforts.is_empty() {
                     out(&format!("{}this model does not offer thinking levels{}\n", d, r));
@@ -716,13 +773,61 @@ impl Repl {
             });
             let _ = tx.send(Ev::StreamEnd(res));
         });
-        Answer { content: String::new(), in_reasoning: false, any_output: false, ends_nl: true, started: Instant::now(), cancel, done: None }
+        Answer {
+            content: String::new(),
+            in_reasoning: false,
+            any_output: false,
+            ends_nl: true,
+            started: Instant::now(),
+            cancel,
+            done: None,
+            first_at: None,
+            progress: None,
+            think_chunks: 0,
+            hidden_thinking: false,
+            live: false,
+        }
+    }
+
+    fn draw_live(&self, a: &mut Answer) {
+        if !self.tty {
+            return;
+        }
+        match live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress) {
+            Some(t) => {
+                let line: String = t.chars().take(self.cols.saturating_sub(1)).collect();
+                out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
+                a.live = true;
+            }
+            None => self.clear_live(a),
+        }
+    }
+
+    fn clear_live(&self, a: &mut Answer) {
+        if a.live {
+            out("\r\x1b[2K");
+            a.live = false;
+        }
     }
 
     fn show_delta(&self, a: &mut Answer, d: Delta) {
         let (dim, r) = (self.c(DIM), self.c(RESET));
+        if matches!(d, Delta::Reasoning(_) | Delta::Content(_)) && a.first_at.is_none() {
+            a.first_at = Some(Instant::now());
+        }
         match d {
+            Delta::Progress { processed, total, cache, .. } => {
+                a.progress = Some((processed, total, cache));
+                self.draw_live(a);
+            }
+            Delta::Reasoning(_) if !self.show_thinking => {
+                a.think_chunks += 1;
+                a.hidden_thinking = true;
+                self.draw_live(a);
+            }
             Delta::Reasoning(t) => {
+                a.think_chunks += 1;
+                self.clear_live(a);
                 if !a.in_reasoning {
                     out(dim);
                     a.in_reasoning = true;
@@ -732,6 +837,13 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Content(t) => {
+                self.clear_live(a);
+                if a.hidden_thinking {
+                    // the thinking stayed hidden: one line says it happened
+                    let secs = a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
+                    out(&format!("{}· thought for {:.1}s (~{} tokens){}\n", dim, secs, a.think_chunks, r));
+                    a.hidden_thinking = false;
+                }
                 if a.in_reasoning {
                     // one blank line between the thinking and the answer
                     out(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
@@ -743,12 +855,16 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Done { .. } => a.done = Some(d),
-            Delta::Progress { .. } => {}
         }
     }
 
-    fn finish(&mut self, a: Answer, res: Result<(), StreamError>) {
+    fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>) {
         let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        self.clear_live(&mut a);
+        if a.hidden_thinking {
+            let secs = a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
+            out(&format!("{}· thought for {:.1}s (~{} tokens){}\n", dim, secs, a.think_chunks, r));
+        }
         if a.in_reasoning {
             out(r);
         }

@@ -1,4 +1,4 @@
-use hurairah::repl::{command, menu, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{command, live_line, menu, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -12,27 +12,40 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None)), vec!["/think", "/research", "/new", "/exit"]);
-    assert_eq!(texts(&menu("/", &[], None)), vec!["/research", "/new", "/exit"]); // no levels: no /think
-    assert_eq!(texts(&menu("/e", &levels(), None)), vec!["/exit"]);
-    assert!(menu("hello /", &levels(), None).is_empty());
-    assert!(menu("/new x", &levels(), None).is_empty());
-    assert!(menu("/zzz", &levels(), None).is_empty());
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/research", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &[], None, true)), vec!["/thinking", "/research", "/new", "/exit"]); // no levels: no /effort
+    assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
+    assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
+    assert!(menu("hello /", &levels(), None, true).is_empty());
+    assert!(menu("/new x", &levels(), None, true).is_empty());
+    assert!(menu("/zzz", &levels(), None, true).is_empty());
+    // /thinking says what Enter will do, and runs at once
+    let m = menu("/thinking", &levels(), None, true);
+    assert!(m[0].desc.contains("shown") && m[0].submit);
+    assert!(menu("/thinking", &levels(), None, false)[0].desc.contains("hidden"));
 }
 
 #[test]
 fn menu_lists_levels() {
-    let m = menu("/think ", &levels(), Some("high"));
-    assert_eq!(texts(&m), vec!["/think none", "/think low", "/think medium", "/think high"]);
+    let m = menu("/effort ", &levels(), Some("high"), true);
+    assert_eq!(texts(&m), vec!["/effort none", "/effort low", "/effort medium", "/effort high"]);
     assert_eq!(m[3].desc, "current");
-    assert_eq!(texts(&menu("/think m", &levels(), None)), vec!["/think medium"]);
-    assert!(menu("/think ", &[], None).is_empty());
+    assert_eq!(texts(&menu("/effort m", &levels(), None, true)), vec!["/effort medium"]);
+    assert!(menu("/effort ", &[], None, true).is_empty());
+    // the old name still completes
+    assert_eq!(texts(&menu("/think m", &levels(), None, true)), vec!["/think medium"]);
+    assert_eq!(texts(&menu("/thinking o", &levels(), None, true)), vec!["/thinking on", "/thinking off"]);
 }
 
 #[test]
 fn commands() {
-    assert_eq!(command("/think high"), Some(Command::Think(Some("high".into()))));
-    assert_eq!(command(" /think "), Some(Command::Think(None)));
+    assert_eq!(command("/effort high"), Some(Command::Effort(Some("high".into()))));
+    assert_eq!(command("/think high"), Some(Command::Effort(Some("high".into()))));
+    assert_eq!(command(" /effort "), Some(Command::Effort(None)));
+    assert_eq!(command("/thinking"), Some(Command::Thinking(None)));
+    assert_eq!(command("/thinking off"), Some(Command::Thinking(Some(false))));
+    assert_eq!(command("/thinking show"), Some(Command::Thinking(Some(true))));
+    assert_eq!(command("/thinking maybe"), Some(Command::Unknown("/thinking maybe".into())));
     assert_eq!(command("/new"), Some(Command::New));
     assert_eq!(command("/quit"), Some(Command::Exit));
     assert_eq!(command("/x"), Some(Command::Unknown("/x".into())));
@@ -83,25 +96,30 @@ fn editor_menu_pick() {
     let lv = levels();
     let mut ed = Editor::default();
     typed(&mut ed, "/");
-    let m = menu(&ed.buf, &lv, None);
+    let m = menu(&ed.buf, &lv, None, true);
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 3);
+    assert_eq!(ed.sel, 4);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
-    // /think needs a level: Enter fills the line, then the levels show
-    typed(&mut ed, "/th");
-    let m = menu(&ed.buf, &lv, None);
+    // /effort needs a level: Enter fills the line, then the levels show
+    typed(&mut ed, "/ef");
+    let m = menu(&ed.buf, &lv, None, true);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Changed);
-    assert_eq!(ed.buf, "/think ");
+    assert_eq!(ed.buf, "/effort ");
     typed(&mut ed, "h");
-    let m = menu(&ed.buf, &lv, None);
+    let m = menu(&ed.buf, &lv, None, true);
     assert_eq!(ed.key(Key::Tab, &m), Edit::Changed);
-    assert_eq!(ed.buf, "/think high");
-    let m = menu(&ed.buf, &lv, None);
-    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/think high".into()));
+    assert_eq!(ed.buf, "/effort high");
+    let m = menu(&ed.buf, &lv, None, true);
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/effort high".into()));
+
+    // /thinking runs at once
+    typed(&mut ed, "/thin");
+    let m = menu(&ed.buf, &lv, None, true);
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/thinking".into()));
 }
 
 #[test]
@@ -117,8 +135,8 @@ fn research_command() {
     assert_eq!(command("/research list of rust web frameworks"), ask("list of rust web frameworks"));
     assert_eq!(command("/research resume writing tips"), ask("resume writing tips"));
     assert_eq!(research_arg("resume 0"), ResearchArg::Ask("resume 0".into()));
-    assert_eq!(texts(&menu("/re", &[], None)), vec!["/research"]);
-    assert!(!menu("/re", &[], None)[0].submit); // taking it leaves room for the question
+    assert_eq!(texts(&menu("/re", &[], None, true)), vec!["/research"]);
+    assert!(!menu("/re", &[], None, true)[0].submit); // taking it leaves room for the question
 }
 
 #[test]
@@ -131,4 +149,16 @@ fn research_resume_pick() {
     assert!(pick_resume(&list, Some(4)).is_err());
     assert!(pick_resume(&[e("found")], None).is_err());
     assert!(pick_resume(&[], None).is_err());
+}
+
+#[test]
+fn live_line_while_waiting_and_thinking() {
+    assert_eq!(live_line(0.4, false, false, 0, None).unwrap(), "· waiting for the model · 0.4s");
+    // progress counts only what is really read: the cached part is left out
+    assert_eq!(live_line(1.25, false, false, 0, Some((2500, 4000, 1000))).unwrap(), "· reading the prompt 1500/3000 tokens (50%) · 1.2s");
+    assert_eq!(live_line(2.0, false, false, 0, Some((10, 10, 10))).unwrap(), "· waiting for the model · 2.0s");
+    // thinking with /thinking off: counted, even after other output
+    assert_eq!(live_line(3.0, true, true, 42, None).unwrap(), "· thinking · ~42 tokens · 3.0s");
+    // text streaming: the text shows it moving
+    assert_eq!(live_line(3.0, true, false, 42, None), None);
 }
