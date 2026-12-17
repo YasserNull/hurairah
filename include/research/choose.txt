@@ -1,4 +1,4 @@
-A long source is open. Below is its map: numbered sections, pages or files. Choose how to read it:
+A long source is open. Below is its map: numbered sections, pages or files. Sections marked [matches] share the most words with the question. Choose how to read it:
 - "section" with n: read that section, page or file.
 - "grep" with words: search the whole source for lines with these words.
 - "read": read it from the start (or from where reading stopped).

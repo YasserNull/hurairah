@@ -10,6 +10,7 @@
 //   - three rounds of new queries bring no new link;
 //   - Ctrl+C, the disk limit, or the engine failing three times in a row.
 
+use super::bm25;
 use super::chunk::{self, Tokens};
 use super::clean::{self, Cleaner};
 use super::doc::{self, Doc, Kind};
@@ -232,6 +233,23 @@ pub struct Run<'a> {
     status: String,
     cleaner: Cleaner,
     prints: Vec<(usize, Vec<u64>)>, // each source read: its number and a sample of its text, to spot copies
+    src_dry: usize,                 // model steps in a row on this source that gave no new note
+    left: bool,                     // two such steps: the source is left
+}
+
+// how many parts of a text go to the model in one step
+const TOP: usize = 4;
+
+// what the reading of one text needs to carry around
+struct Reading<'r> {
+    n: usize,
+    link: &'r str,
+    title: &'r str,
+    d: &'r Doc,
+    links: &'r [(String, Option<usize>)],
+    depth: u64,
+    chunks: &'r [(usize, usize)],
+    scores: &'r [f64],
 }
 
 enum Stop {
@@ -268,6 +286,8 @@ impl<'a> Run<'a> {
             status: String::new(),
             cleaner: Cleaner::default(),
             prints: Vec::new(),
+            src_dry: 0,
+            left: false,
         };
         r.load();
         r
@@ -613,11 +633,11 @@ impl<'a> Run<'a> {
                 }
                 let _ = fs::write(dir.join("text.txt"), &d.text);
                 self.meta(n, item, &title, "doc");
-                self.read_doc(n, &item.url, &title, &d, &links, item.depth)
+                self.reading(n, &item.url, &title, |r| r.read_doc(n, &item.url, &title, &d, &links, item.depth, true))
             }
             Body::Tree(root) => {
                 self.meta(n, item, &title, "tree");
-                self.read_tree(n, &item.url, &title, &root, item.depth)
+                self.reading(n, &item.url, &title, |r| r.read_tree(n, &item.url, &title, &root, item.depth))
             }
         }
     }
@@ -724,107 +744,187 @@ impl<'a> Run<'a> {
         }
     }
 
-    // a long text: its map first when it has one, then the parts the model asks for
-    fn read_doc(&mut self, n: usize, link: &str, title: &str, d: &Doc, links: &[(String, Option<usize>)], depth: u64) -> Result<(), Stop> {
-        let size = self.piece_bytes();
-        let pieces = chunk::pieces(&d.text, size, size / 10);
-        if pieces.is_empty() {
+    // one source read from start to end; it is left early once two model steps in a row find nothing
+    fn reading(&mut self, _n: usize, _link: &str, title: &str, f: impl FnOnce(&mut Self) -> Result<(), Stop>) -> Result<(), Stop> {
+        self.src_dry = 0;
+        self.left = false;
+        let r = f(self);
+        if self.left {
+            self.tool(&format!("Left \"{}\" · two reads in a row gave nothing new", short(title, 60)));
+            self.left = false;
+        }
+        r
+    }
+
+    // ---- reading: code finds the parts that match the question, the model reads only those ----
+
+    // the words the reading looks for: the question and its plan, and most of all what the last
+    // answer said is still unknown
+    fn query(&self) -> Vec<(String, f64)> {
+        let mut parts: Vec<(&str, f64)> = vec![(&self.cfg.question, 1.0), (&self.plan.goal, 0.7), (&self.plan.done_when, 0.7), (&self.missing, 2.0)];
+        for s in &self.plan.subquestions {
+            parts.push((s, 1.0));
+        }
+        for t in &self.tried {
+            parts.push((t, 0.5));
+        }
+        bm25::query(&parts)
+    }
+
+    // small parts, so a few of them make one model step
+    fn chunk_bytes(&self) -> usize {
+        (self.piece_bytes() / TOP).clamp(300, 1500)
+    }
+
+    // a long text: its map first when it has one, else its best parts; `map` false for files in a tree
+    #[allow(clippy::too_many_arguments)]
+    fn read_doc(&mut self, n: usize, link: &str, title: &str, d: &Doc, links: &[(String, Option<usize>)], depth: u64, map: bool) -> Result<(), Stop> {
+        let size = self.chunk_bytes();
+        let chunks = chunk::pieces(&d.text, size, size / 10);
+        if chunks.is_empty() {
             return Ok(());
         }
-        let total = pieces.len();
+        let texts: Vec<&str> = chunks.iter().map(|&(a, b)| &d.text[a..b]).collect();
+        let scores = bm25::Index::new(&texts).scores(&self.query());
+        let mut read = vec![false; chunks.len()];
+        let r = Reading { n, link, title, d, links, depth, chunks: &chunks, scores: &scores };
         // short texts are read whole
-        if total <= 2 || d.places.len() < 3 {
-            return self.read_from(n, link, title, d, links, &pieces, 0, depth).map(|_| ());
+        if chunks.len() <= TOP {
+            let all: Vec<usize> = (0..chunks.len()).collect();
+            self.read_parts(&r, &all, &mut read)?;
+            return Ok(());
         }
-        let mut done = vec![false; total];
+        if !map || d.places.len() < 3 {
+            self.read_best(&r, &mut read, None)?;
+            return Ok(());
+        }
         let mut greps: Vec<Vec<String>> = Vec::new();
         for _round in 0..12 {
             self.checks()?;
-            let map = self.doc_map(d, &done, &pieces);
-            self.show(&format!("choosing where to read in \"{}\" ({} parts)", short(title, 50), total));
+            let map = self.doc_map(d, &read, &chunks, &scores);
+            self.show(&format!("choosing where to read in \"{}\" ({} sections)", short(title, 50), d.places.len()));
             let head = self.head();
-            let r = steps::choose(self.brain, &head, title, &map, &self.cancel);
-            let choice = self.step(r)?.unwrap_or(Choice::Read);
+            let r2 = steps::choose(self.brain, &head, title, &map, &self.cancel);
+            let choice = self.step(r2)?.unwrap_or(Choice::Read);
             self.log("choose", &format!("{:?}", choice));
             match choice {
                 Choice::Leave => return Ok(()),
                 Choice::Section(k) => {
-                    let at = match d.places.get(k.saturating_sub(1)) {
+                    let start = match d.places.get(k.saturating_sub(1)) {
                         Some(p) => p.at,
                         None => continue,
                     };
-                    let first = pieces.iter().rposition(|p| p.0 <= at).unwrap_or(0);
-                    let end = self.read_from(n, link, title, d, links, &pieces, first, depth)?;
-                    for x in done.iter_mut().take(end).skip(first) {
-                        *x = true;
-                    }
+                    let end = d.places.get(k).map(|p| p.at).unwrap_or(d.text.len()).max(start + 1);
+                    self.read_best(&r, &mut read, Some((start, end)))?;
                 }
                 Choice::Grep(words) => {
                     if greps.contains(&words) {
                         return Ok(()); // asked the same thing twice: nothing more here
                     }
                     greps.push(words.clone());
-                    let found = grep_text(&d.text, &words, size);
+                    let found = grep_text(&d.text, &words, self.piece_bytes());
                     if found.is_empty() {
                         self.log("grep", "nothing");
                         self.tool(&format!("Searched in \"{}\" for {} · nothing", short(title, 50), words.join(", ")));
                         continue;
                     }
                     self.show(&format!("searching \"{}\" for {}", short(title, 50), words.join(", ")));
-                    self.extract(n, link, title, &format!("lines with {}", words.join(", ")), &found, &[], depth)?;
+                    let place = format!("lines with {}", words.join(", "));
+                    self.extract(n, link, title, &place, &[(place.clone(), found.clone())], &[], depth)?;
                     let got = self.got();
                     self.tool(&format!("Searched in \"{}\" for {} · {} lines{}", short(title, 50), words.join(", "), found.lines().count(), got));
                 }
                 Choice::Read => {
-                    let first = match done.iter().position(|x| !x) {
-                        Some(f) => f,
-                        None => return Ok(()),
-                    };
-                    let end = self.read_from(n, link, title, d, links, &pieces, first, depth)?;
-                    for x in done.iter_mut().take(end).skip(first) {
-                        *x = true;
+                    if read.iter().all(|x| *x) {
+                        return Ok(());
                     }
+                    self.read_best(&r, &mut read, None)?;
                 }
             }
-            if done.iter().all(|x| *x) {
+            if self.left || read.iter().all(|x| *x) {
                 return Ok(());
             }
         }
         Ok(())
     }
 
-    // read pieces from `first` on while the model says the next one helps; returns where it stopped
-    #[allow(clippy::too_many_arguments)]
-    fn read_from(&mut self, n: usize, link: &str, title: &str, d: &Doc, links: &[(String, Option<usize>)], pieces: &[(usize, usize)], first: usize, depth: u64) -> Result<usize, Stop> {
-        let total = pieces.len();
-        for (i, &(a, b)) in pieces.iter().enumerate().skip(first) {
+    // the best matching parts (in `range` when given), a few per model step, while the model says
+    // more helps and the parts still match; when nothing matches, the parts in order from the first
+    // not read
+    fn read_best(&mut self, r: &Reading, read: &mut [bool], range: Option<(usize, usize)>) -> Result<(), Stop> {
+        let inside = |i: usize| match range {
+            Some((s, e)) => r.chunks[i].0 < e && r.chunks[i].1 > s,
+            None => true,
+        };
+        let top = (0..r.chunks.len()).filter(|&i| inside(i)).map(|i| r.scores[i]).fold(0.0, f64::max);
+        loop {
             self.checks()?;
-            let place = chunk::label(d, a, b);
-            let kind = if d.paged { "pdf" } else { "reading" };
-            self.show(&format!("{} {}/{} · \"{}\" {}", kind, i + 1, total, short(title, 50), place));
-            // links in this piece, and the menu links with the last piece
-            let last = i + 1 == total;
-            let here: Vec<String> = links
-                .iter()
-                .filter(|(_, at)| match at {
-                    Some(x) => *x >= a && *x < b,
-                    None => last,
-                })
-                .map(|(u, _)| u.clone())
-                .filter(|u| self.is_new(u))
-                .take(40)
-                .collect();
-            let keep = self.extract(n, link, title, &place, &d.text[a..b], &here, depth)?;
-            let got = self.got();
-            let part = if total > 1 { format!(" part {}/{}", i + 1, total) } else { String::new() };
-            let place = if place.is_empty() { String::new() } else { format!(" {}", place) };
-            self.tool(&format!("Read \"{}\"{}{}{}", short(title, 60), part, place, got));
-            let _ = fs::write(self.st.source_dir(n).join("pos"), b.to_string());
-            if !keep {
-                return Ok(i + 1);
+            let mut s = r.scores.to_vec();
+            for (i, x) in s.iter_mut().enumerate() {
+                if !inside(i) || *x < top / 4.0 {
+                    *x = 0.0;
+                }
+            }
+            let mut pick = bm25::best(&s, read, TOP);
+            if pick.is_empty() {
+                // nothing (left) that matches: in order, but only once per text or section
+                let none_read = (0..r.chunks.len()).filter(|&i| inside(i)).all(|i| !read[i]);
+                if top > 0.0 || !none_read {
+                    return Ok(());
+                }
+                pick = (0..r.chunks.len()).filter(|&i| inside(i) && !read[i]).take(TOP).collect();
+                if pick.is_empty() {
+                    return Ok(());
+                }
+            }
+            if !self.read_parts(r, &pick, read)? || self.left {
+                return Ok(());
+            }
+            if top == 0.0 && (0..r.chunks.len()).filter(|&i| inside(i)).all(|i| read[i]) {
+                return Ok(());
             }
         }
-        Ok(total)
+    }
+
+    // chosen parts to the model in one step, in text order, next ones joined; returns keep_reading
+    fn read_parts(&mut self, r: &Reading, pick: &[usize], read: &mut [bool]) -> Result<bool, Stop> {
+        let first = read.iter().all(|x| !x);
+        let mut pick = pick.to_vec();
+        pick.sort();
+        let mut groups: Vec<(usize, usize)> = Vec::new(); // byte ranges
+        let mut last = usize::MAX;
+        for &i in &pick {
+            read[i] = true;
+            let (a, b) = r.chunks[i];
+            match groups.last_mut() {
+                Some(g) if last != usize::MAX && i == last + 1 => g.1 = b,
+                _ => groups.push((a, b)),
+            }
+            last = i;
+        }
+        let parts: Vec<(String, String)> = groups.iter().map(|&(a, b)| (chunk::label(r.d, a, b), r.d.text[a..b].to_string())).collect();
+        let labels: Vec<&str> = parts.iter().map(|p| p.0.as_str()).collect();
+        let place = if parts.len() == 1 { labels[0].to_string() } else { format!("the parts that best match the question: {}", labels.join("; ")) };
+        // links in these parts, and the page's other links (menus) with the first step
+        let here: Vec<String> = r
+            .links
+            .iter()
+            .filter(|(_, at)| match at {
+                Some(x) => groups.iter().any(|&(a, b)| *x >= a && *x < b),
+                None => first,
+            })
+            .map(|(u, _)| u.clone())
+            .filter(|u| self.is_new(u))
+            .take(40)
+            .collect();
+        let kind = if r.d.paged { "pdf" } else { "reading" };
+        let done = read.iter().filter(|x| **x).count();
+        self.show(&format!("{} {}/{} parts · \"{}\" {}", kind, done, r.chunks.len(), short(r.title, 50), short(&labels.join(", "), 60)));
+        let keep = self.extract(r.n, r.link, r.title, &place, &parts, &here, r.depth)?;
+        let got = self.got();
+        let at = if labels.iter().all(|l| l.is_empty()) { String::new() } else { format!(" {}", short(&labels.join(", "), 80)) };
+        self.tool(&format!("Read \"{}\"{}{}", short(r.title, 60), at, got));
+        Ok(keep)
     }
 
     // a repository or an archive: the model reads its file map, then files or a search through them
@@ -838,13 +938,13 @@ impl<'a> Run<'a> {
         let _ = fs::write(self.st.source_dir(n).join("map.txt"), &map.text);
         let mut read = vec![false; files.len()];
         let mut greps: Vec<Vec<String>> = Vec::new();
+        // file paths that share words with the question are marked, and kept when the list is cut
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let scores = bm25::Index::new(&paths).scores(&self.query());
         for _round in 0..16 {
             self.checks()?;
-            let mut listing = String::new();
-            for (i, f) in files.iter().enumerate() {
-                listing.push_str(&format!("{}. {}{}\n", i + 1, f.path, if read[i] { " (read)" } else { "" }));
-            }
-            let listing = fit(&listing, self.map_cap());
+            let lines: Vec<(String, f64)> = files.iter().enumerate().map(|(i, f)| (format!("{}. {}{}{}", i + 1, f.path, mark(scores[i], &scores), if read[i] { " (read)" } else { "" }), scores[i])).collect();
+            let listing = fit_best(&lines, self.map_cap());
             self.show(&format!("choosing files in {} ({} files)", short(title, 50), files.len()));
             let head = self.head();
             let r = steps::choose(self.brain, &head, title, &listing, &self.cancel);
@@ -868,7 +968,8 @@ impl<'a> Run<'a> {
                     }
                     let text = fit(&text, self.piece_bytes());
                     self.show(&format!("searching {} for {}", short(title, 50), words.join(", ")));
-                    self.extract(n, link, title, &format!("search for {}", words.join(", ")), &text, &[], depth)?;
+                    let place = format!("search for {}", words.join(", "));
+                    self.extract(n, link, title, &place, &[(place.clone(), text)], &[], depth)?;
                     let got = self.got();
                     self.tool(&format!("Grepped {} for {} · {} hits{}", short(title, 50), words.join(", "), hits.len(), got));
                 }
@@ -880,21 +981,29 @@ impl<'a> Run<'a> {
                     read[k] = true;
                     let f = &files[k];
                     if let Some(d) = repo::read(root, &f.path) {
-                        let size = self.piece_bytes();
-                        let pieces = chunk::pieces(&d.text, size, size / 10);
                         let flink = format!("{} {}", link, f.path);
-                        self.read_from(n, &flink, &format!("{} {}", title, f.path), &d, &[], &pieces, 0, depth)?;
+                        self.read_doc(n, &flink, &format!("{} {}", title, f.path), &d, &[], depth, false)?;
                     }
                 }
+            }
+            if self.left {
+                return Ok(());
             }
         }
         Ok(())
     }
 
-    // one piece to the model; new quotes are checked against the piece before they become notes
+    // parts of a text to the model in one step; new quotes are checked against those parts before
+    // they become notes, and each note gets the place of the part its quote is in
     #[allow(clippy::too_many_arguments)]
-    fn extract(&mut self, n: usize, link: &str, title: &str, place: &str, piece: &str, links: &[String], depth: u64) -> Result<bool, Stop> {
+    fn extract(&mut self, n: usize, link: &str, title: &str, place: &str, parts: &[(String, String)], links: &[String], depth: u64) -> Result<bool, Stop> {
         self.compact()?;
+        let piece = if parts.len() == 1 {
+            parts[0].1.clone()
+        } else {
+            parts.iter().map(|(l, t)| format!("--- {} ---\n{}", l, t.trim_end())).collect::<Vec<_>>().join("\n\n")
+        };
+        let piece = piece.as_str();
         let head = self.head();
         let r = steps::extract(self.brain, &head, title, place, piece, links, &self.cancel);
         let e = match self.step(r)? {
@@ -911,7 +1020,8 @@ impl<'a> Run<'a> {
             if self.notes.iter().any(|x| norm(&x.quote) == q) {
                 continue;
             }
-            let note = Note { n: self.notes.len() + 1, quote: q, note: f.note, source: n, place: place.to_string(), url: link.to_string(), title: title.to_string() };
+            let at = parts.iter().find(|p| steps::quote_in(&p.1, &f.quote)).map(|p| p.0.as_str()).unwrap_or(place);
+            let note = Note { n: self.notes.len() + 1, quote: q, note: f.note, source: n, place: at.to_string(), url: link.to_string(), title: title.to_string() };
             let _ = self.st.append_json("notes.jsonl", &note.to_json());
             self.digest.push_str(&note.line());
             self.notes.push(note);
@@ -1075,13 +1185,19 @@ impl<'a> Run<'a> {
         self.st.path("report.md")
     }
 
-    fn doc_map(&self, d: &Doc, done: &[bool], pieces: &[(usize, usize)]) -> String {
-        let mut s = String::new();
+    // the text's sections, each marked by how well its best part matches the question
+    fn doc_map(&self, d: &Doc, read: &[bool], chunks: &[(usize, usize)], scores: &[f64]) -> String {
+        let mut sec = Vec::new();
         for (i, p) in d.places.iter().enumerate() {
-            let k = pieces.iter().rposition(|x| x.0 <= p.at).unwrap_or(0);
-            s.push_str(&format!("{}. {}{}\n", i + 1, short(&p.label, 90), if done[k] { " (read)" } else { "" }));
+            let end = d.places.get(i + 1).map(|x| x.at).unwrap_or(d.text.len()).max(p.at + 1);
+            let inside: Vec<usize> = (0..chunks.len()).filter(|&k| chunks[k].0 < end && chunks[k].1 > p.at).collect();
+            let best = inside.iter().map(|&k| scores[k]).fold(0.0, f64::max);
+            let done = !inside.is_empty() && inside.iter().all(|&k| read[k]);
+            sec.push((short(&p.label, 90), best, done));
         }
-        fit(&s, self.map_cap())
+        let all: Vec<f64> = sec.iter().map(|x| x.1).collect();
+        let lines: Vec<(String, f64)> = sec.iter().enumerate().map(|(i, (l, sc, done))| (format!("{}. {}{}{}", i + 1, l, mark(*sc, &all), if *done { " (read)" } else { "" }), *sc)).collect();
+        fit_best(&lines, self.map_cap())
     }
 }
 
@@ -1092,6 +1208,50 @@ fn k_of(c: &Choice, read: &[bool]) -> Option<usize> {
         Choice::Read => read.iter().position(|r| !r),
         _ => None,
     }
+}
+
+// " [matches]" on the lines that match the question best (a quarter of the best score or more)
+fn mark(score: f64, all: &[f64]) -> &'static str {
+    let top = all.iter().cloned().fold(0.0, f64::max);
+    if score > 0.0 && score >= top / 4.0 {
+        " [matches]"
+    } else {
+        ""
+    }
+}
+
+// all lines when they fit; else the best matching ones, in their order, then an even spread of the rest
+fn fit_best(lines: &[(String, f64)], cap: usize) -> String {
+    let total: usize = lines.iter().map(|l| l.0.len() + 1).sum();
+    if total <= cap {
+        return lines.iter().map(|l| format!("{}\n", l.0)).collect();
+    }
+    let mut order: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].1 > 0.0).collect();
+    order.sort_by(|&a, &b| lines[b].1.partial_cmp(&lines[a].1).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    let mut keep = vec![false; lines.len()];
+    let mut used = 0;
+    let budget = cap / 2; // half for the best matches, half for the spread
+    for i in order {
+        if used + lines[i].0.len() + 1 > budget {
+            break;
+        }
+        keep[i] = true;
+        used += lines[i].0.len() + 1;
+    }
+    let rest: String = lines.iter().enumerate().filter(|(i, _)| !keep[*i]).map(|(_, l)| format!("{}\n", l.0)).collect();
+    let spread = fit(&rest, cap.saturating_sub(used));
+    let spread: Vec<&str> = spread.lines().filter(|l| !l.starts_with("(map cut")).collect();
+    let mut out = String::new();
+    let mut shown = 0;
+    for (i, l) in lines.iter().enumerate() {
+        if keep[i] || spread.contains(&l.0.as_str()) {
+            out.push_str(&l.0);
+            out.push('\n');
+            shown += 1;
+        }
+    }
+    out.push_str(&format!("(map cut to fit: {} of {} lines shown, the best matches first; use grep to find the rest)\n", shown, lines.len()));
+    out
 }
 
 // keep lines from the top and an even spread of the rest until `cap` bytes, so a 500-page map still fits
