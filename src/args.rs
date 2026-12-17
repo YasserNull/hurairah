@@ -1,0 +1,62 @@
+// Command line: ./hurairah --ip 127.0.0.1 --port 8080 [--model NAME] [--key KEY]
+// Defaults match PolyStrata's and llama-server's default address.
+
+pub const USAGE: &str = "usage: hurairah [--ip ADDR] [--port N] [--model NAME] [--key KEY]
+
+  --ip ADDR     server address (default 127.0.0.1)
+  --port N      server port (default 8080)
+  --model NAME  model to use (default: the first one the server lists)
+  --key KEY     API key, when the server was started with one
+  -h, --help    show this help";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Args {
+    pub ip: String,
+    pub port: u16,
+    pub model: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Parsed {
+    Run(Args),
+    Help,
+}
+
+pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Parsed, String> {
+    let mut a = Args { ip: "127.0.0.1".into(), port: 8080, model: None, key: None };
+    let mut it = argv.into_iter();
+    while let Some(arg) = it.next() {
+        // accept both "--ip X" and "--ip=X"
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        if name == "-h" || name == "--help" {
+            return Ok(Parsed::Help);
+        }
+        let mut value = || -> Result<String, String> {
+            match inline.clone() {
+                Some(v) => Ok(v),
+                None => it.next().ok_or(format!("{} needs a value", name)),
+            }
+        };
+        match name.as_str() {
+            "--ip" => a.ip = value()?,
+            "--port" => {
+                let v = value()?;
+                a.port = v.parse().map_err(|_| format!("bad port: {}", v))?;
+            }
+            "--model" => a.model = Some(value()?),
+            "--key" => a.key = Some(value()?),
+            _ => return Err(format!("unknown argument: {}", arg)),
+        }
+    }
+    if a.ip.is_empty() {
+        return Err("--ip is empty".into());
+    }
+    if a.port == 0 {
+        return Err("--port must be 1..65535".into());
+    }
+    Ok(Parsed::Run(a))
+}
