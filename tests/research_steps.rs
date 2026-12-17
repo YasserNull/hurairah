@@ -74,7 +74,7 @@ fn steps_read_replies() {
     let (d, _) = steps::answer(&mut b, &head, &no()).unwrap();
     assert!(d.found);
     assert_eq!(d.cites, vec![1]);
-    let (ok, problem, _) = steps::verify(&mut b, "q", "a", "[1] q", &no()).unwrap();
+    let ((ok, problem), _) = steps::verify(&mut b, "q", "a", "[1] q", &no()).unwrap();
     assert!(!ok);
     assert_eq!(problem, "p");
     // every step's request starts with the same head, so the prefix cache is reused
@@ -132,7 +132,7 @@ fn engine_retries_once_after_a_bad_answer() {
         sse(&[&format!(r#"{{"choices":[{{"delta":{}}}]}}"#, content), r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":321,"completion_tokens":9}}"#]),
     ]);
     let mut e = Engine { ep, model: "spark".into(), effort: Some("low".into()) };
-    let (ok, _, r) = steps::verify(&mut e, "q", "a", "[1] x", &no()).unwrap();
+    let ((ok, _), r) = steps::verify(&mut e, "q", "a", "[1] x", &no()).unwrap();
     assert!(ok);
     assert_eq!(r.prompt_tokens, Some(321));
     let bodies = got.lock().unwrap();

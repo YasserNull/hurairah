@@ -278,13 +278,13 @@ pub fn answer(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result
 }
 
 // a separate look with nothing but the question, the answer and the quotes it cites
-pub fn verify(b: &mut dyn Brain, question: &str, answer: &str, quotes: &str, cancel: &Arc<AtomicBool>) -> Result<(bool, String, Reply), String> {
+pub fn verify(b: &mut dyn Brain, question: &str, answer: &str, quotes: &str, cancel: &Arc<AtomicBool>) -> Result<((bool, String), Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"supported":{"type":"boolean"},"problem":{"type":"string"}},"required":["supported","problem"]}"#);
     let user = format!("{}\nQUESTION:\n{}\n\nANSWER:\n{}\n\nQUOTES:\n{}", VERIFY, question.trim(), answer.trim(), quotes);
     let r = b.ask("verify", SYSTEM, &user, &sch, cancel)?;
     let ok = flag(&r.value, "supported");
     let p = s(&r.value, "problem");
-    Ok((ok, p, r))
+    Ok(((ok, p), r))
 }
 
 pub fn queries(b: &mut dyn Brain, head: &str, tried: &[String], cancel: &Arc<AtomicBool>) -> Result<(Vec<Query>, Reply), String> {

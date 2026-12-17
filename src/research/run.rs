@@ -1,0 +1,1054 @@
+// The research loop. Code holds the clock, the queue of links and the context; the model is asked
+// small things one at a time (see steps.rs). Everything is written to the research folder as it
+// happens, so Ctrl+C, a crash or a closed terminal leave a run that `/research resume` continues.
+//
+// It stops when:
+//   - an answer is found, every quote it cites is in its source word for word, and a separate check
+//     of the answer against those quotes passes;
+//   - no new fact was found for `idle` (60 minutes by default): the clock restarts at each new fact,
+//     so a run that keeps learning keeps going;
+//   - three rounds of new queries bring no new link;
+//   - Ctrl+C, the disk limit, or the engine failing three times in a row.
+
+use super::chunk::{self, Tokens};
+use super::doc::{self, Doc, Kind};
+use super::fetch::{FetchError, Fetched, Fetcher};
+use super::html;
+use super::repo;
+use super::search::{Backend, Hit};
+use super::steps::{self, Brain, Choice, Query, Reply, CANCELLED};
+use super::store::{self, Store};
+use super::url;
+use crate::json::{self, Json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+// the outside world, so tests can put a fake web here
+pub trait Web {
+    fn search(&mut self, b: &Backend, q: &str, tmp: &Path, cancel: &AtomicBool) -> Result<Vec<Hit>, String>;
+    fn fetch(&mut self, url: &str, dest: &Path, max: u64, cancel: &AtomicBool) -> Result<Fetched, FetchError>;
+    fn clone_repo(&mut self, url: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String>;
+}
+
+#[derive(Default)]
+pub struct RealWeb {
+    pub fetcher: Fetcher,
+}
+
+impl Web for RealWeb {
+    fn search(&mut self, b: &Backend, q: &str, tmp: &Path, cancel: &AtomicBool) -> Result<Vec<Hit>, String> {
+        let f = self.fetcher.get(&b.url(q), tmp, 4 << 20, 60, &b.headers(), cancel).map_err(|e| e.to_string())?;
+        let body = fs::read(&f.path).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&f.path);
+        b.parse(f.status, &String::from_utf8_lossy(&body))
+    }
+    fn fetch(&mut self, link: &str, dest: &Path, max: u64, cancel: &AtomicBool) -> Result<Fetched, FetchError> {
+        self.fetcher.get(link, dest, max, 600, &[], cancel)
+    }
+    fn clone_repo(&mut self, link: &str, dest: &Path, cancel: &AtomicBool) -> Result<(), String> {
+        repo::clone(link, dest, cancel)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub question: String,
+    pub idle: Duration,
+    pub ctx: usize, // the model's context in tokens
+    pub searx: Option<String>,
+    pub max_page: u64,
+    pub max_file: u64,
+    pub max_disk: u64,
+    pub max_depth: u64,
+}
+
+impl Config {
+    pub fn new(question: &str, ctx: Option<u64>) -> Config {
+        Config {
+            question: question.trim().to_string(),
+            idle: Duration::from_secs(3600),
+            ctx: ctx.unwrap_or(8192).max(2048) as usize,
+            searx: None,
+            max_page: 20 << 20,
+            max_file: 200 << 20,
+            max_disk: 2 << 30,
+            max_depth: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Status(String), // one line that replaces the last one
+    Log(String),    // a line that stays
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub found: bool,
+    pub answer: String,
+    pub sources: Vec<String>, // "[3] https://... · p.120"
+    pub reason: String,
+    pub report: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    url: String,
+    title: String,
+    snippet: String,
+    score: u64,
+    depth: u64,
+}
+
+impl Item {
+    fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("url", Json::str(&self.url)),
+            ("title", Json::str(&self.title)),
+            ("snippet", Json::str(&self.snippet)),
+            ("score", Json::Num(self.score as f64)),
+            ("depth", Json::Num(self.depth as f64)),
+        ])
+    }
+    fn from_json(v: &Json) -> Option<Item> {
+        Some(Item {
+            url: v.get("url")?.as_str()?.to_string(),
+            title: v.get("title").and_then(Json::as_str).unwrap_or("").to_string(),
+            snippet: v.get("snippet").and_then(Json::as_str).unwrap_or("").to_string(),
+            score: v.get("score").and_then(Json::as_f64).unwrap_or(0.0) as u64,
+            depth: v.get("depth").and_then(Json::as_f64).unwrap_or(0.0) as u64,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Note {
+    n: usize,
+    quote: String,
+    note: String,
+    source: usize,
+    place: String,
+    url: String,
+    title: String,
+}
+
+impl Note {
+    fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("n", Json::Num(self.n as f64)),
+            ("quote", Json::str(&self.quote)),
+            ("note", Json::str(&self.note)),
+            ("source", Json::Num(self.source as f64)),
+            ("place", Json::str(&self.place)),
+            ("url", Json::str(&self.url)),
+            ("title", Json::str(&self.title)),
+        ])
+    }
+    fn from_json(v: &Json) -> Option<Note> {
+        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+        Some(Note {
+            n: v.get("n")?.as_f64()? as usize,
+            quote: s("quote"),
+            note: s("note"),
+            source: v.get("source").and_then(Json::as_f64).unwrap_or(0.0) as usize,
+            place: s("place"),
+            url: s("url"),
+            title: s("title"),
+        })
+    }
+    fn line(&self) -> String {
+        format!("[{}] {} ({}, {})\n", self.n, self.note, short(&self.title, 60), self.place)
+    }
+}
+
+fn short(s: &str, n: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n).collect::<String>() + "…"
+    }
+}
+
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// what a source is once downloaded
+enum Body {
+    Doc(Doc, Vec<(String, Option<usize>)>), // text, and its links (absolute) with their place in the text
+    Tree(PathBuf),                          // a repository or an unpacked archive
+}
+
+pub struct Run<'a> {
+    cfg: Config,
+    st: Store,
+    brain: &'a mut dyn Brain,
+    web: &'a mut dyn Web,
+    on: &'a mut dyn FnMut(Event),
+    cancel: Arc<AtomicBool>,
+    tokens: Tokens,
+    started: Instant,
+    last_useful: Instant,
+    // state kept in the folder
+    plan: steps::Plan,
+    pending: Vec<Query>,
+    tried: Vec<String>,
+    frontier: Vec<Item>,
+    seen: Vec<String>,
+    notes: Vec<Note>,
+    digest: String,
+    sources: usize,
+    dry: usize,
+    missing: String,
+    draft: String,
+    notes_at_last_answer: usize,
+    fails: usize,
+    status: String,
+}
+
+enum Stop {
+    Found(String, Vec<usize>),
+    Because(String),
+}
+
+impl<'a> Run<'a> {
+    pub fn new(cfg: Config, st: Store, brain: &'a mut dyn Brain, web: &'a mut dyn Web, on: &'a mut dyn FnMut(Event), cancel: Arc<AtomicBool>) -> Run<'a> {
+        let mut r = Run {
+            cfg,
+            st,
+            brain,
+            web,
+            on,
+            cancel,
+            tokens: Tokens::default(),
+            started: Instant::now(),
+            last_useful: Instant::now(),
+            plan: steps::Plan::default(),
+            pending: Vec::new(),
+            tried: Vec::new(),
+            frontier: Vec::new(),
+            seen: Vec::new(),
+            notes: Vec::new(),
+            digest: String::new(),
+            sources: 0,
+            dry: 0,
+            missing: String::new(),
+            draft: String::new(),
+            notes_at_last_answer: 0,
+            fails: 0,
+            status: String::new(),
+        };
+        r.load();
+        r
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.st
+    }
+
+    // ---- the folder ----
+
+    fn load(&mut self) {
+        if let Ok(t) = self.st.read("task.json") {
+            if let Ok(v) = json::parse(&t) {
+                let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+                if self.cfg.question.is_empty() {
+                    self.cfg.question = s("question");
+                }
+                self.plan.goal = s("goal");
+                self.plan.done_when = s("done_when");
+                self.missing = s("missing");
+                self.draft = s("draft");
+                let list = |k: &str| -> Vec<String> { v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_string).collect() };
+                self.plan.subquestions = list("subquestions");
+                self.tried = list("tried");
+                self.pending = v
+                    .get("pending")
+                    .and_then(Json::as_arr)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|q| Some(Query { q: q.get("q")?.as_str()?.to_string(), source: q.get("source").and_then(Json::as_str).unwrap_or("web").to_string() }))
+                    .collect();
+                self.sources = v.get("sources").and_then(Json::as_f64).unwrap_or(0.0) as usize;
+                self.dry = v.get("dry").and_then(Json::as_f64).unwrap_or(0.0) as usize;
+            }
+        }
+        self.frontier = self.st.read_jsonl("frontier.jsonl").iter().filter_map(Item::from_json).collect();
+        self.seen = self.st.read("seen.txt").unwrap_or_default().lines().map(str::to_string).collect();
+        self.notes = self.st.read_jsonl("notes.jsonl").iter().filter_map(Note::from_json).collect();
+        self.notes_at_last_answer = self.notes.len();
+        self.digest = self.st.read("digest.md").unwrap_or_default();
+    }
+
+    fn save(&self, status: &str) {
+        let q = |v: &[String]| Json::Arr(v.iter().map(|s| Json::str(s)).collect());
+        let pending = Json::Arr(self.pending.iter().map(|p| Json::obj(vec![("q", Json::str(&p.q)), ("source", Json::str(&p.source))])).collect());
+        let t = Json::obj(vec![
+            ("question", Json::str(&self.cfg.question)),
+            ("status", Json::str(status)),
+            ("goal", Json::str(&self.plan.goal)),
+            ("done_when", Json::str(&self.plan.done_when)),
+            ("subquestions", q(&self.plan.subquestions)),
+            ("tried", q(&self.tried)),
+            ("pending", pending),
+            ("sources", Json::Num(self.sources as f64)),
+            ("notes", Json::Num(self.notes.len() as f64)),
+            ("dry", Json::Num(self.dry as f64)),
+            ("missing", Json::str(&self.missing)),
+            ("draft", Json::str(&self.draft)),
+            ("idle_minutes", Json::Num((self.cfg.idle.as_secs() / 60) as f64)),
+            ("updated", Json::Num(store::now_secs() as f64)),
+        ]);
+        let _ = self.st.write("task.json", &t.dump());
+        let _ = self.st.write_jsonl("frontier.jsonl", &self.frontier.iter().map(Item::to_json).collect::<Vec<_>>());
+        let _ = self.st.write("digest.md", &self.digest);
+    }
+
+    fn log(&mut self, what: &str, detail: &str) {
+        let _ = self.st.append_json(
+            "log.jsonl",
+            &Json::obj(vec![("t", Json::Num(store::now_secs() as f64)), ("what", Json::str(what)), ("detail", Json::str(detail))]),
+        );
+    }
+
+    fn say(&mut self, line: &str) {
+        self.log("say", line);
+        (self.on)(Event::Log(line.to_string()));
+    }
+
+    fn show(&mut self, doing: &str) {
+        let e = self.started.elapsed().as_secs();
+        let line = format!("[{}:{:02}] {} · notes {} · sources {}", e / 60, e % 60, doing, self.notes.len(), self.sources);
+        self.status = doing.to_string();
+        (self.on)(Event::Status(line));
+    }
+
+    // ---- sizes, in bytes, from the context in tokens ----
+
+    fn piece_bytes(&self) -> usize {
+        self.tokens.bytes(self.cfg.ctx * 2 / 5)
+    }
+    fn digest_cap(&self) -> usize {
+        self.tokens.bytes(self.cfg.ctx / 5)
+    }
+    fn map_cap(&self) -> usize {
+        self.tokens.bytes(self.cfg.ctx / 5)
+    }
+
+    fn head(&self) -> String {
+        let mut notes = self.digest.clone();
+        if !self.missing.is_empty() {
+            notes.push_str(&format!("\nStill unknown: {}\n", self.missing));
+        }
+        steps::head(&self.cfg.question, &self.plan.done_when, &notes)
+    }
+
+    // every model step goes through here: cancel, failures in a row, token calibration
+    fn step<T>(&mut self, r: Result<(T, Reply), String>) -> Result<Option<T>, Stop> {
+        match r {
+            Ok((v, reply)) => {
+                self.fails = 0;
+                if let Some(p) = reply.prompt_tokens {
+                    self.tokens.calibrate(reply.bytes, p);
+                }
+                Ok(Some(v))
+            }
+            Err(e) if e == CANCELLED => Err(Stop::Because("stopped with Ctrl+C".into())),
+            Err(e) => {
+                self.fails += 1;
+                self.say(&format!("model step failed: {}", e));
+                if self.fails >= 3 {
+                    return Err(Stop::Because(format!("the model failed three times in a row ({})", e)));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn checks(&mut self) -> Result<(), Stop> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Because("stopped with Ctrl+C".into()));
+        }
+        if self.last_useful.elapsed() >= self.cfg.idle {
+            return Err(Stop::Because(format!("no new fact for {} minutes", self.cfg.idle.as_secs() / 60)));
+        }
+        if self.st.size() > self.cfg.max_disk {
+            return Err(Stop::Because(format!("the research folder passed {} MB", self.cfg.max_disk >> 20)));
+        }
+        Ok(())
+    }
+
+    // ---- the loop ----
+
+    pub fn run(&mut self) -> Outcome {
+        let stop = match self.go() {
+            Ok(()) => Stop::Because("done".into()),
+            Err(s) => s,
+        };
+        self.finish(stop)
+    }
+
+    fn go(&mut self) -> Result<(), Stop> {
+        if self.cfg.question.is_empty() {
+            return Err(Stop::Because("no question".into()));
+        }
+        if self.plan.done_when.is_empty() {
+            self.show("planning");
+            let r = steps::plan(self.brain, &self.cfg.question, &self.cancel);
+            match self.step(r)? {
+                Some(p) => {
+                    self.say(&format!("plan: {}", p.goal));
+                    self.pending = p.queries.clone();
+                    self.plan = p;
+                }
+                None => {
+                    self.plan.done_when = "a direct answer to the question".into();
+                    self.pending = vec![Query { q: self.cfg.question.clone(), source: "web".into() }];
+                }
+            }
+            if self.pending.is_empty() {
+                self.pending.push(Query { q: self.cfg.question.clone(), source: "web".into() });
+            }
+            self.save("running");
+        } else {
+            self.say(&format!("resuming: {} notes, {} sources, {} links waiting", self.notes.len(), self.sources, self.frontier.len()));
+        }
+        loop {
+            self.checks()?;
+            if !self.pending.is_empty() {
+                let q = self.pending.remove(0);
+                self.search(&q)?;
+                self.save("running");
+                continue;
+            }
+            if self.frontier.is_empty() {
+                self.dry += 1;
+                if self.dry > 3 {
+                    return Err(Stop::Because("three rounds of new searches found no new links".into()));
+                }
+                self.show("looking for new searches");
+                let head = self.head();
+                let r = steps::queries(self.brain, &head, &self.tried, &self.cancel);
+                if let Some(qs) = self.step(r)? {
+                    self.pending = qs.into_iter().filter(|q| !self.tried.contains(&format!("{}: {}", q.source, q.q))).collect();
+                }
+                self.save("running");
+                continue;
+            }
+            // the best link next; fewer hops from the search first when scores tie
+            let i = (0..self.frontier.len()).max_by_key(|&i| (self.frontier[i].score, u64::MAX - self.frontier[i].depth, u64::MAX - i as u64)).unwrap();
+            let item = self.frontier.remove(i);
+            let before = self.notes.len();
+            self.open(&item)?;
+            self.save("running");
+            if self.notes.len() > before || (self.notes.len() > self.notes_at_last_answer && self.frontier.is_empty()) {
+                if let Some(stop) = self.try_answer()? {
+                    return Err(stop);
+                }
+            }
+        }
+    }
+
+    fn search(&mut self, q: &Query) -> Result<(), Stop> {
+        let key = format!("{}: {}", q.source, q.q);
+        if self.tried.contains(&key) {
+            return Ok(());
+        }
+        self.tried.push(key);
+        let b = match Backend::named(&q.source, self.cfg.searx.as_deref()) {
+            Some(b) => b,
+            None => Backend::named("web", self.cfg.searx.as_deref()).unwrap(),
+        };
+        self.show(&format!("searching {} for \"{}\"", b.name(), short(&q.q, 60)));
+        let tmp = self.st.path("search.tmp");
+        let hits = match self.web.search(&b, &q.q, &tmp, &self.cancel) {
+            Ok(h) => h,
+            Err(e) => {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err(Stop::Because("stopped with Ctrl+C".into()));
+                }
+                self.say(&format!("search failed ({}): {}", b.name(), e));
+                return Ok(());
+            }
+        };
+        self.log("search", &format!("{} \"{}\": {} hits", b.name(), q.q, hits.len()));
+        let fresh: Vec<Hit> = hits.into_iter().filter(|h| self.is_new(&h.url)).take(10).collect();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let head = self.head();
+        let cands: Vec<steps::Candidate> = fresh.iter().map(|h| steps::Candidate { url: &h.url, title: &h.title, snippet: &h.snippet }).collect();
+        let r = steps::rank(self.brain, &head, &cands, &self.cancel);
+        // without scores, keep the search's own order
+        let scores = self.step(r)?.unwrap_or_else(|| (0..fresh.len()).map(|i| (10 - i.min(9)) as u8 / 2 + 1).collect());
+        let mut added = 0;
+        for (h, s) in fresh.iter().zip(scores) {
+            if s > 0 {
+                self.add(&h.url, &h.title, &h.snippet, s as u64, 0);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.dry = 0;
+        }
+        Ok(())
+    }
+
+    fn is_new(&self, link: &str) -> bool {
+        let n = match url::parse(link) {
+            Some(u) => url::normalize(&u),
+            None => return false,
+        };
+        !self.seen.contains(&n) && !self.frontier.iter().any(|f| url::parse(&f.url).map(|u| url::normalize(&u)) == Some(n.clone()))
+    }
+
+    fn add(&mut self, link: &str, title: &str, snippet: &str, score: u64, depth: u64) {
+        if depth > self.cfg.max_depth || !self.is_new(link) {
+            return;
+        }
+        self.frontier.push(Item { url: link.to_string(), title: title.to_string(), snippet: snippet.to_string(), score, depth });
+        if self.frontier.len() > 500 {
+            let worst = (0..self.frontier.len()).min_by_key(|&i| self.frontier[i].score).unwrap();
+            self.frontier.remove(worst);
+        }
+    }
+
+    // ---- one source ----
+
+    fn open(&mut self, item: &Item) -> Result<(), Stop> {
+        if let Some(u) = url::parse(&item.url) {
+            let n = url::normalize(&u);
+            self.seen.push(n.clone());
+            let _ = self.st.append("seen.txt", &n);
+        }
+        self.sources += 1;
+        let n = self.sources;
+        let dir = self.st.source_dir(n);
+        let _ = fs::create_dir_all(&dir);
+        self.show(&format!("opening {}", short(&item.url, 80)));
+        let body = match self.download(item, &dir)? {
+            Some(b) => b,
+            None => return Ok(()),
+        };
+        let title = if item.title.is_empty() { item.url.clone() } else { item.title.clone() };
+        match body {
+            Body::Doc(d, links) => {
+                let title = if d.title.is_empty() { title } else { d.title.clone() };
+                let _ = fs::write(dir.join("text.txt"), &d.text);
+                self.meta(n, item, &title, "doc");
+                self.read_doc(n, &item.url, &title, &d, &links, item.depth)
+            }
+            Body::Tree(root) => {
+                self.meta(n, item, &title, "tree");
+                self.read_tree(n, &item.url, &title, &root, item.depth)
+            }
+        }
+    }
+
+    fn meta(&mut self, n: usize, item: &Item, title: &str, kind: &str) {
+        let m = Json::obj(vec![("n", Json::Num(n as f64)), ("url", Json::str(&item.url)), ("title", Json::str(title)), ("kind", Json::str(kind))]);
+        let _ = fs::write(self.st.source_dir(n).join("meta.json"), m.dump());
+        self.log("source", &format!("{} {} {}", n, kind, item.url));
+    }
+
+    fn download(&mut self, item: &Item, dir: &Path) -> Result<Option<Body>, Stop> {
+        let failed = |r: &mut Run, e: String| -> Result<Option<Body>, Stop> {
+            if r.cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Because("stopped with Ctrl+C".into()));
+            }
+            r.say(&format!("skipped {}: {}", short(&item.url, 80), e));
+            Ok(None)
+        };
+        // a whole repository is cloned; one file of it is read raw
+        if let Some(raw) = repo::github_raw(&item.url) {
+            return self.download(&Item { url: raw, ..item.clone() }, dir);
+        }
+        if repo::clone_url(&item.url).is_some() {
+            self.show(&format!("cloning {}", short(&item.url, 80)));
+            let root = dir.join("repo");
+            return match self.web.clone_repo(&item.url, &root, &self.cancel) {
+                Ok(()) => Ok(Some(Body::Tree(root))),
+                Err(e) => failed(self, e),
+            };
+        }
+        let raw = dir.join("raw");
+        let f = match self.web.fetch(&item.url, &raw, self.cfg.max_file, &self.cancel) {
+            Ok(f) => f,
+            Err(FetchError::Cancelled) => return Err(Stop::Because("stopped with Ctrl+C".into())),
+            Err(e) => return failed(self, e.to_string()),
+        };
+        if f.status >= 400 || f.status == 0 {
+            return failed(self, format!("the server answered {}", f.status));
+        }
+        let mut head = vec![0u8; 8192];
+        let n = fs::File::open(&raw).and_then(|mut h| std::io::Read::read(&mut h, &mut head)).unwrap_or(0);
+        head.truncate(n);
+        let kind = doc::kind(&head, &f.ctype, &f.url);
+        let base = url::parse(&f.url).or_else(|| url::parse(&item.url));
+        match kind {
+            Kind::Html | Kind::Text if f.size > self.cfg.max_page => failed(self, format!("page is over {} MB", self.cfg.max_page >> 20)),
+            Kind::Html => {
+                let bytes = fs::read(&raw).unwrap_or_default();
+                let p = html::to_text(&String::from_utf8_lossy(&bytes));
+                let mut links = Vec::new();
+                if let Some(b) = &base {
+                    for l in &p.links {
+                        if let Some(u) = url::resolve(b, &l.href) {
+                            let s = u.to_string();
+                            if !links.iter().any(|(x, _): &(String, Option<usize>)| *x == s) {
+                                links.push((s, l.at));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Body::Doc(doc::from_html(&p), links)))
+            }
+            Kind::Text => {
+                let bytes = fs::read(&raw).unwrap_or_default();
+                let name = f.url.rsplit('/').next().unwrap_or("").to_string();
+                Ok(Some(Body::Doc(doc::from_text(&String::from_utf8_lossy(&bytes), &name), Vec::new())))
+            }
+            Kind::Pdf => {
+                self.show(&format!("reading PDF {}", short(&item.url, 80)));
+                match doc::pdf(&raw, &self.cancel) {
+                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new()))),
+                    Err(e) => failed(self, e),
+                }
+            }
+            Kind::Epub => {
+                let x = dir.join("x");
+                match doc::unpack(&raw, &kind, &x, self.cfg.max_file, &self.cancel).and_then(|_| doc::epub(&x)) {
+                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new()))),
+                    Err(e) => failed(self, e),
+                }
+            }
+            Kind::Zip | Kind::Tar(_) => {
+                let x = dir.join("x");
+                match doc::unpack(&raw, &kind, &x, self.cfg.max_file, &self.cancel) {
+                    Ok(()) => Ok(Some(Body::Tree(x))),
+                    Err(e) => failed(self, e),
+                }
+            }
+            Kind::Other => failed(self, format!("cannot read this kind of file ({})", if f.ctype.is_empty() { "unknown" } else { &f.ctype })),
+        }
+    }
+
+    // a long text: its map first when it has one, then the parts the model asks for
+    fn read_doc(&mut self, n: usize, link: &str, title: &str, d: &Doc, links: &[(String, Option<usize>)], depth: u64) -> Result<(), Stop> {
+        let size = self.piece_bytes();
+        let pieces = chunk::pieces(&d.text, size, size / 10);
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let total = pieces.len();
+        // short texts are read whole
+        if total <= 2 || d.places.len() < 3 {
+            return self.read_from(n, link, title, d, links, &pieces, 0, depth).map(|_| ());
+        }
+        let mut done = vec![false; total];
+        let mut greps: Vec<Vec<String>> = Vec::new();
+        for _round in 0..12 {
+            self.checks()?;
+            let map = self.doc_map(d, &done, &pieces);
+            self.show(&format!("choosing where to read in \"{}\" ({} parts)", short(title, 50), total));
+            let head = self.head();
+            let r = steps::choose(self.brain, &head, title, &map, &self.cancel);
+            let choice = self.step(r)?.unwrap_or(Choice::Read);
+            self.log("choose", &format!("{:?}", choice));
+            match choice {
+                Choice::Leave => return Ok(()),
+                Choice::Section(k) => {
+                    let at = match d.places.get(k.saturating_sub(1)) {
+                        Some(p) => p.at,
+                        None => continue,
+                    };
+                    let first = pieces.iter().rposition(|p| p.0 <= at).unwrap_or(0);
+                    let end = self.read_from(n, link, title, d, links, &pieces, first, depth)?;
+                    for x in done.iter_mut().take(end).skip(first) {
+                        *x = true;
+                    }
+                }
+                Choice::Grep(words) => {
+                    if greps.contains(&words) {
+                        return Ok(()); // asked the same thing twice: nothing more here
+                    }
+                    greps.push(words.clone());
+                    let found = grep_text(&d.text, &words, size);
+                    if found.is_empty() {
+                        self.log("grep", "nothing");
+                        continue;
+                    }
+                    self.show(&format!("searching \"{}\" for {}", short(title, 50), words.join(", ")));
+                    self.extract(n, link, title, &format!("lines with {}", words.join(", ")), &found, &[], depth)?;
+                }
+                Choice::Read => {
+                    let first = match done.iter().position(|x| !x) {
+                        Some(f) => f,
+                        None => return Ok(()),
+                    };
+                    let end = self.read_from(n, link, title, d, links, &pieces, first, depth)?;
+                    for x in done.iter_mut().take(end).skip(first) {
+                        *x = true;
+                    }
+                }
+            }
+            if done.iter().all(|x| *x) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    // read pieces from `first` on while the model says the next one helps; returns where it stopped
+    #[allow(clippy::too_many_arguments)]
+    fn read_from(&mut self, n: usize, link: &str, title: &str, d: &Doc, links: &[(String, Option<usize>)], pieces: &[(usize, usize)], first: usize, depth: u64) -> Result<usize, Stop> {
+        let total = pieces.len();
+        for (i, &(a, b)) in pieces.iter().enumerate().skip(first) {
+            self.checks()?;
+            let place = chunk::label(d, a, b);
+            let kind = if d.paged { "pdf" } else { "reading" };
+            self.show(&format!("{} {}/{} · \"{}\" {}", kind, i + 1, total, short(title, 50), place));
+            // links in this piece, and the menu links with the last piece
+            let last = i + 1 == total;
+            let here: Vec<String> = links
+                .iter()
+                .filter(|(_, at)| match at {
+                    Some(x) => *x >= a && *x < b,
+                    None => last,
+                })
+                .map(|(u, _)| u.clone())
+                .filter(|u| self.is_new(u))
+                .take(40)
+                .collect();
+            let keep = self.extract(n, link, title, &place, &d.text[a..b], &here, depth)?;
+            let _ = fs::write(self.st.source_dir(n).join("pos"), b.to_string());
+            if !keep {
+                return Ok(i + 1);
+            }
+        }
+        Ok(total)
+    }
+
+    // a repository or an archive: the model reads its file map, then files or a search through them
+    fn read_tree(&mut self, n: usize, link: &str, title: &str, root: &Path, depth: u64) -> Result<(), Stop> {
+        let files = repo::files(root);
+        if files.is_empty() {
+            self.say(&format!("{} has no readable files", short(link, 80)));
+            return Ok(());
+        }
+        let map = repo::map(&files);
+        let _ = fs::write(self.st.source_dir(n).join("map.txt"), &map.text);
+        let mut read = vec![false; files.len()];
+        let mut greps: Vec<Vec<String>> = Vec::new();
+        for _round in 0..16 {
+            self.checks()?;
+            let mut listing = String::new();
+            for (i, f) in files.iter().enumerate() {
+                listing.push_str(&format!("{}. {}{}\n", i + 1, f.path, if read[i] { " (read)" } else { "" }));
+            }
+            let listing = fit(&listing, self.map_cap());
+            self.show(&format!("choosing files in {} ({} files)", short(title, 50), files.len()));
+            let head = self.head();
+            let r = steps::choose(self.brain, &head, title, &listing, &self.cancel);
+            let choice = self.step(r)?.unwrap_or(Choice::Leave);
+            self.log("choose", &format!("{:?}", choice));
+            match choice {
+                Choice::Leave => return Ok(()),
+                Choice::Grep(words) => {
+                    if greps.contains(&words) {
+                        return Ok(());
+                    }
+                    greps.push(words.clone());
+                    let hits = repo::grep(root, &files, &words, 200);
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    let mut text = String::new();
+                    for h in &hits {
+                        text.push_str(&format!("{}:{}: {}\n", h.path, h.line, h.text));
+                    }
+                    let text = fit(&text, self.piece_bytes());
+                    self.show(&format!("searching {} for {}", short(title, 50), words.join(", ")));
+                    self.extract(n, link, title, &format!("search for {}", words.join(", ")), &text, &[], depth)?;
+                }
+                other => {
+                    let k = match k_of(&other, &read) {
+                        Some(k) => k,
+                        None => return Ok(()),
+                    };
+                    read[k] = true;
+                    let f = &files[k];
+                    if let Some(d) = repo::read(root, &f.path) {
+                        let size = self.piece_bytes();
+                        let pieces = chunk::pieces(&d.text, size, size / 10);
+                        let flink = format!("{} {}", link, f.path);
+                        self.read_from(n, &flink, &format!("{} {}", title, f.path), &d, &[], &pieces, 0, depth)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // one piece to the model; new quotes are checked against the piece before they become notes
+    #[allow(clippy::too_many_arguments)]
+    fn extract(&mut self, n: usize, link: &str, title: &str, place: &str, piece: &str, links: &[String], depth: u64) -> Result<bool, Stop> {
+        self.compact()?;
+        let head = self.head();
+        let r = steps::extract(self.brain, &head, title, place, piece, links, &self.cancel);
+        let e = match self.step(r)? {
+            Some(e) => e,
+            None => return Ok(true),
+        };
+        let mut new = 0;
+        for f in e.facts {
+            if !steps::quote_in(piece, &f.quote) {
+                self.log("quote-rejected", &short(&f.quote, 200));
+                continue;
+            }
+            let q = norm(&f.quote);
+            if self.notes.iter().any(|x| norm(&x.quote) == q) {
+                continue;
+            }
+            let note = Note { n: self.notes.len() + 1, quote: q, note: f.note, source: n, place: place.to_string(), url: link.to_string(), title: title.to_string() };
+            let _ = self.st.append_json("notes.jsonl", &note.to_json());
+            self.digest.push_str(&note.line());
+            self.notes.push(note);
+            new += 1;
+        }
+        if new > 0 {
+            // the hour counts from the last useful fact
+            self.last_useful = Instant::now();
+            self.say(&format!("+{} notes from \"{}\" {}", new, short(title, 50), place));
+        }
+        for k in e.links {
+            if let Some(u) = links.get(k - 1) {
+                self.add(u, "", &format!("linked from {}", title), 7, depth + 1);
+            }
+        }
+        Ok(e.keep_reading)
+    }
+
+    fn compact(&mut self) -> Result<(), Stop> {
+        if self.digest.len() <= self.digest_cap() {
+            return Ok(());
+        }
+        self.show("shortening the notes");
+        let head = self.head();
+        let r = steps::compact(self.brain, &head, &self.cancel);
+        match self.step(r)? {
+            Some(d) if !d.trim().is_empty() && d.len() < self.digest.len() => {
+                self.digest = d.trim_end().to_string() + "\n";
+                self.log("compact", &format!("{} bytes", self.digest.len()));
+            }
+            // the model could not shorten it: keep the newest notes that fit
+            _ => {
+                let cap = self.digest_cap();
+                let mut kept = String::new();
+                for line in self.digest.lines().rev() {
+                    if kept.len() + line.len() + 1 > cap {
+                        break;
+                    }
+                    kept.insert_str(0, &format!("{}\n", line));
+                }
+                self.digest = kept;
+            }
+        }
+        Ok(())
+    }
+
+    fn try_answer(&mut self) -> Result<Option<Stop>, Stop> {
+        self.notes_at_last_answer = self.notes.len();
+        self.show("trying an answer");
+        let head = self.head();
+        let r = steps::answer(self.brain, &head, &self.cancel);
+        let d = match self.step(r)? {
+            Some(d) => d,
+            None => return Ok(None),
+        };
+        if !d.answer.is_empty() {
+            self.draft = d.answer.clone();
+        }
+        if !d.found {
+            if !d.missing.is_empty() {
+                self.missing = d.missing.clone();
+                self.log("missing", &d.missing);
+            }
+            return Ok(None);
+        }
+        // code first: every cited note exists and its quote is still in its saved source
+        let mut cites = d.cites.clone();
+        cites.sort();
+        cites.dedup();
+        if cites.is_empty() || cites.iter().any(|c| *c < 1 || *c > self.notes.len()) {
+            self.log("answer-rejected", &format!("cites notes that do not exist: {:?}", d.cites));
+            return Ok(None);
+        }
+        let mut quotes = String::new();
+        for &c in &cites {
+            let note = &self.notes[c - 1];
+            let text = fs::read_to_string(self.st.source_dir(note.source).join("text.txt")).unwrap_or_default();
+            // tree sources keep no single text: their quotes were checked against the piece
+            if !text.is_empty() && !steps::quote_in(&text, &note.quote) {
+                self.log("answer-rejected", &format!("quote of note {} not in its source", c));
+                return Ok(None);
+            }
+            quotes.push_str(&format!("[{}] \"{}\"\n", c, note.quote));
+        }
+        self.show("checking the answer against its quotes");
+        let r = steps::verify(self.brain, &self.cfg.question, &d.answer, &quotes, &self.cancel);
+        match self.step(r)? {
+            Some((true, _)) => Ok(Some(Stop::Found(d.answer, cites))),
+            Some((false, problem)) => {
+                self.say(&format!("answer not backed yet: {}", problem));
+                self.missing = problem;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+
+    // ---- the end ----
+
+    fn finish(&mut self, stop: Stop) -> Outcome {
+        let (found, answer, cites, reason) = match stop {
+            Stop::Found(a, c) => (true, a, c, "found and checked".to_string()),
+            Stop::Because(r) => (false, self.draft.clone(), Vec::new(), r),
+        };
+        let status = if found {
+            "found"
+        } else if reason.contains("Ctrl+C") {
+            "stopped"
+        } else {
+            "ended"
+        };
+        self.save(status);
+        let sources: Vec<String> = cites.iter().filter_map(|&c| self.notes.get(c - 1)).map(|n| format!("[{}] {} · {}", n.n, n.url, n.place)).collect();
+        let report = self.write_report(found, &answer, &cites, &reason);
+        self.log("end", &reason);
+        Outcome { found, answer, sources, reason, report }
+    }
+
+    fn write_report(&self, found: bool, answer: &str, cites: &[usize], reason: &str) -> PathBuf {
+        let e = self.started.elapsed().as_secs();
+        let mut r = format!("# {}\n\n", self.cfg.question.trim());
+        if found {
+            r.push_str(&format!("## Answer\n\n{}\n\n## Sources\n\n", answer.trim()));
+            for &c in cites {
+                if let Some(n) = self.notes.get(c - 1) {
+                    r.push_str(&format!("[{}] {} · {}\n> {}\n\n", n.n, n.url, n.place, n.quote));
+                }
+            }
+        } else {
+            r.push_str(&format!("## Not found yet\n\nStopped: {}.\n\n", reason));
+            if !answer.trim().is_empty() {
+                r.push_str(&format!("Best answer so far (not checked):\n\n{}\n\n", answer.trim()));
+            }
+            if !self.missing.is_empty() {
+                r.push_str(&format!("Still unknown: {}\n\n", self.missing));
+            }
+            r.push_str("Continue with: /research resume\n\n");
+        }
+        r.push_str(&format!("## Notes ({})\n\n", self.notes.len()));
+        for n in &self.notes {
+            r.push_str(&format!("[{}] {}\n> {}\n— {} · {}\n\n", n.n, n.note, n.quote, n.url, n.place));
+        }
+        r.push_str(&format!(
+            "---\n{} sources opened, {} searches, {} min this session. Folder: {}\n",
+            self.sources,
+            self.tried.len(),
+            e / 60,
+            self.st.dir.display()
+        ));
+        let _ = self.st.write("report.md", &r);
+        self.st.path("report.md")
+    }
+
+    fn doc_map(&self, d: &Doc, done: &[bool], pieces: &[(usize, usize)]) -> String {
+        let mut s = String::new();
+        for (i, p) in d.places.iter().enumerate() {
+            let k = pieces.iter().rposition(|x| x.0 <= p.at).unwrap_or(0);
+            s.push_str(&format!("{}. {}{}\n", i + 1, short(&p.label, 90), if done[k] { " (read)" } else { "" }));
+        }
+        fit(&s, self.map_cap())
+    }
+}
+
+// which file a Section(n) or Read means: n, or the first one not read (README first)
+fn k_of(c: &Choice, read: &[bool]) -> Option<usize> {
+    match c {
+        Choice::Section(k) if *k >= 1 && *k <= read.len() => Some(k - 1),
+        Choice::Read => read.iter().position(|r| !r),
+        _ => None,
+    }
+}
+
+// keep lines from the top and an even spread of the rest until `cap` bytes, so a 500-page map still fits
+fn fit(s: &str, cap: usize) -> String {
+    if s.len() <= cap {
+        return s.to_string();
+    }
+    let lines: Vec<&str> = s.lines().collect();
+    let avg = s.len() / lines.len().max(1) + 1;
+    let keep = (cap / avg).max(1);
+    let step = lines.len().div_ceil(keep);
+    let mut out: String = lines.iter().step_by(step.max(1)).map(|l| format!("{}\n", l)).collect();
+    out.push_str(&format!("(map cut to fit: every {} line shown, {} in all; use grep to find the rest)\n", ordinal(step), lines.len()));
+    out
+}
+
+fn ordinal(n: usize) -> String {
+    match n {
+        1 => "1st".into(),
+        2 => "2nd".into(),
+        3 => "3rd".into(),
+        _ => format!("{}th", n),
+    }
+}
+
+// lines holding any of the words, with one line around each, as one piece
+fn grep_text(text: &str, words: &[String], cap: usize) -> String {
+    let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).filter(|w| !w.trim().is_empty()).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut keep = vec![false; lines.len()];
+    for (i, l) in lines.iter().enumerate() {
+        let low = l.to_lowercase();
+        if words.iter().any(|w| low.contains(w.as_str())) {
+            let end = (i + 2).min(lines.len());
+            keep[i.saturating_sub(1)..end].iter_mut().for_each(|k| *k = true);
+        }
+    }
+    let mut out = String::new();
+    let mut last = usize::MAX;
+    for (i, l) in lines.iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
+        if last != usize::MAX && i != last + 1 {
+            out.push_str("…\n");
+        }
+        out.push_str(&format!("{}: {}\n", i + 1, l));
+        last = i;
+        if out.len() > cap {
+            break;
+        }
+    }
+    out
+}
+
+// research folders that can be continued, newest first, with their question and status
+pub fn list(root: &Path) -> Vec<(PathBuf, String, String)> {
+    store::list(root)
+        .into_iter()
+        .map(|p| {
+            let t = fs::read_to_string(p.join("task.json")).ok().and_then(|s| json::parse(&s).ok());
+            let g = |k: &str| t.as_ref().and_then(|v| v.get(k)).and_then(Json::as_str).unwrap_or("").to_string();
+            (p, g("question"), g("status"))
+        })
+        .collect()
+}
