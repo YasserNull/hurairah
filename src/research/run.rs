@@ -369,6 +369,9 @@ impl<'a> Run<'a> {
         let _ = self.st.write("task.json", &t.dump());
         let _ = self.st.write_jsonl("frontier.jsonl", &self.frontier.iter().map(Item::to_json).collect::<Vec<_>>());
         let _ = self.st.write("digest.md", &self.digest);
+        if !self.plan.steps.is_empty() {
+            let _ = self.st.write("plan.md", &self.plan.markdown());
+        }
     }
 
     fn log(&mut self, what: &str, detail: &str) {
@@ -1377,6 +1380,17 @@ impl<'a> Run<'a> {
             if !self.missing.is_empty() {
                 r.push_str(&format!("Still unknown: {}\n\n", self.missing));
             }
+        }
+        // the list as it ended: what was planned, found, added and dropped
+        if !self.plan.steps.is_empty() {
+            r.push_str(&format!("## To-do ({})\n\nGoal: {}\n\n", self.plan.size.name(), self.plan.goal));
+            for st in &self.plan.steps {
+                r.push_str(&format!("    {}\n", st.line()));
+            }
+            if !self.plan.keywords.is_empty() {
+                r.push_str(&format!("\nKeywords: {}\n", self.plan.keywords.join(", ")));
+            }
+            r.push('\n');
         }
         r.push_str(&format!("## Notes ({})\n\n", self.notes.len()));
         for n in &self.notes {
