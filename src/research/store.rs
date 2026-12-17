@@ -7,6 +7,7 @@
 //   sources/NNN/   one folder per source: meta.json, the raw file, text.txt
 //   notes.jsonl    facts: exact quote, source, place
 //   digest.md      the short form of the notes that goes into the context
+//   prints.jsonl   a sample of each source's text, to skip copies of a page already read
 //   log.jsonl      every step: time, what, tokens
 //   report.md      the result
 

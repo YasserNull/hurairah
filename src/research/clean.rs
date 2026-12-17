@@ -3,6 +3,8 @@
 //     running header "Chapter 3 · 45");
 //   - short lines already seen on two other pages of the same site (its chrome, where the HTML
 //     did not mark it);
+//   - pages that say what an earlier page said (mirrors, copies, the same docs under two addresses),
+//     found by comparing samples of their word runs.
 // Only lines that read as prose are dropped: code and table rows are kept even when they repeat.
 
 use super::doc::{Doc, Place};
@@ -127,4 +129,34 @@ impl Cleaner {
         let links = links.iter().map(|(u, at)| (u.clone(), at.map(|x| kept.map(x)))).collect();
         (Doc { title: d.title.clone(), text, places, paged: d.paged }, links, dropped)
     }
+}
+// ---- pages that say the same thing ----
+
+const SHINGLE: usize = 5; // words in a run
+const SKETCH: usize = 128; // smallest run hashes kept
+
+// a small sample that stands for a text: the smallest hashes of its runs of five words
+pub fn sketch(text: &str) -> Vec<u64> {
+    let words: Vec<String> = text.split_whitespace().map(|w| w.to_lowercase()).collect();
+    if words.len() < SHINGLE * 4 {
+        return Vec::new(); // too short to say
+    }
+    let mut hs: Vec<u64> = words.windows(SHINGLE).map(|w| fnv(w.join(" ").as_bytes())).collect();
+    hs.sort_unstable();
+    hs.dedup();
+    hs.truncate(SKETCH);
+    hs
+}
+
+// about how much of the two texts' word runs they share (0 to 1)
+pub fn similar(a: &[u64], b: &[u64]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let (sa, sb): (HashSet<u64>, HashSet<u64>) = (a.iter().copied().collect(), b.iter().copied().collect());
+    let mut union: Vec<u64> = sa.union(&sb).copied().collect();
+    union.sort_unstable();
+    union.truncate(SKETCH.min(union.len()));
+    let both = union.iter().filter(|h| sa.contains(h) && sb.contains(h)).count();
+    both as f64 / union.len() as f64
 }

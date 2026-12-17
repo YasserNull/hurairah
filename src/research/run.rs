@@ -11,7 +11,7 @@
 //   - Ctrl+C, the disk limit, or the engine failing three times in a row.
 
 use super::chunk::{self, Tokens};
-use super::clean::Cleaner;
+use super::clean::{self, Cleaner};
 use super::doc::{self, Doc, Kind};
 use super::fetch::{FetchError, Fetched, Fetcher};
 use super::html;
@@ -231,6 +231,7 @@ pub struct Run<'a> {
     last_new: usize, // notes the last extract gave, for its tool line
     status: String,
     cleaner: Cleaner,
+    prints: Vec<(usize, Vec<u64>)>, // each source read: its number and a sample of its text, to spot copies
 }
 
 enum Stop {
@@ -266,6 +267,7 @@ impl<'a> Run<'a> {
             last_new: 0,
             status: String::new(),
             cleaner: Cleaner::default(),
+            prints: Vec::new(),
         };
         r.load();
         r
@@ -307,6 +309,16 @@ impl<'a> Run<'a> {
         self.notes = self.st.read_jsonl("notes.jsonl").iter().filter_map(Note::from_json).collect();
         self.notes_at_last_answer = self.notes.len();
         self.digest = self.st.read("digest.md").unwrap_or_default();
+        self.prints = self
+            .st
+            .read_jsonl("prints.jsonl")
+            .iter()
+            .filter_map(|v| {
+                let n = v.get("n")?.as_f64()? as usize;
+                let h = v.get("h")?.as_arr()?.iter().filter_map(Json::as_str).filter_map(|x| u64::from_str_radix(x, 16).ok()).collect();
+                Some((n, h))
+            })
+            .collect();
     }
 
     fn save(&self, status: &str) {
@@ -586,6 +598,18 @@ impl<'a> Run<'a> {
                 if d.text.trim().is_empty() {
                     self.tool(&format!("Skipped {} · no text", short(&item.url, 80)));
                     return Ok(());
+                }
+                // a copy of a page already read (a mirror, the same docs at another address)
+                let print = clean::sketch(&d.text);
+                if let Some((m, _)) = self.prints.iter().find(|(_, p)| clean::similar(&print, p) >= 0.8) {
+                    let m = *m;
+                    self.tool(&format!("Skipped {} · same text as source {}", short(&item.url, 80), m));
+                    return Ok(());
+                }
+                if !print.is_empty() {
+                    let h = Json::Arr(print.iter().map(|x| Json::str(&format!("{:x}", x))).collect());
+                    let _ = self.st.append_json("prints.jsonl", &Json::obj(vec![("n", Json::Num(n as f64)), ("h", h)]));
+                    self.prints.push((n, print));
                 }
                 let _ = fs::write(dir.join("text.txt"), &d.text);
                 self.meta(n, item, &title, "doc");

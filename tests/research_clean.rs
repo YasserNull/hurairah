@@ -61,3 +61,17 @@ fn a_doc_keeps_its_places_and_links_right() {
     assert_eq!(&d2.text[l2[0].1.unwrap()..l2[0].1.unwrap() + 4], "beta");
     assert_eq!(l2[1].1, None);
 }
+
+#[test]
+fn copies_of_a_page_are_spotted() {
+    let a = "Ownership is a set of rules that govern how a Rust program manages memory. ".repeat(3)
+        + "All programs have to manage the way they use a computer's memory while running. Some languages have garbage collection.";
+    let copy = format!("Mirror of the Rust book. {} Last edited today.", a);
+    let other = "Borrowing lets code use a value without taking ownership of it, through references that never outlive the value they point to, checked when compiling.".to_string();
+    let (sa, sc, so) = (clean::sketch(&a), clean::sketch(&copy), clean::sketch(&other));
+    assert!(clean::similar(&sa, &sc) >= 0.8, "{}", clean::similar(&sa, &sc));
+    assert!(clean::similar(&sa, &so) < 0.2);
+    // too short to say anything
+    assert!(clean::sketch("a few words only").is_empty());
+    assert_eq!(clean::similar(&[], &sa), 0.0);
+}
