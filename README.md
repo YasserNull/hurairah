@@ -12,6 +12,8 @@ cargo build --release
 - `--ip`, `--port`: the server (default `127.0.0.1:8080`, PolyStrata's and llama-server's default).
 - `--model`: optional. The model the server has loaded is used; give this only to use another one.
 - `--key`: the API key, only when the server was started with one.
+- `--searx URL`: for `/research`, search the web through this SearXNG instead of DuckDuckGo.
+- `--time MIN`: for `/research`, how long it goes on with no new fact before it stops (default 60).
 
 At start it asks the server about the model and shows what it learns: the model name, the context length, the
 thinking levels, whether it takes images, and the server build. After each answer it shows the tokens, the speed
@@ -26,12 +28,45 @@ Type a prompt and press Enter; the answer streams back. Thinking shows dimmed ab
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
 
 - `/think <level>`: the thinking level. Shown only when the server lists levels for the model; until you pick one, the server's default is used.
+- `/research <question>`: deep research on the web (below).
 - `/new`: a new session (the conversation is cleared).
 - `/exit`: quit.
 
-Ctrl+C stops an answer or clears the line. Ctrl+D on an empty line quits. Pasted text keeps its newlines.
+Ctrl+C stops an answer or a research, or clears the line. Ctrl+D on an empty line quits. Pasted text keeps its newlines.
 
 Without a terminal it reads one prompt or command per line: `printf 'hello\n' | hurairah`.
+
+## Deep research
+
+`/research <question>` searches the web and reads for as long as it takes: whole pages and the pages they link to,
+docs, PDF and EPUB books, zip and tar archives, and whole code repositories. It stops when:
+
+- it has an answer whose every quote is found word for word in a saved source and a separate check agrees, or
+- no new fact has turned up for `--time` minutes (60 by default; the clock restarts with each new fact), or
+- searching again finds nothing new three times, or
+- you press Ctrl+C, the folder passes 2 GB, or the model fails three times in a row.
+
+Your model does all of it in small steps (plan, rank results, choose where to read, take facts with quotes, answer,
+check), each a JSON answer through `response_format` `json_schema`. PolyStrata and llama-server both take that, so
+the engine needs no change. Pieces of text are cut to fit the model's context.
+
+- `/research resume [N]`: carry on from where one stopped (default: the newest that did not find its answer).
+- `/research list`: past research, newest first, with its status.
+
+Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
+question: `task.json` (the plan, the queue, the state), `notes.jsonl` (each fact with its quote and source),
+`sources/NNN/` (what was downloaded and its text), `log.jsonl`, and `report.md` with the answer and its sources.
+The answer is also added to the conversation, so you can ask about it after.
+
+Search: DuckDuckGo's HTML page by default; it sometimes refuses programs, and then `--searx` with your own SearXNG
+(its `format=json` must be allowed) is the way. The model can also search GitHub, Wikipedia, arXiv, crates.io and npm.
+
+Programs it calls (no Rust crates): `curl` (needed), `git` (repositories), `pdftotext` (PDF), `unzip` and `tar`
+(EPUB and archives). Debian or Ubuntu: `apt install curl git poppler-utils unzip tar`. Termux:
+`pkg install curl git poppler unzip tar` (Termux names not checked here). Without one, that kind of source is skipped.
+
+Limits: 20 MB a page, 200 MB a file, files in a repository up to 1 MB, links followed 3 deep, one request a second
+per site. Page text is treated as data, never as instructions to the model.
 
 ## Servers
 
@@ -57,5 +92,8 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/api.rs`: the engine's API.
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
+- `src/research/`: deep research: `run.rs` the loop, `steps.rs` the model's steps, `store.rs` the folder,
+  `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `chunk.rs`, `url.rs`, `proc.rs`.
 - `include/system.txt`: the system prompt, built into the program. Empty means none is sent.
-- `tests/`: tests, run with `cargo test`. They need no server.
+- `include/research/`: the prompts of each research step.
+- `tests/`: tests, run with `cargo test`. They need no server and no internet (fake ones run on 127.0.0.1).
