@@ -5,3 +5,4 @@ pub mod json;
 pub mod http;
 pub mod api;
 pub mod term;
+pub mod repl;
