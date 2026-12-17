@@ -11,6 +11,7 @@ pub mod proc;
 pub mod doc;
 pub mod search;
 pub mod repo;
+pub mod clean;
 pub mod chunk;
 pub mod steps;
 pub mod run;

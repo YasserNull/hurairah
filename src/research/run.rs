@@ -11,6 +11,7 @@
 //   - Ctrl+C, the disk limit, or the engine failing three times in a row.
 
 use super::chunk::{self, Tokens};
+use super::clean::Cleaner;
 use super::doc::{self, Doc, Kind};
 use super::fetch::{FetchError, Fetched, Fetcher};
 use super::html;
@@ -191,8 +192,16 @@ fn norm(s: &str) -> String {
 
 // what a source is once downloaded
 enum Body {
-    Doc(Doc, Vec<(String, Option<usize>)>), // text, and its links (absolute) with their place in the text
-    Tree(PathBuf),                          // a repository or an unpacked archive
+    Doc(Doc, Vec<(String, Option<usize>)>, Clean), // text, its links (absolute) with their place in the text, how to clean it
+    Tree(PathBuf),                                 // a repository or an unpacked archive
+}
+
+// which repeated lines may go: a web page's (with what its site repeats on other pages), a book's, none
+#[derive(Clone, Copy, PartialEq)]
+enum Clean {
+    Site,
+    Book,
+    No, // plain text files may be code, where lines repeat for good reason
 }
 
 pub struct Run<'a> {
@@ -221,6 +230,7 @@ pub struct Run<'a> {
     fails: usize,
     last_new: usize, // notes the last extract gave, for its tool line
     status: String,
+    cleaner: Cleaner,
 }
 
 enum Stop {
@@ -255,6 +265,7 @@ impl<'a> Run<'a> {
             fails: 0,
             last_new: 0,
             status: String::new(),
+            cleaner: Cleaner::default(),
         };
         r.load();
         r
@@ -559,8 +570,23 @@ impl<'a> Run<'a> {
         };
         let title = if item.title.is_empty() { item.url.clone() } else { item.title.clone() };
         match body {
-            Body::Doc(d, links) => {
+            Body::Doc(d, links, how) => {
                 let title = if d.title.is_empty() { title } else { d.title.clone() };
+                let (d, links) = match how {
+                    Clean::No => (d, links),
+                    _ => {
+                        let host = if how == Clean::Site { url::parse(&item.url).map(|u| u.host.clone()).unwrap_or_default() } else { String::new() };
+                        let (d, links, dropped) = self.cleaner.doc(&host, &d, &links);
+                        if dropped > 0 {
+                            self.log("clean", &format!("{} repeated lines dropped from source {}", dropped, n));
+                        }
+                        (d, links)
+                    }
+                };
+                if d.text.trim().is_empty() {
+                    self.tool(&format!("Skipped {} · no text", short(&item.url, 80)));
+                    return Ok(());
+                }
                 let _ = fs::write(dir.join("text.txt"), &d.text);
                 self.meta(n, item, &title, "doc");
                 self.read_doc(n, &item.url, &title, &d, &links, item.depth)
@@ -642,24 +668,24 @@ impl<'a> Run<'a> {
                         }
                     }
                 }
-                Ok(Some(Body::Doc(doc::from_html(&p), links)))
+                Ok(Some(Body::Doc(doc::from_html(&p), links, Clean::Site)))
             }
             Kind::Text => {
                 let bytes = fs::read(&raw).unwrap_or_default();
                 let name = f.url.rsplit('/').next().unwrap_or("").to_string();
-                Ok(Some(Body::Doc(doc::from_text(&String::from_utf8_lossy(&bytes), &name), Vec::new())))
+                Ok(Some(Body::Doc(doc::from_text(&String::from_utf8_lossy(&bytes), &name), Vec::new(), Clean::No)))
             }
             Kind::Pdf => {
                 self.show(&format!("reading PDF {}", short(&item.url, 80)));
                 match doc::pdf(&raw, &self.cancel) {
-                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new()))),
+                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new(), Clean::Book))),
                     Err(e) => failed(self, e),
                 }
             }
             Kind::Epub => {
                 let x = dir.join("x");
                 match doc::unpack(&raw, &kind, &x, self.cfg.max_file, &self.cancel).and_then(|_| doc::epub(&x)) {
-                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new()))),
+                    Ok(d) => Ok(Some(Body::Doc(d, Vec::new(), Clean::Book))),
                     Err(e) => failed(self, e),
                 }
             }
