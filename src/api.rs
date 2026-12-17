@@ -1,0 +1,161 @@
+// The engine's API: OpenAI-style chat completions, as served by PolyStrata / Strata (terminal/serve/server.py)
+// and llama-server. Only what both serve:
+//   GET  /v1/models            -> data[].id, and PolyStrata's data[].supported_reasoning_efforts
+//   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE]
+// The thinking level is sent as top-level "reasoning_effort" (PolyStrata reads it; "none" turns thinking off).
+
+use crate::http::{self, Endpoint};
+use crate::json::{self, Json};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub efforts: Vec<String>, // empty: the server did not say, so we do not offer a thinking level
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delta {
+    Reasoning(String),
+    Content(String),
+    // the end of the answer: why it stopped, tokens generated, speed when the server reports it
+    Done { finish: Option<String>, tokens: Option<u64>, tok_per_s: Option<f64> },
+}
+
+fn error_text(status: u16, body: &str) -> String {
+    let msg = json::parse(body)
+        .ok()
+        .and_then(|v| {
+            let e = v.get("error")?;
+            e.get("message").and_then(|m| m.as_str()).or(e.as_str()).map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| body.trim().chars().take(300).collect());
+    format!("server answered {}: {}", status, msg)
+}
+
+pub fn models(ep: &Endpoint) -> Result<Vec<Model>, String> {
+    let r = http::request(ep, "GET", "/v1/models", None, Arc::new(AtomicBool::new(false)))
+        .map_err(|e| format!("cannot reach {}: {}", ep.host(), e))?;
+    let status = r.status;
+    let body = r.text().map_err(|e| format!("reading /v1/models: {}", e))?;
+    if status != 200 {
+        return Err(error_text(status, &body));
+    }
+    parse_models(&body)
+}
+
+pub fn parse_models(body: &str) -> Result<Vec<Model>, String> {
+    let v = json::parse(body).map_err(|e| format!("/v1/models: {}", e))?;
+    let data = v.get("data").and_then(|d| d.as_arr()).ok_or("/v1/models: no data list")?;
+    let mut out = Vec::new();
+    for m in data {
+        let id = match m.get("id").and_then(|x| x.as_str()) {
+            Some(id) => id.to_string(),
+            None => continue,
+        };
+        let efforts = m
+            .get("supported_reasoning_efforts")
+            .and_then(|e| e.as_arr())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        out.push(Model { id, efforts });
+    }
+    Ok(out)
+}
+
+pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Json {
+    let mut kv = vec![
+        ("model", Json::str(model)),
+        ("messages", Json::Arr(messages.to_vec())),
+        ("stream", Json::Bool(true)),
+    ];
+    if let Some(e) = effort {
+        kv.push(("reasoning_effort", Json::str(e)));
+    }
+    Json::obj(kv)
+}
+
+// Turns one SSE event's data into deltas. Chunks with no choices (prompt progress, MCP notes) give nothing.
+pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
+    let v = json::parse(data).map_err(|e| format!("bad chunk: {}", e))?;
+    if let Some(e) = v.get("error") {
+        let msg = e.get("message").and_then(|m| m.as_str()).or(e.as_str()).unwrap_or("unknown error");
+        return Err(format!("server error: {}", msg));
+    }
+    let mut out = Vec::new();
+    let choice = v.get("choices").and_then(|c| c.at(0));
+    if let Some(d) = choice.and_then(|c| c.get("delta")) {
+        // "reasoning" is the newer name some servers use for the same thing
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(s) = d.get(key).and_then(|x| x.as_str()) {
+                if !s.is_empty() {
+                    out.push(Delta::Reasoning(s.to_string()));
+                }
+                break;
+            }
+        }
+        if let Some(s) = d.get("content").and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                out.push(Delta::Content(s.to_string()));
+            }
+        }
+    }
+    let finish = choice.and_then(|c| c.get("finish_reason")).and_then(|f| f.as_str()).map(|s| s.to_string());
+    if finish.is_some() {
+        let tokens = v.get("usage").and_then(|u| u.get("completion_tokens")).and_then(|n| n.as_f64()).map(|n| n as u64);
+        let tok_per_s = v.get("timings").and_then(|t| t.get("predicted_per_second")).and_then(|n| n.as_f64());
+        out.push(Delta::Done { finish, tokens, tok_per_s });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamError {
+    Cancelled,
+    Failed(String),
+}
+
+// Streams one answer, calling `on` for every delta.
+pub fn chat_stream(
+    ep: &Endpoint,
+    req: &Json,
+    cancel: Arc<AtomicBool>,
+    mut on: impl FnMut(Delta),
+) -> Result<(), StreamError> {
+    use StreamError::*;
+    let body = req.dump();
+    let mut r = match http::request(ep, "POST", "/v1/chat/completions", Some(&body), cancel) {
+        Ok(r) => r,
+        Err(e) if http::is_cancelled(&e) => return Err(Cancelled),
+        Err(e) => return Err(Failed(format!("cannot reach {}: {}", ep.host(), e))),
+    };
+    if r.status != 200 {
+        let status = r.status;
+        let text = r.text().unwrap_or_default();
+        return Err(Failed(error_text(status, &text)));
+    }
+    let mut finished = false;
+    loop {
+        let ev = match http::next_event(&mut r.body) {
+            Ok(Some(ev)) => ev,
+            Ok(None) => break,
+            Err(e) if http::is_cancelled(&e) => return Err(Cancelled),
+            Err(e) => return Err(Failed(format!("stream broke: {}", e))),
+        };
+        if ev.trim() == "[DONE]" {
+            break;
+        }
+        for d in parse_chunk(&ev).map_err(Failed)? {
+            if matches!(d, Delta::Done { .. }) {
+                finished = true;
+            }
+            on(d);
+        }
+    }
+    if !finished {
+        // the stream ended without a finish reason: still close the answer for the caller
+        on(Delta::Done { finish: None, tokens: None, tok_per_s: None });
+    }
+    Ok(())
+}
