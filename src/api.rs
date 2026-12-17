@@ -10,10 +10,12 @@ use crate::json::{self, Json};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Model {
     pub id: String,
     pub efforts: Vec<String>, // empty: the server did not say, so we do not offer a thinking level
+    pub loaded: bool,         // false: listed but not in memory (PolyStrata / llama-server router load on use)
+    pub alias: bool,          // PolyStrata lists each alias of the loaded model as its own entry
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,9 +62,33 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, String> {
             .and_then(|e| e.as_arr())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
             .unwrap_or_default();
-        out.push(Model { id, efforts });
+        // no "status" (older servers, plain llama-server): the one listed model is the loaded one
+        let loaded = match m.get("status").and_then(|st| st.get("value")).and_then(|v| v.as_str()) {
+            Some(v) => v == "loaded",
+            None => true,
+        };
+        let alias = m.get("alias_of").is_some();
+        out.push(Model { id, efforts, loaded, alias });
     }
     Ok(out)
+}
+
+// The model to talk to: the one asked for, else the loaded one (its real name, not an alias),
+// else the first listed (the server loads it on use).
+pub fn pick_model(models: &[Model], wanted: Option<&str>) -> Option<Model> {
+    if let Some(name) = wanted {
+        // a name the server does not list is still sent as given (llama-server serves one model under any name)
+        return Some(models.iter().find(|m| m.id == name).cloned().unwrap_or(Model {
+            id: name.to_string(),
+            ..Default::default()
+        }));
+    }
+    models
+        .iter()
+        .find(|m| m.loaded && !m.alias)
+        .or_else(|| models.iter().find(|m| !m.alias))
+        .or(models.first())
+        .cloned()
 }
 
 // llama-server probes the chat template for the levels it honors. "none" is always accepted there

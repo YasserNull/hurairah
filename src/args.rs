@@ -1,11 +1,12 @@
 // Command line: ./hurairah --ip 127.0.0.1 --port 8080 [--model NAME] [--key KEY]
+// The model is found from the server; --model only overrides it.
 // Defaults match PolyStrata's and llama-server's default address.
 
 pub const USAGE: &str = "usage: hurairah [--ip ADDR] [--port N] [--model NAME] [--key KEY]
 
   --ip ADDR     server address (default 127.0.0.1)
   --port N      server port (default 8080)
-  --model NAME  model to use (default: the first one the server lists)
+  --model NAME  use this model instead of the one the server has loaded
   --key KEY     API key, when the server was started with one
   -h, --help    show this help";
 

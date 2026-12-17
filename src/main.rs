@@ -25,22 +25,14 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let model = match a.model {
-        // a name the server does not list is still sent as given (llama-server serves one model under any name)
-        Some(name) => models
-            .iter()
-            .find(|m| m.id == name)
-            .cloned()
-            .unwrap_or(api::Model { id: name, efforts: vec![] }),
-        None => match models.first() {
-            Some(m) => m.clone(),
-            None => {
-                eprintln!("hurairah: the server lists no model; pass --model NAME");
-                std::process::exit(1);
-            }
-        },
+    // no --model: the server tells us which model is loaded
+    let model = match api::pick_model(&models, a.model.as_deref()) {
+        Some(m) => m,
+        None => {
+            eprintln!("hurairah: the server lists no model; pass --model NAME");
+            std::process::exit(1);
+        }
     };
-
     let mut model = model;
     if model.efforts.is_empty() {
         model.efforts = api::props_levels(&ep); // llama-server lists its levels there

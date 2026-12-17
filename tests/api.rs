@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props_levels, Delta, Model, StreamError};
+use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props_levels, pick_model, Delta, Model, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -12,11 +12,12 @@ fn models_polystrata_and_llama() {
     // PolyStrata: the loaded model, its alias, and its thinking levels
     let ps = r#"{"object":"list","data":[{"id":"qwen4","object":"model","supported_reasoning_efforts":["none","low","medium","high","xhigh"]},{"id":"q","alias_of":"qwen4","supported_reasoning_efforts":["none","low"]}]}"#;
     let m = parse_models(ps).unwrap();
-    assert_eq!(m[0], Model { id: "qwen4".into(), efforts: vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()] });
+    assert_eq!(m[0], Model { id: "qwen4".into(), efforts: vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()], loaded: true, alias: false });
+    assert!(m[1].alias);
     assert_eq!(m.len(), 2);
     // llama-server: no levels
     let ll = r#"{"models":[{"name":"x.gguf"}],"object":"list","data":[{"id":"x.gguf","object":"model","owned_by":"llamacpp","meta":{"n_ctx_train":4096}}]}"#;
-    assert_eq!(parse_models(ll).unwrap(), vec![Model { id: "x.gguf".into(), efforts: vec![] }]);
+    assert_eq!(parse_models(ll).unwrap(), vec![Model { id: "x.gguf".into(), efforts: vec![], loaded: true, alias: false }]);
     assert!(parse_models("{}").is_err());
 }
 
@@ -118,4 +119,19 @@ fn llama_props_levels() {
     assert!(parse_props_levels(r#"{"chat_template_caps":{"supports_tools":true}}"#).is_empty());
     assert!(parse_props_levels(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).is_empty());
     assert!(parse_props_levels("not json").is_empty());
+}
+
+#[test]
+fn picks_the_loaded_model() {
+    // PolyStrata with switch_on_request: an unloaded preset first, then the loaded model and its alias
+    let list = r#"{"data":[{"id":"q","alias_of":"spark","status":{"value":"loaded"}},{"id":"other","status":{"value":"unloaded"}},{"id":"spark","status":{"value":"loaded"}}]}"#;
+    let m = parse_models(list).unwrap();
+    assert_eq!(pick_model(&m, None).unwrap().id, "spark");
+    assert_eq!(pick_model(&m, Some("other")).unwrap().id, "other");
+    let custom = pick_model(&m, Some("not-listed")).unwrap();
+    assert_eq!((custom.id.as_str(), custom.efforts.len()), ("not-listed", 0));
+    // nothing loaded: the first real model, which loads on use
+    let m = parse_models(r#"{"data":[{"id":"a","status":{"value":"unloaded"}},{"id":"b","status":{"value":"unloaded"}}]}"#).unwrap();
+    assert_eq!(pick_model(&m, None).unwrap().id, "a");
+    assert!(pick_model(&[], None).is_none());
 }
