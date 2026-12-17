@@ -62,7 +62,11 @@ fn steps_read_replies() {
     assert_eq!(p.queries.len(), 2);
     assert_eq!(p.queries[1].source, "web");
     let head = steps::head("q", &p.done_when, "[1] a note");
-    assert!(head.starts_with("QUESTION:\nq\n\nDONE WHEN:\nd\n\nNOTES:\n[1] a note\n\nTASK:\n"));
+    assert_eq!(head.start, "QUESTION:\nq\n\nDONE WHEN:\nd\n\nNOTES:\n[1] a note\n\nTASK:\n");
+    // what is still unknown changes often: it comes after the step's own text, never inside the start
+    let h2 = head.clone().with_unknown("the year");
+    assert_eq!(h2.start, head.start);
+    assert!(h2.task("Do it.").ends_with("Do it.\nSTILL UNKNOWN: the year\n"));
 
     let c = [steps::Candidate { url: "u1", title: "t1", snippet: "s" }, steps::Candidate { url: "u2", title: "t2", snippet: "s" }];
     assert_eq!(steps::rank(&mut b, &head, &c, &no()).unwrap().0, vec![10, 9]);
@@ -80,8 +84,9 @@ fn steps_read_replies() {
     assert_eq!(problem, "p");
     // every step's request starts with the same head, so the prefix cache is reused
     for (name, user) in &b.asked[1..6] {
-        assert!(user.starts_with(&head), "{}", name);
+        assert!(user.starts_with(&head.start), "{}", name);
     }
+    assert!(b.asked[6].1.starts_with("QUESTION:\nq\n\nTASK:\n"));
 }
 
 // a fake engine: one scripted HTTP reply per request, keeps the request bodies

@@ -142,10 +142,39 @@ fn flag(v: &Json, k: &str) -> bool {
     matches!(v.get(k), Some(Json::Bool(true)))
 }
 
-// the shared start of every request
-pub fn head(question: &str, done_when: &str, notes: &str) -> String {
+// The shared start of every request: the question, what counts as done, the notes. It changes only
+// when a note is added (at its end) or the notes are shortened, so from one step to the next the engine
+// reads again only what follows the old notes. What is still unknown changes after every answer try,
+// so it goes after the step's own text, with the other parts that change.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Head {
+    pub start: String,
+    pub unknown: String,
+}
+
+pub fn head(question: &str, done_when: &str, notes: &str) -> Head {
     let notes = if notes.trim().is_empty() { "(none yet)" } else { notes.trim_end() };
-    format!("QUESTION:\n{}\n\nDONE WHEN:\n{}\n\nNOTES:\n{}\n\nTASK:\n", question.trim(), if done_when.is_empty() { "(not set)" } else { done_when }, notes)
+    let start = format!("QUESTION:\n{}\n\nDONE WHEN:\n{}\n\nNOTES:\n{}\n\nTASK:\n", question.trim(), if done_when.is_empty() { "(not set)" } else { done_when }, notes);
+    Head { start, unknown: String::new() }
+}
+
+impl Head {
+    pub fn with_unknown(mut self, unknown: &str) -> Head {
+        self.unknown = unknown.trim().to_string();
+        self
+    }
+
+    // the start, the step's instructions, then what is still unknown
+    pub fn task(&self, text: &str) -> String {
+        let mut s = format!("{}{}", self.start, text);
+        if !self.unknown.is_empty() {
+            if !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str(&format!("STILL UNKNOWN: {}\n", self.unknown));
+        }
+        s
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -185,7 +214,7 @@ pub fn plan(b: &mut dyn Brain, question: &str, cancel: &Arc<AtomicBool>) -> Resu
         r#"{{"type":"object","properties":{{"goal":{{"type":"string"}},"done_when":{{"type":"string"}},"subquestions":{{"type":"array","items":{{"type":"string"}}}},"queries":{{"type":"array","items":{}}}}},"required":["goal","done_when","subquestions","queries"]}}"#,
         QUERY_ITEM
     ));
-    let r = b.ask("plan", SYSTEM, &(head(question, "", "") + PLAN), &sch, cancel)?;
+    let r = b.ask("plan", SYSTEM, &head(question, "", "").task(PLAN), &sch, cancel)?;
     let v = &r.value;
     let p = Plan { goal: s(v, "goal"), done_when: s(v, "done_when"), subquestions: strs(v, "subquestions"), queries: queries_of(v) };
     Ok((p, r))
@@ -198,13 +227,13 @@ pub struct Candidate<'a> {
 }
 
 // a score from 0 to 10 for each candidate, in their order; missing ones get 0
-pub fn rank(b: &mut dyn Brain, head: &str, cands: &[Candidate], cancel: &Arc<AtomicBool>) -> Result<(Vec<u8>, Reply), String> {
+pub fn rank(b: &mut dyn Brain, head: &Head, cands: &[Candidate], cancel: &Arc<AtomicBool>) -> Result<(Vec<u8>, Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"scores":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"score":{"type":"integer"}},"required":["n","score"]}}},"required":["scores"]}"#);
     let mut list = String::new();
     for (i, c) in cands.iter().enumerate() {
         list.push_str(&format!("{}. {} | {} | {}\n", i + 1, c.title.trim(), c.url, c.snippet.chars().take(240).collect::<String>().trim()));
     }
-    let r = b.ask("rank", SYSTEM, &format!("{}{}\nCANDIDATES:\n{}", head, RANK, list), &sch, cancel)?;
+    let r = b.ask("rank", SYSTEM, &format!("{}\nCANDIDATES:\n{}", head.task(RANK), list), &sch, cancel)?;
     let mut out = vec![0u8; cands.len()];
     for it in r.value.get("scores").and_then(Json::as_arr).unwrap_or(&[]) {
         let n = it.get("n").and_then(Json::as_f64).unwrap_or(0.0) as usize;
@@ -224,9 +253,9 @@ pub enum Choice {
     Leave,
 }
 
-pub fn choose(b: &mut dyn Brain, head: &str, title: &str, map: &str, cancel: &Arc<AtomicBool>) -> Result<(Choice, Reply), String> {
+pub fn choose(b: &mut dyn Brain, head: &Head, title: &str, map: &str, cancel: &Arc<AtomicBool>) -> Result<(Choice, Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"action":{"type":"string","enum":["section","grep","read","leave"]},"n":{"type":"integer"},"words":{"type":"array","items":{"type":"string"}}},"required":["action"]}"#);
-    let r = b.ask("choose", SYSTEM, &format!("{}{}\nSOURCE: {}\nMAP:\n{}", head, CHOOSE, title, map), &sch, cancel)?;
+    let r = b.ask("choose", SYSTEM, &format!("{}\nSOURCE: {}\nMAP:\n{}", head.task(CHOOSE), title, map), &sch, cancel)?;
     let v = &r.value;
     let c = match s(v, "action").as_str() {
         "section" => match v.get("n").and_then(Json::as_f64) {
@@ -260,7 +289,7 @@ pub struct Extract {
     pub keep_reading: bool,
 }
 
-pub fn extract(b: &mut dyn Brain, head: &str, source: &str, place: &str, piece: &str, links: &[String], cancel: &Arc<AtomicBool>) -> Result<(Extract, Reply), String> {
+pub fn extract(b: &mut dyn Brain, head: &Head, source: &str, place: &str, piece: &str, links: &[String], cancel: &Arc<AtomicBool>) -> Result<(Extract, Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"quote":{"type":"string"},"note":{"type":"string"}},"required":["quote","note"]}},"links":{"type":"array","items":{"type":"integer"}},"keep_reading":{"type":"boolean"}},"required":["facts","links","keep_reading"]}"#);
     let mut l = String::new();
     for (i, x) in links.iter().enumerate() {
@@ -269,7 +298,7 @@ pub fn extract(b: &mut dyn Brain, head: &str, source: &str, place: &str, piece: 
     if l.is_empty() {
         l.push_str("(none)\n");
     }
-    let user = format!("{}{}\nSOURCE: {} ({})\nPIECE:\n<<<\n{}\n>>>\nLINKS IN THIS PIECE:\n{}", head, EXTRACT, source, place, piece, l);
+    let user = format!("{}\nSOURCE: {} ({})\nPIECE:\n<<<\n{}\n>>>\nLINKS IN THIS PIECE:\n{}", head.task(EXTRACT), source, place, piece, l);
     let r = b.ask("extract", SYSTEM, &user, &sch, cancel)?;
     let v = &r.value;
     let facts = v
@@ -292,9 +321,9 @@ pub struct Draft {
     pub missing: String,
 }
 
-pub fn answer(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result<(Draft, Reply), String> {
+pub fn answer(b: &mut dyn Brain, head: &Head, cancel: &Arc<AtomicBool>) -> Result<(Draft, Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"found":{"type":"boolean"},"answer":{"type":"string"},"cites":{"type":"array","items":{"type":"integer"}},"missing":{"type":"string"}},"required":["found","answer","cites","missing"]}"#);
-    let r = b.ask("answer", SYSTEM, &format!("{}{}", head, ANSWER), &sch, cancel)?;
+    let r = b.ask("answer", SYSTEM, &head.task(ANSWER), &sch, cancel)?;
     let v = &r.value;
     Ok((Draft { found: flag(v, "found"), answer: s(v, "answer"), cites: nums(v, "cites"), missing: s(v, "missing") }, r))
 }
@@ -302,23 +331,24 @@ pub fn answer(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result
 // a separate look with nothing but the question, the answer and the quotes it cites
 pub fn verify(b: &mut dyn Brain, question: &str, answer: &str, quotes: &str, cancel: &Arc<AtomicBool>) -> Result<((bool, String), Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"supported":{"type":"boolean"},"problem":{"type":"string"}},"required":["supported","problem"]}"#);
-    let user = format!("{}\nQUESTION:\n{}\n\nANSWER:\n{}\n\nQUOTES:\n{}", VERIFY, question.trim(), answer.trim(), quotes);
+    // the question first, as every other step starts, so at least that much is cached
+    let user = format!("QUESTION:\n{}\n\nTASK:\n{}\nANSWER:\n{}\n\nQUOTES:\n{}", question.trim(), VERIFY, answer.trim(), quotes);
     let r = b.ask("verify", SYSTEM, &user, &sch, cancel)?;
     let ok = flag(&r.value, "supported");
     let p = s(&r.value, "problem");
     Ok(((ok, p), r))
 }
 
-pub fn queries(b: &mut dyn Brain, head: &str, tried: &[String], cancel: &Arc<AtomicBool>) -> Result<(Vec<Query>, Reply), String> {
+pub fn queries(b: &mut dyn Brain, head: &Head, tried: &[String], cancel: &Arc<AtomicBool>) -> Result<(Vec<Query>, Reply), String> {
     let sch = schema(&format!(r#"{{"type":"object","properties":{{"queries":{{"type":"array","items":{}}}}},"required":["queries"]}}"#, QUERY_ITEM));
-    let r = b.ask("queries", SYSTEM, &format!("{}{}\nTRIED:\n{}\n", head, QUERIES, tried.join("\n")), &sch, cancel)?;
+    let r = b.ask("queries", SYSTEM, &format!("{}\nTRIED:\n{}\n", head.task(QUERIES), tried.join("\n")), &sch, cancel)?;
     let q = queries_of(&r.value);
     Ok((q, r))
 }
 
-pub fn compact(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result<(String, Reply), String> {
+pub fn compact(b: &mut dyn Brain, head: &Head, cancel: &Arc<AtomicBool>) -> Result<(String, Reply), String> {
     let sch = schema(r#"{"type":"object","properties":{"notes":{"type":"string"}},"required":["notes"]}"#);
-    let r = b.ask("compact", SYSTEM, &format!("{}{}", head, COMPACT), &sch, cancel)?;
+    let r = b.ask("compact", SYSTEM, &head.task(COMPACT), &sch, cancel)?;
     let n = s(&r.value, "notes");
     Ok((n, r))
 }

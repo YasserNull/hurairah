@@ -359,12 +359,8 @@ impl<'a> Run<'a> {
         self.tokens.bytes(self.cfg.ctx / 5)
     }
 
-    fn head(&self) -> String {
-        let mut notes = self.digest.clone();
-        if !self.missing.is_empty() {
-            notes.push_str(&format!("\nStill unknown: {}\n", self.missing));
-        }
-        steps::head(&self.cfg.question, &self.plan.done_when, &notes)
+    fn head(&self) -> steps::Head {
+        steps::head(&self.cfg.question, &self.plan.done_when, &self.digest).with_unknown(&self.missing)
     }
 
     // every model step goes through here: cancel, failures in a row, token calibration
