@@ -518,9 +518,17 @@ impl Repl {
         match res {
             Ok(()) => {
                 let mut info = vec![];
-                if let Some(Delta::Done { finish, tokens, tok_per_s }) = &a.done {
+                if let Some(Delta::Done { finish, prompt, tokens, tok_per_s }) = &a.done {
                     if let Some(n) = tokens {
                         info.push(format!("{} tokens", n));
+                    }
+                    // how full the context is: this exchange is the start of the next prompt
+                    if let Some(p) = prompt {
+                        let used = p + tokens.unwrap_or(0);
+                        match self.model.ctx {
+                            Some(c) => info.push(format!("context {}/{} ({}%)", used, c, used * 100 / c.max(1))),
+                            None => info.push(format!("context {}", used)),
+                        }
                     }
                     if let Some(s) = tok_per_s {
                         info.push(format!("{:.1} tok/s", s));

@@ -25,8 +25,8 @@ pub struct Model {
 pub enum Delta {
     Reasoning(String),
     Content(String),
-    // the end of the answer: why it stopped, tokens generated, speed when the server reports it
-    Done { finish: Option<String>, tokens: Option<u64>, tok_per_s: Option<f64> },
+    // the end of the answer: why it stopped, prompt and generated tokens, speed when the server reports them
+    Done { finish: Option<String>, prompt: Option<u64>, tokens: Option<u64>, tok_per_s: Option<f64> },
 }
 
 fn error_text(status: u16, body: &str) -> String {
@@ -190,9 +190,14 @@ pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
     }
     let finish = choice.and_then(|c| c.get("finish_reason")).and_then(|f| f.as_str()).map(|s| s.to_string());
     if finish.is_some() {
-        let tokens = v.get("usage").and_then(|u| u.get("completion_tokens")).and_then(|n| n.as_f64()).map(|n| n as u64);
-        let tok_per_s = v.get("timings").and_then(|t| t.get("predicted_per_second")).and_then(|n| n.as_f64());
-        out.push(Delta::Done { finish, tokens, tok_per_s });
+        // PolyStrata puts usage on this chunk. llama-server sends usage only when asked (stream_options), but its
+        // timings are here: prompt_n counts only the tokens it had to process, cache_n the ones it reused.
+        let num = |o: Option<&Json>, k: &str| o.and_then(|x| x.get(k)).and_then(|n| n.as_f64()).map(|n| n as u64);
+        let (u, t) = (v.get("usage"), v.get("timings"));
+        let prompt = num(u, "prompt_tokens").or_else(|| Some(num(t, "prompt_n")? + num(t, "cache_n").unwrap_or(0)));
+        let tokens = num(u, "completion_tokens").or_else(|| num(t, "predicted_n"));
+        let tok_per_s = t.and_then(|t| t.get("predicted_per_second")).and_then(|n| n.as_f64());
+        out.push(Delta::Done { finish, prompt, tokens, tok_per_s });
     }
     Ok(out)
 }
@@ -242,7 +247,7 @@ pub fn chat_stream(
     }
     if !finished {
         // the stream ended without a finish reason: still close the answer for the caller
-        on(Delta::Done { finish: None, tokens: None, tok_per_s: None });
+        on(Delta::Done { finish: None, prompt: None, tokens: None, tok_per_s: None });
     }
     Ok(())
 }

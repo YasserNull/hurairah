@@ -40,7 +40,16 @@ fn chunks() {
     // PolyStrata's last chunk: usage and llama.cpp-style timings ride on the finish chunk
     assert_eq!(
         parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":12},"timings":{"predicted_per_second":55.5}}"#).unwrap(),
-        vec![Delta::Done { finish: Some("stop".into()), tokens: Some(12), tok_per_s: Some(55.5) }]
+        vec![Delta::Done { finish: Some("stop".into()), prompt: None, tokens: Some(12), tok_per_s: Some(55.5) }]
+    );
+    assert_eq!(
+        parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":30,"completion_tokens":5}}"#).unwrap(),
+        vec![Delta::Done { finish: Some("length".into()), prompt: Some(30), tokens: Some(5), tok_per_s: None }]
+    );
+    // llama-server without stream_options: timings only
+    assert_eq!(
+        parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"cache_n":100,"prompt_n":20,"predicted_n":7,"predicted_per_second":40.0}}"#).unwrap(),
+        vec![Delta::Done { finish: Some("stop".into()), prompt: Some(120), tokens: Some(7), tok_per_s: Some(40.0) }]
     );
     assert_eq!(parse_chunk(r#"{"choices":[],"prompt_progress":{"processed":10}}"#).unwrap(), vec![]);
     assert!(parse_chunk(r#"{"error":{"message":"context full"}}"#).unwrap_err().contains("context full"));
@@ -83,7 +92,7 @@ fn stream_end_to_end_chunked() {
     assert_eq!(got, vec![
         Delta::Reasoning("think".into()),
         Delta::Content("هريرة".into()),
-        Delta::Done { finish: Some("stop".into()), tokens: None, tok_per_s: None },
+        Delta::Done { finish: Some("stop".into()), prompt: None, tokens: None, tok_per_s: None },
     ]);
     let sent = h.join().unwrap();
     let body = &sent[sent.find("\r\n\r\n").unwrap() + 4..];
@@ -99,7 +108,7 @@ fn stream_http_error_and_missing_finish() {
     let (ep, _h) = fake("HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n");
     let mut got = vec![];
     chat_stream(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(false)), |d| got.push(d)).unwrap();
-    assert_eq!(got.last(), Some(&Delta::Done { finish: None, tokens: None, tok_per_s: None }));
+    assert_eq!(got.last(), Some(&Delta::Done { finish: None, prompt: None, tokens: None, tok_per_s: None }));
 }
 
 #[test]
