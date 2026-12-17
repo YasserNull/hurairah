@@ -329,6 +329,7 @@ struct Answer {
     first_at: Option<Instant>,          // the first thinking or text: the prompt was read by then
     progress: Option<(u64, u64, u64)>,  // prompt reading: processed, total, cached
     think_chunks: u64,                  // thinking pieces streamed, about one token each
+    chunks: u64,                        // thinking and text pieces streamed
     hidden_thinking: bool,              // thinking now, with /thinking off
     live: bool,                         // the live line is on screen
 }
@@ -349,6 +350,79 @@ pub fn live_line(secs: f64, any_output: bool, hidden_thinking: bool, think_chunk
         }
         _ => format!("· waiting for the model · {:.1}s", secs),
     })
+}
+
+// what this side measured while an answer streamed, in seconds from the request
+#[derive(Debug, Clone, Default)]
+pub struct Clock {
+    pub first: Option<f64>,   // to the first thinking or text: queue plus prompt reading
+    pub writing: Option<f64>, // from the first piece to the end
+    pub total: f64,
+    pub chunks: u64,          // pieces streamed, about one token each
+    pub think_chunks: u64,
+}
+
+fn rate(n: u64, secs: f64) -> Option<f64> {
+    if n > 0 && secs > 0.0 {
+        Some(n as f64 / secs)
+    } else {
+        None
+    }
+}
+
+fn speed(s: f64) -> String {
+    if s >= 100.0 {
+        format!("{:.0} tok/s", s)
+    } else {
+        format!("{:.1} tok/s", s)
+    }
+}
+
+// The line under an answer: reading (prompt) and writing speed with their tokens, then the context.
+// The server's numbers come first; what this side measured fills a gap and is marked "~".
+pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<&str>) -> String {
+    let mut parts = vec![];
+    if let Some(read) = st.read() {
+        let rs = st.read_per_s.map(speed).or_else(|| Some(speed(rate(read, st.prompt_ms? / 1000.0)?)))
+            .or_else(|| Some(format!("~{}", speed(rate(read, ck.first?)?))));
+        let mut p = format!("read {} tok", read);
+        if let Some(s) = rs {
+            p.push_str(&format!(" at {}", s));
+        }
+        if let Some(c) = st.cached.filter(|&c| c > 0) {
+            p.push_str(&format!(" (+{} cached)", c));
+        }
+        parts.push(p);
+    }
+    let (wrote, guessed) = match st.tokens {
+        Some(n) => (n, false),
+        None => (ck.chunks, true),
+    };
+    if wrote > 0 {
+        let ws = st.write_per_s.map(speed).or_else(|| Some(speed(rate(wrote, st.write_ms? / 1000.0)?)))
+            .or_else(|| Some(format!("~{}", speed(rate(wrote, ck.writing?)?))));
+        let mut p = format!("wrote {}{} tok", if guessed { "~" } else { "" }, wrote);
+        if let Some(s) = ws {
+            p.push_str(&format!(" at {}", s));
+        }
+        if ck.think_chunks > 0 {
+            p.push_str(&format!(" (~{} thinking)", ck.think_chunks));
+        }
+        parts.push(p);
+    }
+    // how full the context is: this exchange is the start of the next prompt
+    if let Some(p) = st.prompt {
+        let used = p + st.tokens.unwrap_or(0);
+        parts.push(match ctx {
+            Some(c) => format!("context {}/{} ({}%)", used, c, used * 100 / c.max(1)),
+            None => format!("context {}", used),
+        });
+    }
+    if finish == Some("length") {
+        parts.push("cut at the token limit".into());
+    }
+    parts.push(format!("{:.1}s", ck.total));
+    parts.join(" · ")
 }
 
 impl Repl {
@@ -784,6 +858,7 @@ impl Repl {
             first_at: None,
             progress: None,
             think_chunks: 0,
+            chunks: 0,
             hidden_thinking: false,
             live: false,
         }
@@ -812,8 +887,11 @@ impl Repl {
 
     fn show_delta(&self, a: &mut Answer, d: Delta) {
         let (dim, r) = (self.c(DIM), self.c(RESET));
-        if matches!(d, Delta::Reasoning(_) | Delta::Content(_)) && a.first_at.is_none() {
-            a.first_at = Some(Instant::now());
+        if matches!(d, Delta::Reasoning(_) | Delta::Content(_)) {
+            a.chunks += 1;
+            if a.first_at.is_none() {
+                a.first_at = Some(Instant::now());
+            }
         }
         match d {
             Delta::Progress { processed, total, cache, .. } => {
@@ -858,6 +936,17 @@ impl Repl {
         }
     }
 
+    // what this side measured, for servers that do not send timings
+    fn clock(&self, a: &Answer) -> Clock {
+        Clock {
+            first: a.first_at.map(|f| f.duration_since(a.started).as_secs_f64()),
+            writing: a.first_at.map(|f| f.elapsed().as_secs_f64()),
+            total: a.started.elapsed().as_secs_f64(),
+            chunks: a.chunks,
+            think_chunks: a.think_chunks,
+        }
+    }
+
     fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>) {
         let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         self.clear_live(&mut a);
@@ -871,36 +960,19 @@ impl Repl {
         if a.any_output && !a.ends_nl {
             out("\n");
         }
-        let secs = a.started.elapsed().as_secs_f64();
         match res {
             Ok(()) => {
-                let mut info = vec![];
-                if let Some(Delta::Done { finish, stats }) = &a.done {
-                    let (prompt, tokens, tok_per_s) = (&stats.prompt, &stats.tokens, &stats.write_per_s);
-                    if let Some(n) = tokens {
-                        info.push(format!("{} tokens", n));
-                    }
-                    // how full the context is: this exchange is the start of the next prompt
-                    if let Some(p) = prompt {
-                        let used = p + tokens.unwrap_or(0);
-                        match self.model.ctx {
-                            Some(c) => info.push(format!("context {}/{} ({}%)", used, c, used * 100 / c.max(1))),
-                            None => info.push(format!("context {}", used)),
-                        }
-                    }
-                    if let Some(s) = tok_per_s {
-                        info.push(format!("{:.1} tok/s", s));
-                    }
-                    if finish.as_deref() == Some("length") {
-                        info.push("cut at the token limit".into());
-                    }
-                }
-                info.push(format!("{:.1}s", secs));
-                out(&format!("{}[{}]{}\n\n", dim, info.join(" · "), r));
+                let (finish, stats) = match &a.done {
+                    Some(Delta::Done { finish, stats }) => (finish.clone(), stats.clone()),
+                    _ => (None, api::Stats::default()),
+                };
+                let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
+                out(&format!("{}{}{}\n\n", dim, line, r));
                 self.messages.push(msg("assistant", &a.content));
             }
             Err(StreamError::Cancelled) => {
-                out(&format!("{}[stopped]{}\n\n", dim, r));
+                let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);
+                out(&format!("{}[stopped] {}{}\n\n", dim, line, r));
                 if a.content.is_empty() {
                     self.messages.pop(); // the question had no answer: drop it so turns stay paired
                 } else {

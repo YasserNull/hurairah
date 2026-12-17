@@ -1,4 +1,5 @@
-use hurairah::repl::{command, live_line, menu, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::api::Stats;
+use hurairah::repl::{command, live_line, menu, stats_line, Clock, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -161,4 +162,26 @@ fn live_line_while_waiting_and_thinking() {
     assert_eq!(live_line(3.0, true, true, 42, None).unwrap(), "· thinking · ~42 tokens · 3.0s");
     // text streaming: the text shows it moving
     assert_eq!(live_line(3.0, true, false, 42, None), None);
+}
+
+#[test]
+fn stats_line_from_the_server_and_from_the_clock() {
+    let ck = Clock { first: Some(1.6), writing: Some(1.2), total: 2.8, chunks: 38, think_chunks: 16 };
+    // PolyStrata and llama-server: everything from usage and timings
+    let st = Stats { prompt: Some(3200), cached: Some(200), prompt_ms: Some(1500.0), read_per_s: Some(2000.0), tokens: Some(22), write_ms: Some(1100.0), write_per_s: Some(20.0) };
+    assert_eq!(
+        stats_line(&st, Some(32768), &ck, Some("stop")),
+        "read 3000 tok at 2000 tok/s (+200 cached) · wrote 22 tok at 20.0 tok/s (~16 thinking) · context 3222/32768 (9%) · 2.8s"
+    );
+    // times without speeds: speed from the times
+    let st = Stats { prompt: Some(100), prompt_ms: Some(50.0), tokens: Some(10), write_ms: Some(500.0), ..Default::default() };
+    assert_eq!(stats_line(&st, None, &Clock { total: 1.0, ..Default::default() }, Some("length")), "read 100 tok at 2000 tok/s · wrote 10 tok at 20.0 tok/s · context 110 · cut at the token limit · 1.0s");
+    // nothing from the server: this side's clock and piece count, marked ~
+    assert_eq!(
+        stats_line(&Stats::default(), None, &ck, None),
+        "wrote ~38 tok at ~31.7 tok/s (~16 thinking) · 2.8s"
+    );
+    // usage only: read speed from the time to the first piece
+    let st = Stats { prompt: Some(800), tokens: Some(12), ..Default::default() };
+    assert_eq!(stats_line(&st, Some(1000), &ck, None), "read 800 tok at ~500 tok/s · wrote 12 tok at ~10.0 tok/s (~16 thinking) · context 812/1000 (81%) · 2.8s");
 }
