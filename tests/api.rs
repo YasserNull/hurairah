@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props_levels, pick_model, Delta, Model, StreamError};
+use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props, pick_model, Props, Delta, Model, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -12,12 +12,12 @@ fn models_polystrata_and_llama() {
     // PolyStrata: the loaded model, its alias, and its thinking levels
     let ps = r#"{"object":"list","data":[{"id":"qwen4","object":"model","supported_reasoning_efforts":["none","low","medium","high","xhigh"]},{"id":"q","alias_of":"qwen4","supported_reasoning_efforts":["none","low"]}]}"#;
     let m = parse_models(ps).unwrap();
-    assert_eq!(m[0], Model { id: "qwen4".into(), efforts: vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()], loaded: true, alias: false });
+    assert_eq!(m[0], Model { id: "qwen4".into(), efforts: vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()], loaded: true, alias: false, ctx: None, vision: false });
     assert!(m[1].alias);
     assert_eq!(m.len(), 2);
     // llama-server: no levels
     let ll = r#"{"models":[{"name":"x.gguf"}],"object":"list","data":[{"id":"x.gguf","object":"model","owned_by":"llamacpp","meta":{"n_ctx_train":4096}}]}"#;
-    assert_eq!(parse_models(ll).unwrap(), vec![Model { id: "x.gguf".into(), efforts: vec![], loaded: true, alias: false }]);
+    assert_eq!(parse_models(ll).unwrap(), vec![Model { id: "x.gguf".into(), efforts: vec![], loaded: true, alias: false, ctx: None, vision: false }]);
     assert!(parse_models("{}").is_err());
 }
 
@@ -110,15 +110,25 @@ fn cancelled_before_start() {
 }
 
 #[test]
-fn llama_props_levels() {
-    let p = r#"{"chat_template_caps":{"supports_tools":true,"reasoning_effort_levels":["low","medium","high"],"reasoning_effort_rejected":[]}}"#;
-    assert_eq!(parse_props_levels(p), vec!["none", "low", "medium", "high"]);
-    let p = r#"{"chat_template_caps":{"reasoning_effort_levels":["none","high"]}}"#;
-    assert_eq!(parse_props_levels(p), vec!["none", "high"]);
-    // PolyStrata's /props: capability flags only, no levels
-    assert!(parse_props_levels(r#"{"chat_template_caps":{"supports_tools":true}}"#).is_empty());
-    assert!(parse_props_levels(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).is_empty());
-    assert!(parse_props_levels("not json").is_empty());
+fn props_both_servers() {
+    // llama-server
+    let p = r#"{"default_generation_settings":{"n_ctx":8192,"params":{}},"modalities":{"vision":false},"build_info":"b9000-abc","chat_template_caps":{"supports_tools":true,"reasoning_effort_levels":["low","medium","high"],"reasoning_effort_rejected":[]}}"#;
+    assert_eq!(parse_props(p), Props { levels: vec!["none".into(), "low".into(), "medium".into(), "high".into()], ctx: Some(8192), vision: false, build: Some("b9000-abc".into()) });
+    assert_eq!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":["none","high"]}}"#).levels, vec!["none", "high"]);
+    // PolyStrata: capability flags only, no levels
+    let p = r#"{"default_generation_settings":{"n_ctx":32768},"chat_template_caps":{"supports_tools":true},"modalities":{"vision":true},"build_info":"PolyStrata 0.1.66"}"#;
+    assert_eq!(parse_props(p), Props { levels: vec![], ctx: Some(32768), vision: true, build: Some("PolyStrata 0.1.66".into()) });
+    assert!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).levels.is_empty());
+    assert_eq!(parse_props("not json"), Props::default());
+}
+
+#[test]
+fn model_context_and_vision() {
+    let ps = r#"{"data":[{"id":"spark","context_length":32768,"max_model_len":32768,"architecture":{"input_modalities":["text","image"]}}]}"#;
+    let m = &parse_models(ps).unwrap()[0];
+    assert_eq!((m.ctx, m.vision), (Some(32768), true));
+    let ll = r#"{"data":[{"id":"x","meta":{"n_ctx":4096,"n_ctx_train":131072}}]}"#;
+    assert_eq!(parse_models(ll).unwrap()[0].ctx, Some(4096));
 }
 
 #[test]

@@ -219,6 +219,7 @@ enum Ev {
 pub struct Repl {
     ep: Endpoint,
     model: Model,
+    build: Option<String>,
     effort: Option<String>,
     messages: Vec<Json>,
     tty: bool,
@@ -254,8 +255,8 @@ struct Answer {
 }
 
 impl Repl {
-    pub fn new(ep: Endpoint, model: Model) -> Repl {
-        let mut r = Repl { ep, model, effort: None, messages: vec![], tty: term::is_tty() };
+    pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
+        let mut r = Repl { ep, model, build, effort: None, messages: vec![], tty: term::is_tty() };
         r.reset();
         r
     }
@@ -294,12 +295,24 @@ impl Repl {
 
     fn banner(&self) {
         let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
-        let think = if self.model.efforts.is_empty() {
-            String::new()
-        } else {
-            format!(" · think: {}", self.effort.as_deref().unwrap_or("server default"))
-        };
-        out(&format!("{}hurairah{} {}· {} · {}{}{}\n", b, r, d, self.model.id, self.ep.host(), think, r));
+        out(&format!("{}hurairah{} {}· {} · {}{}\n", b, r, d, self.model.id, self.ep.host(), r));
+        // what the server told us about the model
+        let mut info = vec![];
+        if let Some(n) = self.model.ctx {
+            info.push(format!("context {} tokens", n));
+        }
+        if !self.model.efforts.is_empty() {
+            info.push(format!("thinking: {}", self.model.efforts.join(", ")));
+        }
+        if self.model.vision {
+            info.push("images".into());
+        }
+        if let Some(bi) = &self.build {
+            info.push(bi.clone());
+        }
+        if !info.is_empty() {
+            out(&format!("{}{}{}\n", d, info.join(" · "), r));
+        }
         if self.tty {
             out(&format!("{}type / for commands, ctrl+c stops an answer, ctrl+d quits{}\n\n", d, r));
         }

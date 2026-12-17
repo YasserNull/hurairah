@@ -33,12 +33,18 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // /props fills what /v1/models left out (llama-server's thinking levels, older servers' context length)
     let mut model = model;
+    let p = api::props(&ep);
     if model.efforts.is_empty() {
-        model.efforts = api::props_levels(&ep); // llama-server lists its levels there
+        model.efforts = p.levels;
     }
+    if model.ctx.is_none() {
+        model.ctx = p.ctx;
+    }
+    model.vision |= p.vision;
 
-    if let Err(e) = Repl::new(ep, model).run() {
+    if let Err(e) = Repl::new(ep, model, p.build).run() {
         eprintln!("hurairah: {}", e);
         std::process::exit(1);
     }

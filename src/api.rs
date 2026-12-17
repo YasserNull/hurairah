@@ -1,7 +1,8 @@
 // The engine's API: OpenAI-style chat completions, as served by PolyStrata / Strata (terminal/serve/server.py)
 // and llama-server. Only what both serve:
 //   GET  /v1/models            -> data[].id, and PolyStrata's data[].supported_reasoning_efforts
-//   GET  /props                -> llama-server's chat_template_caps.reasoning_effort_levels (when /v1/models has none)
+//   GET  /props                -> both: default_generation_settings.n_ctx, modalities, build_info;
+//                                 llama-server: chat_template_caps.reasoning_effort_levels
 //   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE]
 // The thinking level is sent as top-level "reasoning_effort" (PolyStrata reads it; "none" turns thinking off).
 
@@ -16,6 +17,8 @@ pub struct Model {
     pub efforts: Vec<String>, // empty: the server did not say, so we do not offer a thinking level
     pub loaded: bool,         // false: listed but not in memory (PolyStrata / llama-server router load on use)
     pub alias: bool,          // PolyStrata lists each alias of the loaded model as its own entry
+    pub ctx: Option<u64>,     // context length in tokens, as the server runs it
+    pub vision: bool,         // takes images
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +71,20 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, String> {
             None => true,
         };
         let alias = m.get("alias_of").is_some();
-        out.push(Model { id, efforts, loaded, alias });
+        // PolyStrata: context_length (and max_model_len); llama-server: meta.n_ctx (the running context, not n_ctx_train)
+        let ctx = [m.get("context_length"), m.get("max_model_len"), m.get("meta").and_then(|x| x.get("n_ctx"))]
+            .into_iter()
+            .flatten()
+            .find_map(|x| x.as_f64())
+            .filter(|&n| n > 0.0)
+            .map(|n| n as u64);
+        let vision = m
+            .get("architecture")
+            .and_then(|a| a.get("input_modalities"))
+            .and_then(|x| x.as_arr())
+            .map(|a| a.iter().any(|x| x.as_str() == Some("image")))
+            .unwrap_or(false);
+        out.push(Model { id, efforts, loaded, alias, ctx, vision });
     }
     Ok(out)
 }
@@ -91,28 +107,48 @@ pub fn pick_model(models: &[Model], wanted: Option<&str>) -> Option<Model> {
         .cloned()
 }
 
-// llama-server probes the chat template for the levels it honors. "none" is always accepted there
-// (it turns thinking off), so it is offered first when the list lacks it. No list: no levels.
-pub fn props_levels(ep: &Endpoint) -> Vec<String> {
-    let r = match http::request(ep, "GET", "/props", None, Arc::new(AtomicBool::new(false))) {
-        Ok(r) if r.status == 200 => r,
-        _ => return vec![],
-    };
-    r.text().map(|b| parse_props_levels(&b)).unwrap_or_default()
+// What /props says about the server and its model. Both servers answer it; an old or other server may not.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Props {
+    pub levels: Vec<String>, // llama-server's thinking levels (PolyStrata gives them in /v1/models instead)
+    pub ctx: Option<u64>,
+    pub vision: bool,
+    pub build: Option<String>,
 }
 
-pub fn parse_props_levels(body: &str) -> Vec<String> {
-    let mut levels: Vec<String> = json::parse(body)
-        .ok()
-        .and_then(|v| {
-            let a = v.get("chat_template_caps")?.get("reasoning_effort_levels")?.as_arr()?.to_vec();
-            Some(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-        })
+pub fn props(ep: &Endpoint) -> Props {
+    let r = match http::request(ep, "GET", "/props", None, Arc::new(AtomicBool::new(false))) {
+        Ok(r) if r.status == 200 => r,
+        _ => return Props::default(),
+    };
+    r.text().map(|b| parse_props(&b)).unwrap_or_default()
+}
+
+pub fn parse_props(body: &str) -> Props {
+    let v = match json::parse(body) {
+        Ok(v) => v,
+        Err(_) => return Props::default(),
+    };
+    // llama-server probes the chat template for the levels it honors. "none" is always accepted there
+    // (it turns thinking off), so it is offered first when the list lacks it. No list: no levels.
+    let mut levels: Vec<String> = v
+        .get("chat_template_caps")
+        .and_then(|c| c.get("reasoning_effort_levels"))
+        .and_then(|a| a.as_arr())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
     if !levels.is_empty() && !levels.iter().any(|l| l == "none") {
         levels.insert(0, "none".into());
     }
-    levels
+    let ctx = v
+        .get("default_generation_settings")
+        .and_then(|d| d.get("n_ctx"))
+        .and_then(|n| n.as_f64())
+        .filter(|&n| n > 0.0)
+        .map(|n| n as u64);
+    let vision = v.get("modalities").and_then(|m| m.get("vision")) == Some(&Json::Bool(true));
+    let build = v.get("build_info").and_then(|b| b.as_str()).filter(|b| !b.is_empty()).map(|b| b.to_string());
+    Props { levels, ctx, vision, build }
 }
 
 pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Json {
