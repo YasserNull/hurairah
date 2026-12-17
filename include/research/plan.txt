@@ -1,0 +1,5 @@
+Plan the research for this question.
+- goal: the question in one plain sentence.
+- done_when: what a found answer must contain, so the run knows when to stop.
+- subquestions: up to 5 smaller questions that together answer it.
+- queries: 3 to 6 search queries. Pick a source for each: "web" for anything, "github" for code projects, "arxiv" for papers, "wikipedia" for general facts, "crates" for Rust libraries, "npm" for JavaScript libraries. Write queries in the language most sources about the subject use (usually English).

@@ -1,0 +1,5 @@
+From the notes only, try to answer the question.
+- found: true only if the notes fully answer it, as "done when" says.
+- answer: the answer in the language of the question, short and exact. Put the note numbers you rely on in brackets, like [3].
+- cites: the note numbers the answer relies on.
+- missing: if not found, what is still unknown, in one sentence.

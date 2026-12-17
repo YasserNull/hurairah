@@ -1,0 +1,1 @@
+The notes grew too long. Rewrite them shorter: merge notes that say the same thing, drop what does not help the question, and keep every note number you keep in brackets, like [3], so answers can still cite them.

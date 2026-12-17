@@ -1,0 +1,312 @@
+// The model's part: small steps, each one request with a JSON schema. The request always starts the
+// same way (system, question, notes) and ends with the step, so the engine's prefix cache can reuse
+// the start from one step to the next.
+
+use crate::api;
+use crate::http::Endpoint;
+use crate::json::{self, Json};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+pub const SYSTEM: &str = include_str!("../../include/research/system.txt");
+const PLAN: &str = include_str!("../../include/research/plan.txt");
+const RANK: &str = include_str!("../../include/research/rank.txt");
+const CHOOSE: &str = include_str!("../../include/research/choose.txt");
+const EXTRACT: &str = include_str!("../../include/research/extract.txt");
+const ANSWER: &str = include_str!("../../include/research/answer.txt");
+const VERIFY: &str = include_str!("../../include/research/verify.txt");
+const QUERIES: &str = include_str!("../../include/research/queries.txt");
+const COMPACT: &str = include_str!("../../include/research/compact.txt");
+
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub value: Json,
+    pub prompt_tokens: Option<u64>,
+    pub bytes: usize, // size of what was sent, to correct the token guess
+}
+
+// the model as the run sees it; tests put a fake one here
+pub trait Brain {
+    fn ask(&mut self, name: &str, system: &str, user: &str, schema: &Json, cancel: &Arc<AtomicBool>) -> Result<Reply, String>;
+}
+
+pub struct Engine {
+    pub ep: Endpoint,
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+pub const CANCELLED: &str = "cancelled";
+
+impl Brain for Engine {
+    fn ask(&mut self, name: &str, system: &str, user: &str, schema: &Json, cancel: &Arc<AtomicBool>) -> Result<Reply, String> {
+        let mut messages = vec![msg("system", system), msg("user", user)];
+        let mut last = String::new();
+        // one more try when the answer is not JSON or does not fit
+        for _ in 0..2 {
+            let req = api::json_request(&self.model, &messages, self.effort.as_deref(), name, schema);
+            let bytes = req.dump().len();
+            let mut text = String::new();
+            let mut prompt = None;
+            let r = api::chat_stream(&self.ep, &req, cancel.clone(), |d| match d {
+                api::Delta::Content(s) => text.push_str(&s),
+                api::Delta::Done { prompt: p, .. } => prompt = p,
+                api::Delta::Reasoning(_) => {}
+            });
+            match r {
+                Err(api::StreamError::Cancelled) => return Err(CANCELLED.into()),
+                Err(api::StreamError::Failed(e)) => {
+                    if !e.contains("structured_output") && !e.contains("schema") {
+                        return Err(e);
+                    }
+                    last = e;
+                }
+                Ok(()) => match find_json(&text) {
+                    Some(v) if fits(&v, schema) => return Ok(Reply { value: v, prompt_tokens: prompt, bytes }),
+                    _ => last = format!("not JSON for the schema: {}", text.chars().take(200).collect::<String>()),
+                },
+            }
+            messages.push(msg("assistant", &text));
+            messages.push(msg("user", "That was not valid JSON for the schema. Answer again with only the JSON object."));
+        }
+        Err(format!("{} step failed: {}", name, last))
+    }
+}
+
+fn msg(role: &str, content: &str) -> Json {
+    Json::obj(vec![("role", Json::str(role)), ("content", Json::str(content))])
+}
+
+// the JSON object in a reply, even when a model wraps it in a code fence or thinks out loud first
+pub fn find_json(text: &str) -> Option<Json> {
+    let t = match text.rfind("</think>") {
+        Some(i) => &text[i + 8..],
+        None => text,
+    };
+    if let Ok(v) = json::parse(t.trim()) {
+        if matches!(v, Json::Obj(_)) {
+            return Some(v);
+        }
+    }
+    let (a, b) = (t.find('{')?, t.rfind('}')?);
+    if b <= a {
+        return None;
+    }
+    json::parse(&t[a..=b]).ok().filter(|v| matches!(v, Json::Obj(_)))
+}
+
+// only what the steps rely on: an object holding every required key
+fn fits(v: &Json, schema: &Json) -> bool {
+    schema.get("required").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).all(|k| v.get(k).is_some())
+}
+
+fn schema(s: &str) -> Json {
+    json::parse(s).expect("schema in code")
+}
+
+fn s(v: &Json, k: &str) -> String {
+    v.get(k).and_then(Json::as_str).unwrap_or("").trim().to_string()
+}
+
+fn strs(v: &Json, k: &str) -> Vec<String> {
+    v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+fn nums(v: &Json, k: &str) -> Vec<usize> {
+    v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_f64).filter(|n| *n >= 0.0).map(|n| n as usize).collect()
+}
+
+fn flag(v: &Json, k: &str) -> bool {
+    matches!(v.get(k), Some(Json::Bool(true)))
+}
+
+// the shared start of every request
+pub fn head(question: &str, done_when: &str, notes: &str) -> String {
+    let notes = if notes.trim().is_empty() { "(none yet)" } else { notes.trim_end() };
+    format!("QUESTION:\n{}\n\nDONE WHEN:\n{}\n\nNOTES:\n{}\n\nTASK:\n", question.trim(), if done_when.is_empty() { "(not set)" } else { done_when }, notes)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Query {
+    pub q: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    pub goal: String,
+    pub done_when: String,
+    pub subquestions: Vec<String>,
+    pub queries: Vec<Query>,
+}
+
+const QUERY_ITEM: &str = r#"{"type":"object","properties":{"q":{"type":"string"},"source":{"type":"string","enum":["web","github","arxiv","wikipedia","crates","npm"]}},"required":["q","source"]}"#;
+
+fn queries_of(v: &Json) -> Vec<Query> {
+    v.get("queries")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|q| {
+            let text = s(q, "q");
+            if text.is_empty() {
+                return None;
+            }
+            let src = s(q, "source");
+            Some(Query { q: text, source: if src.is_empty() { "web".into() } else { src } })
+        })
+        .collect()
+}
+
+pub fn plan(b: &mut dyn Brain, question: &str, cancel: &Arc<AtomicBool>) -> Result<(Plan, Reply), String> {
+    let sch = schema(&format!(
+        r#"{{"type":"object","properties":{{"goal":{{"type":"string"}},"done_when":{{"type":"string"}},"subquestions":{{"type":"array","items":{{"type":"string"}}}},"queries":{{"type":"array","items":{}}}}},"required":["goal","done_when","subquestions","queries"]}}"#,
+        QUERY_ITEM
+    ));
+    let r = b.ask("plan", SYSTEM, &(head(question, "", "") + PLAN), &sch, cancel)?;
+    let v = &r.value;
+    let p = Plan { goal: s(v, "goal"), done_when: s(v, "done_when"), subquestions: strs(v, "subquestions"), queries: queries_of(v) };
+    Ok((p, r))
+}
+
+pub struct Candidate<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    pub snippet: &'a str,
+}
+
+// a score from 0 to 10 for each candidate, in their order; missing ones get 0
+pub fn rank(b: &mut dyn Brain, head: &str, cands: &[Candidate], cancel: &Arc<AtomicBool>) -> Result<(Vec<u8>, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"scores":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"},"score":{"type":"integer"}},"required":["n","score"]}}},"required":["scores"]}"#);
+    let mut list = String::new();
+    for (i, c) in cands.iter().enumerate() {
+        list.push_str(&format!("{}. {} | {} | {}\n", i + 1, c.title.trim(), c.url, c.snippet.chars().take(240).collect::<String>().trim()));
+    }
+    let r = b.ask("rank", SYSTEM, &format!("{}{}\nCANDIDATES:\n{}", head, RANK, list), &sch, cancel)?;
+    let mut out = vec![0u8; cands.len()];
+    for it in r.value.get("scores").and_then(Json::as_arr).unwrap_or(&[]) {
+        let n = it.get("n").and_then(Json::as_f64).unwrap_or(0.0) as usize;
+        let sc = it.get("score").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, 10.0) as u8;
+        if n >= 1 && n <= cands.len() {
+            out[n - 1] = sc;
+        }
+    }
+    Ok((out, r))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Read,
+    Section(usize), // from 1, as shown in the map
+    Grep(Vec<String>),
+    Leave,
+}
+
+pub fn choose(b: &mut dyn Brain, head: &str, title: &str, map: &str, cancel: &Arc<AtomicBool>) -> Result<(Choice, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"action":{"type":"string","enum":["section","grep","read","leave"]},"n":{"type":"integer"},"words":{"type":"array","items":{"type":"string"}}},"required":["action"]}"#);
+    let r = b.ask("choose", SYSTEM, &format!("{}{}\nSOURCE: {}\nMAP:\n{}", head, CHOOSE, title, map), &sch, cancel)?;
+    let v = &r.value;
+    let c = match s(v, "action").as_str() {
+        "section" => match v.get("n").and_then(Json::as_f64) {
+            Some(n) if n >= 1.0 => Choice::Section(n as usize),
+            _ => Choice::Read,
+        },
+        "grep" => {
+            let w = strs(v, "words");
+            if w.is_empty() {
+                Choice::Read
+            } else {
+                Choice::Grep(w)
+            }
+        }
+        "leave" => Choice::Leave,
+        _ => Choice::Read,
+    };
+    Ok((c, r))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    pub quote: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Extract {
+    pub facts: Vec<Fact>,
+    pub links: Vec<usize>, // from 1, as listed
+    pub keep_reading: bool,
+}
+
+pub fn extract(b: &mut dyn Brain, head: &str, source: &str, place: &str, piece: &str, links: &[String], cancel: &Arc<AtomicBool>) -> Result<(Extract, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"facts":{"type":"array","items":{"type":"object","properties":{"quote":{"type":"string"},"note":{"type":"string"}},"required":["quote","note"]}},"links":{"type":"array","items":{"type":"integer"}},"keep_reading":{"type":"boolean"}},"required":["facts","links","keep_reading"]}"#);
+    let mut l = String::new();
+    for (i, x) in links.iter().enumerate() {
+        l.push_str(&format!("{}. {}\n", i + 1, x));
+    }
+    if l.is_empty() {
+        l.push_str("(none)\n");
+    }
+    let user = format!("{}{}\nSOURCE: {} ({})\nPIECE:\n<<<\n{}\n>>>\nLINKS IN THIS PIECE:\n{}", head, EXTRACT, source, place, piece, l);
+    let r = b.ask("extract", SYSTEM, &user, &sch, cancel)?;
+    let v = &r.value;
+    let facts = v
+        .get("facts")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|f| Fact { quote: s(f, "quote"), note: s(f, "note") })
+        .filter(|f| !f.quote.is_empty())
+        .collect();
+    let e = Extract { facts, links: nums(v, "links").into_iter().filter(|n| *n >= 1 && *n <= links.len()).collect(), keep_reading: flag(v, "keep_reading") };
+    Ok((e, r))
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Draft {
+    pub found: bool,
+    pub answer: String,
+    pub cites: Vec<usize>,
+    pub missing: String,
+}
+
+pub fn answer(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result<(Draft, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"found":{"type":"boolean"},"answer":{"type":"string"},"cites":{"type":"array","items":{"type":"integer"}},"missing":{"type":"string"}},"required":["found","answer","cites","missing"]}"#);
+    let r = b.ask("answer", SYSTEM, &format!("{}{}", head, ANSWER), &sch, cancel)?;
+    let v = &r.value;
+    Ok((Draft { found: flag(v, "found"), answer: s(v, "answer"), cites: nums(v, "cites"), missing: s(v, "missing") }, r))
+}
+
+// a separate look with nothing but the question, the answer and the quotes it cites
+pub fn verify(b: &mut dyn Brain, question: &str, answer: &str, quotes: &str, cancel: &Arc<AtomicBool>) -> Result<(bool, String, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"supported":{"type":"boolean"},"problem":{"type":"string"}},"required":["supported","problem"]}"#);
+    let user = format!("{}\nQUESTION:\n{}\n\nANSWER:\n{}\n\nQUOTES:\n{}", VERIFY, question.trim(), answer.trim(), quotes);
+    let r = b.ask("verify", SYSTEM, &user, &sch, cancel)?;
+    let ok = flag(&r.value, "supported");
+    let p = s(&r.value, "problem");
+    Ok((ok, p, r))
+}
+
+pub fn queries(b: &mut dyn Brain, head: &str, tried: &[String], cancel: &Arc<AtomicBool>) -> Result<(Vec<Query>, Reply), String> {
+    let sch = schema(&format!(r#"{{"type":"object","properties":{{"queries":{{"type":"array","items":{}}}}},"required":["queries"]}}"#, QUERY_ITEM));
+    let r = b.ask("queries", SYSTEM, &format!("{}{}\nTRIED:\n{}\n", head, QUERIES, tried.join("\n")), &sch, cancel)?;
+    let q = queries_of(&r.value);
+    Ok((q, r))
+}
+
+pub fn compact(b: &mut dyn Brain, head: &str, cancel: &Arc<AtomicBool>) -> Result<(String, Reply), String> {
+    let sch = schema(r#"{"type":"object","properties":{"notes":{"type":"string"}},"required":["notes"]}"#);
+    let r = b.ask("compact", SYSTEM, &format!("{}{}", head, COMPACT), &sch, cancel)?;
+    let n = s(&r.value, "notes");
+    Ok((n, r))
+}
+
+// a quote counts only if it is in the source text word for word (spaces and line breaks aside)
+pub fn quote_in(text: &str, quote: &str) -> bool {
+    let q: Vec<&str> = quote.split_whitespace().collect();
+    if q.join(" ").chars().count() < 8 || quote.contains("...") || quote.contains('…') {
+        return false;
+    }
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    norm(text).contains(&q.join(" "))
+}

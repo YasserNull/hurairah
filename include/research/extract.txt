@@ -1,0 +1,4 @@
+Read the piece and take out only facts that help answer the question.
+- facts: each with "quote", copied exactly, word for word, from the piece (one or two sentences or code lines, no "..." and no changes), and "note", what it tells us in your own short words. Give no fact that is already in the notes.
+- links: numbers of links from the list that are worth reading next for this question.
+- keep_reading: true if the next part of this source likely helps.

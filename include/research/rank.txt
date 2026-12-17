@@ -1,0 +1,1 @@
+Score each candidate link from 0 to 10 by how likely opening it helps answer the question, given what is known so far. Prefer primary sources: official docs, specifications, source code, books, papers. Score 0 for ads, shops, logins and pages that only repeat known facts.

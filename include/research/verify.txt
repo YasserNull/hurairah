@@ -1,0 +1,3 @@
+Check an answer against the quotes it cites. You see only the question, the answer and the quotes.
+- supported: true only if every claim in the answer follows from the quotes.
+- problem: if not supported, which claim is not backed, in one sentence.
