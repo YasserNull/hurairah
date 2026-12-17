@@ -35,10 +35,17 @@ or that it waits for the model, with the seconds, so it never looks stuck.
 
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
 
-- `/effort <level>`: the thinking level (`/think` still works). Shown only when the server lists levels for the model; until you pick one, the server's default is used.
+- `/effort <level>`: the thinking level (`/think` still works). Grey when the server lists no levels for the model; until you pick one, the server's default is used.
 - `/thinking`: show or hide the thinking (`/thinking on|off` sets it). Hidden, a line counts it while it runs (`· thinking · ~120 tokens · 4.1s`) and `· thought for 4.1s (~120 tokens)` stays above the answer.
+- `/auto-scroll`: on by default. Off (`/auto-scroll off`), what an answer or a research prints is held until it
+  ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
+  what is held so far.
 - `/research <question>`: deep research on the web (below).
-- `/new`: a new session (the conversation is cleared).
+- `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
+  menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
+  `$HURAIRAH_HOME/sessions/`). Research has its own list (`/research list`).
+- `/clear`: clear the screen and start a new chat; the last one stays in `/resume`.
+- `/new`: a new chat, the screen stays.
 - `/exit`: quit.
 
 Ctrl+C stops an answer or a research, or clears the line. Ctrl+D on an empty line quits. Pasted text keeps its newlines.
@@ -56,8 +63,20 @@ docs, PDF and EPUB books, zip and tar archives, and whole code repositories. It 
 - you press Ctrl+C, the folder passes 2 GB, or the model fails three times in a row.
 
 Your model does all of it in small steps (plan, rank results, choose where to read, take facts with quotes, answer,
-check), each a JSON answer through `response_format` `json_schema`. PolyStrata and llama-server both take that, so
-the engine needs no change. Pieces of text are cut to fit the model's context.
+check), each a JSON answer. The JSON Schema is written at the end of the prompt, not sent as `response_format`, for
+two reasons: the engine then streams the step (with `response_format` PolyStrata holds the whole reply until it ends),
+and every step's prompt starts the same way (the system prompt, then the question, what counts as found and the notes),
+so the engine reuses its prompt cache. The status line and the end line show how many prompt tokens were cached.
+
+Reading is done mostly by code, so the model reads little:
+
+- Pages are cleaned first: menus, cookie notes, share buttons and ads go, and so do lines a page or its site keeps
+  repeating. A page that is a copy of one already read (a mirror, the same docs at another address) is skipped.
+- A text is cut into small parts and each is scored against the question (BM25). A model step gets the four best
+  parts not read yet, and reading stops when no part matches any more.
+- A book or long doc with headings shows the model its map first, with the sections that match marked; the model
+  picks one, and its best parts are read. Repository file lists mark the paths that match.
+- A source is left when two steps in a row on it find nothing new.
 
 While it runs, every step it takes stays on screen, and the line under them says where it is and what the model is
 doing now:
@@ -66,16 +85,16 @@ doing now:
 · Searched duckduckgo "rust ownership rules" · 8 results (5 new)
 · Fetched https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html · 46 KB
   │ extract: The page lists three rules; the first one answers ...
-· Read "What is Ownership?" part 2/5 lines 120-240 · +3 notes
+· Read "What is Ownership?" lines 120-160 (Rules), lines 240-275 · +3 notes
 · Downloaded PDF https://... · 3.4 MB
 · Cloned https://github.com/... · Grepped ... for owner · 12 hits
 [2:14] reading 3/5 · "What is Ownership?" · notes 4 · sources 2 │ model extract: thinking ~40 tok · 3s
 ```
 
-The `│` lines are the model's thinking (only with `/thinking` on). Between steps the status line shows the last
+The `│` lines are the model's thinking (only with `/thinking` on), the `›` lines what it writes. Between steps the status line shows the last
 step's read and write speed, and at the end a line sums up the model's steps and tokens.
 
-- `/research resume [N]`: carry on from where one stopped (default: the newest that did not find its answer).
+- `/research continue [N]`: carry on from where one stopped (default: the newest that did not find its answer).
 - `/research list`: past research, newest first, with its status.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
@@ -118,8 +137,10 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/api.rs`: the engine's API.
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
+- `src/session.rs`: saved chats for `/resume`.
 - `src/research/`: deep research: `run.rs` the loop, `steps.rs` the model's steps, `store.rs` the folder,
-  `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `chunk.rs`, `url.rs`, `proc.rs`.
+  `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `clean.rs` (repeated lines,
+  copied pages), `chunk.rs`, `bm25.rs` (which parts match the question), `url.rs`, `proc.rs`.
 - `include/system.txt`: the system prompt, built into the program. Empty means none is sent.
 - `include/research/`: the prompts of each research step.
 - `tests/`: tests, run with `cargo test`. They need no server and no internet (fake ones run on 127.0.0.1).
