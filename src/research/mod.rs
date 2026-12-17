@@ -10,3 +10,4 @@ pub mod html;
 pub mod proc;
 pub mod doc;
 pub mod search;
+pub mod repo;
