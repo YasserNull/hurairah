@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{mention, mention_menu, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -324,4 +324,13 @@ fn a_message_with_research_in_it() {
     assert_eq!(mention("@researcher here"), None);
     assert_eq!(mention("/research @research x"), None); // a command stays a command
     assert_eq!(research_arg(&mention("@research").unwrap()), ResearchArg::Help);
+}
+
+#[test]
+fn to_do_lines_in_the_terminal() {
+    assert_eq!(todo_line("  ✓ 1.1 collect: names · ModA", false), "  ✓ 1.1 collect: names · ModA");
+    assert_eq!(todo_line("To-do (quick): g", true), "\x1b[1mTo-do (quick): g\x1b[0m");
+    assert_eq!(todo_line("  ✱ 1.1 collect: names", true), "\x1b[1m  ✱ 1.1 collect: names\x1b[0m");
+    assert_eq!(todo_line("✓ 1 search: a · b", true), "\x1b[90m✓ 1 search: a · b\x1b[0m");
+    assert_eq!(todo_line("+ 2 search: a", true), "+ 2 search: a");
 }

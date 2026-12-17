@@ -88,6 +88,7 @@ pub enum Event {
     Status(String), // one line that replaces the last one
     Log(String),    // a line that stays
     Tool(String),   // a line that stays, for each thing done on the web or on disk: Searched, Fetched, Read...
+    Todo(String),   // a line of the to-do list that stays: the whole list at the start and the end, then each change
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -389,9 +390,24 @@ impl<'a> Run<'a> {
         (self.on)(Event::Tool(line.to_string()));
     }
 
+    fn todo(&mut self, line: &str) {
+        self.log("todo", line);
+        (self.on)(Event::Todo(line.to_string()));
+    }
+
+    fn todo_list(&mut self) {
+        for l in self.plan.lines() {
+            self.todo(&l);
+        }
+    }
+
     fn show(&mut self, doing: &str) {
         let e = self.started.elapsed().as_secs();
-        let line = format!("[{}:{:02}] {} · notes {} · sources {}", e / 60, e % 60, doing, self.notes.len(), self.sources);
+        let at = match self.now.split(' ').next() {
+            Some(id) if !id.is_empty() => format!("step {} · ", self.plan.place(id)),
+            _ => String::new(),
+        };
+        let line = format!("[{}:{:02}] {}{} · notes {} · sources {}", e / 60, e % 60, at, doing, self.notes.len(), self.sources);
         self.status = doing.to_string();
         (self.on)(Event::Status(line));
     }
@@ -511,6 +527,7 @@ impl<'a> Run<'a> {
             let st = self.plan.steps[i].clone();
             self.now = st.title();
             self.trail.clear();
+            self.todo(&self.plan.steps[i].line());
             self.save("running");
             let before = self.notes.len();
             self.run_step(&st)?;
@@ -554,8 +571,8 @@ impl<'a> Run<'a> {
             p.add("", NewStep { kind: "search".into(), what: self.cfg.question.clone(), priority: 1, ..NewStep::default() });
         }
         self.plan = p;
-        self.say(&format!("plan: {}", self.plan.goal));
         self.log("plan", &self.plan.text(1 << 20));
+        self.todo_list();
         self.save("running");
         Ok(())
     }
@@ -655,6 +672,13 @@ impl<'a> Run<'a> {
             None => return Ok(rv.answer_now),
         };
         let c = self.plan.apply(i, &rv);
+        // only the lines that changed: steps closed, added and dropped
+        let mut lines: Vec<String> = c.closed.iter().filter_map(|id| self.plan.get(id)).map(|s| s.line()).collect();
+        lines.extend(c.added.iter().filter_map(|id| self.plan.get(id)).map(|s| s.added_line()));
+        lines.extend(c.dropped.iter().filter_map(|id| self.plan.get(id)).map(|s| s.line()));
+        for l in lines {
+            self.todo(&l);
+        }
         if let Some(r) = &c.raised {
             self.say(&format!("bigger than planned: {}", r));
         }
@@ -1326,6 +1350,9 @@ impl<'a> Run<'a> {
             "ended"
         };
         self.save(status);
+        if !self.plan.steps.is_empty() {
+            self.todo_list();
+        }
         let sources: Vec<String> = cites.iter().filter_map(|&c| self.notes.get(c - 1)).map(|n| format!("[{}] {} · {}", n.n, n.url, n.place)).collect();
         let report = self.write_report(found, &answer, &cites, &reason);
         self.log("end", &reason);

@@ -327,8 +327,37 @@ fn the_list_grows_from_what_a_step_finds() {
     let st = Store::create(&r, "q").unwrap();
     let mut b = Grows(brain(), 0);
     let mut w = web();
-    let mut on = |_e: Event| {};
+    let mut todo = Vec::new();
+    let mut status = Vec::new();
+    let mut on = |e: Event| match e {
+        Event::Todo(l) => todo.push(l),
+        Event::Status(l) => status.push(l),
+        _ => {}
+    };
     let out = Run::new(Config::new("Have famous people spoken about X?", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
+    // the list once, then only what changes, then the list as it ended
+    assert_eq!(
+        todo,
+        vec![
+            "To-do (quick): who spoke about X",
+            "○ 1 search: who X is",
+            "  ○ 1.1 collect: project names",
+            "○ 2 answer: answer the question from the notes",
+            "✱ 1 search: who X is",
+            "  ✱ 1.1 collect: project names",
+            "  ✓ 1.1 collect: project names · one project: ModA",
+            "✓ 1 search: who X is · a developer",
+            "+ 2 search: who mentions ModA",
+            "✱ 2 search: who mentions ModA",
+            "✓ 2 search: who mentions ModA · read",
+            "To-do (normal): who spoke about X",
+            "✓ 1 search: who X is · a developer",
+            "  ✓ 1.1 collect: project names · one project: ModA",
+            "✓ 2 search: who mentions ModA · read",
+            "✓ 3 answer: answer the question from the notes · found and checked",
+        ]
+    );
+    assert!(status.iter().any(|s| s.contains("] step 1.1 of 3 · ")), "{:?}", status);
     assert!(out.found, "{:?} {:?}", out, b.0.steps);
     let log = fs::read_to_string(st.path("log.jsonl")).unwrap();
     // the plan's query ran; the collect step had none, so the model wrote them; the added step used its own

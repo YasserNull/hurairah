@@ -50,6 +50,21 @@ fn item(text: &str, desc: &str, submit: bool) -> Item {
 }
 
 // what can follow an @ inside a message: (name, what it does)
+// a line of the research to-do list: the goal and the step running stand out, done steps are dim
+pub fn todo_line(l: &str, color: bool) -> String {
+    let t = l.trim_start();
+    if !color {
+        return l.to_string();
+    }
+    if l.starts_with("To-do") || t.starts_with('✱') {
+        format!("{}{}{}", BOLD, l, RESET)
+    } else if t.starts_with('✓') || t.starts_with('✗') {
+        format!("{}{}{}", GREY, l, RESET)
+    } else {
+        l.to_string()
+    }
+}
+
 const MENTIONS: [(&str, &str); 1] = [("@research", "deep web research on this message")];
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
@@ -1028,6 +1043,10 @@ impl Repl {
                             Event::Log(l) => self.research_log(r, &l),
                             Event::Tool(l) => {
                                 let line = format!("{}·{} {}", self.c(DIM), self.c(RESET), l);
+                                self.research_log(r, &line)
+                            }
+                            Event::Todo(l) => {
+                                let line = todo_line(&l, self.tty);
                                 self.research_log(r, &line)
                             }
                         }

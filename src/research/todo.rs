@@ -116,6 +116,10 @@ impl Step {
     pub fn title(&self) -> String {
         format!("{} {}: {}", self.id, self.kind, self.what)
     }
+    // a step just added, as printed under the one that added it
+    pub fn added_line(&self) -> String {
+        format!("{}+ {}", "  ".repeat(self.level() - 1), self.title())
+    }
     // the line in the terminal and in plan.md
     pub fn line(&self) -> String {
         let pad = "  ".repeat(self.level() - 1);
@@ -237,6 +241,11 @@ impl Todo {
     pub fn fallback(question: &str) -> Todo {
         let s = NewStep { kind: "search".into(), what: question.trim().to_string(), priority: 1, queries: vec![Query { q: question.trim().to_string(), source: "web".into() }], ..NewStep::default() };
         Todo::new("", "a direct answer to the question", Some(Size::Normal), Vec::new(), vec![s])
+    }
+
+    // where a step stands in the list, for the status line: "2.1 of 7"
+    pub fn place(&self, id: &str) -> String {
+        format!("{} of {}", id, self.steps.iter().filter(|s| s.status != Status::Dropped).count())
     }
 
     pub fn open_count(&self) -> usize {
