@@ -164,6 +164,22 @@ pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Jso
 }
 
 // Turns one SSE event's data into deltas. Chunks with no choices (prompt progress, MCP notes) give nothing.
+// the same request, asking for JSON that fits a schema (OpenAI's response_format). PolyStrata checks the
+// answer against the schema and buffers the stream until it passes; llama-server turns the schema into a grammar.
+pub fn json_request(model: &str, messages: &[Json], effort: Option<&str>, name: &str, schema: &Json) -> Json {
+    let mut r = chat_request(model, messages, effort);
+    if let Json::Obj(kv) = &mut r {
+        kv.push((
+            "response_format".to_string(),
+            Json::obj(vec![
+                ("type", Json::str("json_schema")),
+                ("json_schema", Json::obj(vec![("name", Json::str(name)), ("schema", schema.clone()), ("strict", Json::Bool(true))])),
+            ]),
+        ));
+    }
+    r
+}
+
 pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
     let v = json::parse(data).map_err(|e| format!("bad chunk: {}", e))?;
     if let Some(e) = v.get("error") {
