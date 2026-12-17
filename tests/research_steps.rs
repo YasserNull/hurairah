@@ -2,6 +2,7 @@ use hurairah::api::Delta;
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use hurairah::research::steps::{self, Brain, Choice, Engine, Reply};
+use hurairah::research::todo::Size;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::AtomicBool;
@@ -48,7 +49,7 @@ fn quotes_must_be_word_for_word() {
 fn steps_read_replies() {
     let mut b = Script {
         replies: vec![
-            r#"{"goal":"g","done_when":"d","subquestions":["s1"],"queries":[{"q":"rust tls","source":"web"},{"q":"","source":"web"},{"q":"rustls","source":""}]}"#,
+            r#"{"goal":"g","done_when":"d","size":"deep","aims":["a1"],"steps":[{"do":"search","what":"rustls docs","priority":"high","queries":[{"q":"rust tls","source":"web"},{"q":"","source":"web"},{"q":"rustls","source":""}],"sub":[{"do":"collect","what":"crate names","priority":"normal"}]}]}"#,
             r#"{"scores":[{"n":2,"score":9},{"n":7,"score":10},{"n":1,"score":99}]}"#,
             r#"{"action":"section","n":3}"#,
             r#"{"action":"grep","words":[]}"#,
@@ -59,10 +60,17 @@ fn steps_read_replies() {
         asked: vec![],
     };
     let (p, _) = steps::plan(&mut b, "how does rustls work?", &no()).unwrap();
-    assert_eq!(p.queries.len(), 2);
-    assert_eq!(p.queries[1].source, "web");
+    assert_eq!(p.size, Size::Deep);
+    assert_eq!(p.aims, ["a1"]);
+    let s: Vec<String> = p.steps.iter().map(|s| s.title()).collect();
+    assert_eq!(s, ["1 search: rustls docs", "1.1 collect: crate names", "2 answer: answer the question from the notes"]);
+    assert_eq!(p.steps[0].queries.len(), 2);
+    assert_eq!(p.steps[0].queries[1].source, "web");
+    assert!(b.asked[0].1.contains("TASK:
+Plan the research"));
     let head = steps::head("q", &p.done_when, "[1] a note");
-    assert_eq!(head.start, "QUESTION:\nq\n\nDONE WHEN:\nd\n\nNOTES:\n[1] a note\n\nTASK:\n");
+    assert_eq!(head.start, "QUESTION:\nq\n\nDONE WHEN:\nd\n\nNOTES:\n[1] a note\n\n");
+    assert_eq!(head.task("Do it."), format!("{}TASK:\nDo it.", head.start));
     // what is still unknown changes often: it comes after the step's own text, never inside the start
     let h2 = head.clone().with_unknown("the year");
     assert_eq!(h2.start, head.start);
@@ -87,6 +95,30 @@ fn steps_read_replies() {
         assert!(user.starts_with(&head.start), "{}", name);
     }
     assert!(b.asked[6].1.starts_with("QUESTION:\nq\n\nTASK:\n"));
+}
+
+#[test]
+fn review_reads_changes_to_the_list() {
+    let mut b = Script {
+        replies: vec![r#"{"result":"a developer","done":true,"keywords":["ModA"],"add":[{"under":1,"do":"search","what":"ModA comments","priority":"high","queries":[{"q":"ModA","source":"web"}]},{"under":"","do":"verify","what":"second source","priority":"low"}],"drop":[3,"4"],"next":"1.1","answer_now":false,"size":"deep","why":"many projects"}"#],
+        asked: vec![],
+    };
+    let head = steps::head("q", "d", "").with_todo("GOAL: g\n[1] doing search (high): who", "1 search: who").with_unknown("who");
+    let (r, _) = steps::review(&mut b, &head, "1 search: who", "2 new notes:\n[1] a dev", &no()).unwrap();
+    assert_eq!(r.result, "a developer");
+    assert!(r.done && !r.answer_now);
+    assert_eq!(r.keywords, ["ModA"]);
+    assert_eq!(r.add.len(), 2);
+    assert_eq!(r.add[0].0, "1");
+    assert_eq!(r.add[0].1.queries[0].q, "ModA");
+    assert_eq!(r.add[1].1.priority, 3);
+    assert_eq!(r.drop, ["3", "4"]);
+    assert_eq!(r.next, "1.1");
+    assert_eq!(r.size, Some(Size::Deep));
+    // the list and the step come after the shared start and before the task; what ran comes last
+    let user = &b.asked[0].1;
+    assert!(user.starts_with(&format!("{}TO-DO:\nGOAL: g\n[1] doing search (high): who\nSTEP NOW: 1 search: who\n\nTASK:\nA step of the to-do list just ran.", head.start)), "{}", user);
+    assert!(user.contains("STILL UNKNOWN: who\nSTEP THAT RAN: 1 search: who\nWHAT IT GAVE:\n2 new notes:\n[1] a dev\n"), "{}", user);
 }
 
 // a fake engine: one scripted HTTP reply per request, keeps the request bodies

@@ -44,7 +44,7 @@ fn reply(v: &str) -> Result<Reply, String> {
 impl Brain for Reader {
     fn ask(&mut self, name: &str, _s: &str, user: &str, _schema: &Json, _c: &Arc<AtomicBool>) -> Result<Reply, String> {
         match name {
-            "plan" => reply(r#"{"goal":"what dropping does","done_when":"what happens at scope end","subquestions":[],"queries":[{"q":"owner scope","source":"web"}]}"#),
+            "plan" => reply(r#"{"goal":"what dropping does","done_when":"what happens at scope end","size":"normal","aims":[],"steps":[{"do":"search","what":"scope end","priority":"high","queries":[{"q":"owner scope","source":"web"}]}]}"#),
             "rank" => reply(r#"{"scores":[{"n":1,"score":8}]}"#),
             "choose" => {
                 let map = user.split("MAP:\n").nth(1).unwrap_or("").to_string();

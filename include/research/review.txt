@@ -1,0 +1,10 @@
+A step of the to-do list just ran. What it gave is below the task. Update the list.
+- result: what the step found, in one short line, or that it found nothing.
+- done: true if the step did what it was for; false to run it once more.
+- keywords: new names, terms and spellings found that later searches should use.
+- add: new steps the result calls for. Each has "under" (the id of the step it goes inside, or "" for a new top step) and the fields of a planned step: do, what, aim, priority, queries.
+- drop: ids of open steps that are no longer needed.
+- next: the id of the open step to run next, or "" to let the list's order decide.
+- answer_now: true if the notes already answer the question as "done when" says.
+- size: only when the question proved bigger than its size, "normal" or "deep"; else "".
+- why: when size is set, why, in one short line.

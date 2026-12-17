@@ -1,5 +1,16 @@
-Plan the research for this question.
+Plan the research for this question as a to-do list. You will see what each step finds and can change the list after it, so plan only as much as you can see now.
 - goal: the question in one plain sentence.
 - done_when: what a found answer must contain, so the run knows when to stop.
-- subquestions: up to 5 smaller questions that together answer it.
-- queries: 3 to 6 search queries. Pick a source for each: "web" for anything, "github" for code projects, "arxiv" for papers, "wikipedia" for general facts, "crates" for Rust libraries, "npm" for JavaScript libraries. Write queries in the language most sources about the subject use (usually English).
+- size: "quick" when a short explanation from one or two good sources answers it; "normal" when it needs a few sources and some checking; "deep" when it needs many sources, names that must be found first, or long reading.
+- aims: the smaller goals that together reach the main goal; none for a quick question.
+- steps: what to do, most important first. Each step has:
+  - do: "search" (search and read the best results), "read" (open the one link written in "what"), "collect" (gather names, keywords or facts that later steps need), "verify" (find a second, independent source for a fact), "compare" (weigh what the notes say, no reading), "answer" (write the answer).
+  - what: the step in one short line.
+  - aim: the aim it serves, or "".
+  - priority: "high", "normal" or "low".
+  - queries: search queries for this step, each with a source: "web" for anything, "github" for code projects, "arxiv" for papers, "wikipedia" for general facts, "crates" for Rust libraries, "npm" for JavaScript libraries. Write them in the language most sources about the subject use (usually English). Leave it empty when the words to search for must come from an earlier step.
+  - sub: smaller steps inside this one, with the same fields but no sub.
+Rules:
+- Plan no more than the question needs. A simple question gets one search step and the answer.
+- When the question is about something you cannot search well yet (a person, a project, a name you do not know), first find out what it is and collect the names and keywords that later searches will need.
+- Let the results of early steps feed later ones: you can add steps and sub-steps as you learn.

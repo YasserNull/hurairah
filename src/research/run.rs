@@ -20,6 +20,7 @@ use super::repo;
 use super::search::{Backend, Hit};
 use super::steps::{self, Brain, Choice, Query, Reply, CANCELLED};
 use super::store::{self, Store};
+use super::todo::Todo;
 use super::url;
 use crate::json::{self, Json};
 use std::fs;
@@ -216,7 +217,7 @@ pub struct Run<'a> {
     started: Instant,
     last_useful: Instant,
     // state kept in the folder
-    plan: steps::Plan,
+    plan: Todo,
     pending: Vec<Query>,
     tried: Vec<String>,
     frontier: Vec<Item>,
@@ -269,7 +270,7 @@ impl<'a> Run<'a> {
             tokens: Tokens::default(),
             started: Instant::now(),
             last_useful: Instant::now(),
-            plan: steps::Plan::default(),
+            plan: Todo::default(),
             pending: Vec::new(),
             tried: Vec::new(),
             frontier: Vec::new(),
@@ -311,7 +312,7 @@ impl<'a> Run<'a> {
                 self.missing = s("missing");
                 self.draft = s("draft");
                 let list = |k: &str| -> Vec<String> { v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_string).collect() };
-                self.plan.subquestions = list("subquestions");
+                self.plan.aims = list("aims");
                 self.tried = list("tried");
                 self.pending = v
                     .get("pending")
@@ -349,7 +350,7 @@ impl<'a> Run<'a> {
             ("status", Json::str(status)),
             ("goal", Json::str(&self.plan.goal)),
             ("done_when", Json::str(&self.plan.done_when)),
-            ("subquestions", q(&self.plan.subquestions)),
+            ("aims", q(&self.plan.aims)),
             ("tried", q(&self.tried)),
             ("pending", pending),
             ("sources", Json::Num(self.sources as f64)),
@@ -465,11 +466,11 @@ impl<'a> Run<'a> {
             match self.step(r)? {
                 Some(p) => {
                     self.say(&format!("plan: {}", p.goal));
-                    self.pending = p.queries.clone();
+                    self.pending = p.steps.iter().flat_map(|s| s.queries.clone()).collect();
                     self.plan = p;
                 }
                 None => {
-                    self.plan.done_when = "a direct answer to the question".into();
+                    self.plan = Todo::fallback(&self.cfg.question);
                     self.pending = vec![Query { q: self.cfg.question.clone(), source: "web".into() }];
                 }
             }
@@ -762,7 +763,7 @@ impl<'a> Run<'a> {
     // answer said is still unknown
     fn query(&self) -> Vec<(String, f64)> {
         let mut parts: Vec<(&str, f64)> = vec![(&self.cfg.question, 1.0), (&self.plan.goal, 0.7), (&self.plan.done_when, 0.7), (&self.missing, 2.0)];
-        for s in &self.plan.subquestions {
+        for s in &self.plan.aims {
             parts.push((s, 1.0));
         }
         for t in &self.tried {

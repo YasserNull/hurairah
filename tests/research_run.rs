@@ -70,7 +70,7 @@ impl Brain for FakeBrain {
         let piece = user.split("PIECE:\n<<<\n").nth(1).unwrap_or("").split("\n>>>").next().unwrap_or("");
         let notes = user.split("NOTES:\n").nth(1).unwrap_or("").split("\n\nTASK:\n").next().unwrap_or("");
         match name {
-            "plan" => reply(r#"{"goal":"ownership rules","done_when":"the rules of ownership","subquestions":[],"queries":[{"q":"rust ownership rules","source":"web"}]}"#),
+            "plan" => reply(r#"{"goal":"ownership rules","done_when":"the rules of ownership","size":"normal","aims":[],"steps":[{"do":"search","what":"the rules","priority":"high","queries":[{"q":"rust ownership rules","source":"web"}]}]}"#),
             "rank" => reply(r#"{"scores":[{"n":1,"score":8},{"n":2,"score":3}]}"#),
             "choose" => {
                 if user.contains("src/lib.rs") && !user.contains("(read)") {

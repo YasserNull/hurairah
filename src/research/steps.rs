@@ -9,12 +9,14 @@
 
 use crate::api;
 use crate::http::Endpoint;
+use super::todo::{self, NewStep, Review, Size, Todo};
 use crate::json::{self, Json};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 pub const SYSTEM: &str = include_str!("../../include/research/system.txt");
 const PLAN: &str = include_str!("../../include/research/plan.txt");
+const REVIEW: &str = include_str!("../../include/research/review.txt");
 const RANK: &str = include_str!("../../include/research/rank.txt");
 const CHOOSE: &str = include_str!("../../include/research/choose.txt");
 const EXTRACT: &str = include_str!("../../include/research/extract.txt");
@@ -149,18 +151,20 @@ fn flag(v: &Json, k: &str) -> bool {
 
 // The shared start of every request: the question, what counts as done, the notes. It changes only
 // when a note is added (at its end) or the notes are shortened, so from one step to the next the engine
-// reads again only what follows the old notes. What is still unknown changes after every answer try,
-// so it goes after the step's own text, with the other parts that change.
+// reads again only what follows the old notes. The to-do list, the step being run and what is still
+// unknown change after every step, so they go after it, with the step's own text.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Head {
     pub start: String,
+    pub todo: String,
+    pub now: String,
     pub unknown: String,
 }
 
 pub fn head(question: &str, done_when: &str, notes: &str) -> Head {
     let notes = if notes.trim().is_empty() { "(none yet)" } else { notes.trim_end() };
-    let start = format!("QUESTION:\n{}\n\nDONE WHEN:\n{}\n\nNOTES:\n{}\n\nTASK:\n", question.trim(), if done_when.is_empty() { "(not set)" } else { done_when }, notes);
-    Head { start, unknown: String::new() }
+    let start = format!("QUESTION:\n{}\n\nDONE WHEN:\n{}\n\nNOTES:\n{}\n\n", question.trim(), if done_when.is_empty() { "(not set)" } else { done_when }, notes);
+    Head { start, ..Head::default() }
 }
 
 impl Head {
@@ -169,9 +173,25 @@ impl Head {
         self
     }
 
-    // the start, the step's instructions, then what is still unknown
+    // the list as it stands and the step now running
+    pub fn with_todo(mut self, todo: &str, now: &str) -> Head {
+        self.todo = todo.trim_end().to_string();
+        self.now = now.trim().to_string();
+        self
+    }
+
+    // the start, the to-do list, the step's instructions, then what is still unknown
     pub fn task(&self, text: &str) -> String {
-        let mut s = format!("{}{}", self.start, text);
+        let mut s = self.start.clone();
+        if !self.todo.is_empty() {
+            s.push_str(&format!("TO-DO:\n{}\n", self.todo));
+            if !self.now.is_empty() {
+                s.push_str(&format!("STEP NOW: {}\n", self.now));
+            }
+            s.push('\n');
+        }
+        s.push_str("TASK:\n");
+        s.push_str(text);
         if !self.unknown.is_empty() {
             if !s.ends_with('\n') {
                 s.push('\n');
@@ -186,14 +206,6 @@ impl Head {
 pub struct Query {
     pub q: String,
     pub source: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Plan {
-    pub goal: String,
-    pub done_when: String,
-    pub subquestions: Vec<String>,
-    pub queries: Vec<Query>,
 }
 
 const QUERY_ITEM: &str = r#"{"type":"object","properties":{"q":{"type":"string"},"source":{"type":"string","enum":["web","github","arxiv","wikipedia","crates","npm"]}},"required":["q","source"]}"#;
@@ -214,15 +226,69 @@ fn queries_of(v: &Json) -> Vec<Query> {
         .collect()
 }
 
-pub fn plan(b: &mut dyn Brain, question: &str, cancel: &Arc<AtomicBool>) -> Result<(Plan, Reply), String> {
+fn step_schema(sub: bool) -> String {
+    let more = if sub { format!(r#","sub":{{"type":"array","items":{}}}"#, step_schema(false)) } else { String::new() };
+    format!(
+        r#"{{"type":"object","properties":{{"do":{{"type":"string","enum":["search","read","collect","verify","compare","answer"]}},"what":{{"type":"string"}},"aim":{{"type":"string"}},"priority":{{"type":"string","enum":["high","normal","low"]}},"queries":{{"type":"array","items":{}}}{}}},"required":["do","what","priority"]}}"#,
+        QUERY_ITEM, more
+    )
+}
+
+fn new_step(v: &Json) -> NewStep {
+    NewStep {
+        kind: s(v, "do"),
+        what: s(v, "what"),
+        aim: s(v, "aim"),
+        priority: todo::priority_of(&s(v, "priority")),
+        queries: queries_of(v),
+        sub: v.get("sub").and_then(Json::as_arr).unwrap_or(&[]).iter().map(new_step).collect(),
+    }
+}
+
+// the model writes the to-do list: a goal, what counts as done, a size, aims and steps
+pub fn plan(b: &mut dyn Brain, question: &str, cancel: &Arc<AtomicBool>) -> Result<(Todo, Reply), String> {
     let sch = schema(&format!(
-        r#"{{"type":"object","properties":{{"goal":{{"type":"string"}},"done_when":{{"type":"string"}},"subquestions":{{"type":"array","items":{{"type":"string"}}}},"queries":{{"type":"array","items":{}}}}},"required":["goal","done_when","subquestions","queries"]}}"#,
-        QUERY_ITEM
+        r#"{{"type":"object","properties":{{"goal":{{"type":"string"}},"done_when":{{"type":"string"}},"size":{{"type":"string","enum":["quick","normal","deep"]}},"aims":{{"type":"array","items":{{"type":"string"}}}},"steps":{{"type":"array","items":{}}}}},"required":["goal","done_when","size","aims","steps"]}}"#,
+        step_schema(true)
     ));
     let r = b.ask("plan", SYSTEM, &head(question, "", "").task(PLAN), &sch, cancel)?;
     let v = &r.value;
-    let p = Plan { goal: s(v, "goal"), done_when: s(v, "done_when"), subquestions: strs(v, "subquestions"), queries: queries_of(v) };
-    Ok((p, r))
+    let steps = v.get("steps").and_then(Json::as_arr).unwrap_or(&[]).iter().map(new_step).collect();
+    let t = Todo::new(&s(v, "goal"), &s(v, "done_when"), Size::named(&s(v, "size")), strs(v, "aims"), steps);
+    Ok((t, r))
+}
+
+// after each step: what it found, and the list changed to fit
+pub fn review(b: &mut dyn Brain, head: &Head, ran: &str, gave: &str, cancel: &Arc<AtomicBool>) -> Result<(Review, Reply), String> {
+    let mut add = step_schema(false);
+    add.insert_str(add.find(r#""do":"#).unwrap(), r#""under":{"type":"string"},"#);
+    let sch = schema(&format!(
+        r#"{{"type":"object","properties":{{"result":{{"type":"string"}},"done":{{"type":"boolean"}},"keywords":{{"type":"array","items":{{"type":"string"}}}},"add":{{"type":"array","items":{}}},"drop":{{"type":"array","items":{{"type":"string"}}}},"next":{{"type":"string"}},"answer_now":{{"type":"boolean"}},"size":{{"type":"string","enum":["","normal","deep"]}},"why":{{"type":"string"}}}},"required":["result","done","keywords","add","drop","next","answer_now"]}}"#,
+        add
+    ));
+    let user = format!("{}\nSTEP THAT RAN: {}\nWHAT IT GAVE:\n{}\n", head.task(REVIEW).trim_end(), ran.trim(), gave.trim_end());
+    let r = b.ask("review", SYSTEM, &user, &sch, cancel)?;
+    let v = &r.value;
+    // ids may come as numbers: 2 for "2"
+    let id = |x: &Json| -> Option<String> {
+        match x {
+            Json::Str(t) => Some(t.trim().to_string()),
+            Json::Num(n) => Some(format!("{}", n)),
+            _ => None,
+        }
+    };
+    let rv = Review {
+        result: s(v, "result"),
+        done: flag(v, "done"),
+        keywords: strs(v, "keywords"),
+        add: v.get("add").and_then(Json::as_arr).unwrap_or(&[]).iter().map(|x| (x.get("under").and_then(id).unwrap_or_default(), new_step(x))).collect(),
+        drop: v.get("drop").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(id).collect(),
+        next: v.get("next").and_then(id).unwrap_or_default(),
+        answer_now: flag(v, "answer_now"),
+        size: Size::named(&s(v, "size")),
+        why: s(v, "why"),
+    };
+    Ok((rv, r))
 }
 
 pub struct Candidate<'a> {
