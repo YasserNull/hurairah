@@ -68,7 +68,7 @@ impl Brain for FakeBrain {
             }
         }
         let piece = user.split("PIECE:\n<<<\n").nth(1).unwrap_or("").split("\n>>>").next().unwrap_or("");
-        let notes = user.split("NOTES:\n").nth(1).unwrap_or("").split("\n\nTASK:\n").next().unwrap_or("");
+        let notes = user.split("NOTES:\n").nth(1).unwrap_or("").split("\n\nTO-DO:\n").next().unwrap_or("").split("\n\nTASK:\n").next().unwrap_or("");
         match name {
             "plan" => reply(r#"{"goal":"ownership rules","done_when":"the rules of ownership","size":"normal","aims":[],"steps":[{"do":"search","what":"the rules","priority":"high","queries":[{"q":"rust ownership rules","source":"web"}]}]}"#),
             "rank" => reply(r#"{"scores":[{"n":1,"score":8},{"n":2,"score":3}]}"#),
@@ -101,6 +101,7 @@ impl Brain for FakeBrain {
                 }
             }
             "verify" => reply(r#"{"supported":true,"problem":""}"#),
+            "review" => reply(&format!(r#"{{"result":"read","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":{}}}"#, notes.contains("[3]"))),
             "queries" => reply(r#"{"queries":[]}"#),
             "compact" => reply(r#"{"notes":"short"}"#),
             _ => Err(format!("unexpected step {}", name)),
@@ -170,6 +171,7 @@ fn finds_follows_links_and_checks_quotes() {
             "Read \"Ownership\" lines 1-7 (What is ownership) · +1 note",
             "Fetched https://doc.example/book/rules.html · 187 B",
             "Read \"Rules\" lines 1-5 (Rules) · +2 notes",
+            "Skipped https://doc.example/missing · the server answered 404",
         ]
     );
     assert!(fs::read_to_string(st.path("log.jsonl")).unwrap().contains("\"tool\""));
@@ -199,7 +201,9 @@ fn stops_when_searches_run_dry() {
     let mut on = |_e: Event| {};
     let out = Run::new(Config::new("q", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
     assert!(out.reason.contains("three rounds"), "{}", out.reason);
-    assert_eq!(b.steps.iter().filter(|s| *s == "queries").count(), 3);
+    // the plan's own search, then two steps for what is missing, each with new searches written for it
+    assert_eq!(w.searches, 1);
+    assert_eq!(b.steps.iter().filter(|s| *s == "queries").count(), 2, "{:?}", b.steps);
     let _ = fs::remove_dir_all(r);
 }
 
@@ -281,5 +285,62 @@ fn answers_must_cite_real_notes() {
     assert!(b.0.steps.contains(&"answer".to_string()));
     assert!(!b.0.steps.contains(&"verify".to_string()));
     assert!(fs::read_to_string(st.path("log.jsonl")).unwrap().contains("cites notes that do not exist"));
+    let _ = fs::remove_dir_all(r);
+}
+
+// a model that grows its list from what a step finds: no step is written by code
+struct Grows(FakeBrain, usize);
+
+impl Brain for Grows {
+    fn ask(&mut self, name: &str, s: &str, user: &str, schema: &Json, c: &Arc<AtomicBool>) -> Result<Reply, String> {
+        match name {
+            "plan" => {
+                self.0.steps.push(name.into());
+                reply(r#"{"goal":"who spoke about X","done_when":"names","size":"quick","aims":["who X is"],"steps":[{"do":"search","what":"who X is","priority":"high","queries":[{"q":"X developer","source":"web"}],"sub":[{"do":"collect","what":"project names","priority":"high"}]}]}"#)
+            }
+            "review" => {
+                self.0.steps.push(name.into());
+                self.1 += 1;
+                assert!(user.contains("TO-DO:\nGOAL: who spoke about X\nSIZE:"), "{}", user);
+                match self.1 {
+                    // the step first, with its own query
+                    1 => {
+                        assert!(user.contains("STEP NOW: 1 search: who X is"), "{}", user);
+                        reply(r#"{"result":"a developer","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":false}"#)
+                    }
+                    // then its sub-step: it gathers a name and asks for a search with it
+                    2 => {
+                        assert!(user.contains("STEP NOW: 1.1 collect: project names"), "{}", user);
+                        reply(r#"{"result":"one project: ModA","done":true,"keywords":["ModA"],"add":[{"under":"","do":"search","what":"who mentions ModA","priority":"high","queries":[{"q":"ModA famous","source":"web"}]}],"drop":[],"next":"","answer_now":false,"size":"normal","why":"needs a search by project name"}"#)
+                    }
+                    _ => reply(r#"{"result":"read","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":true}"#),
+                }
+            }
+            _ => self.0.ask(name, s, user, schema, c),
+        }
+    }
+}
+
+#[test]
+fn the_list_grows_from_what_a_step_finds() {
+    let r = root("grows");
+    let st = Store::create(&r, "q").unwrap();
+    let mut b = Grows(brain(), 0);
+    let mut w = web();
+    let mut on = |_e: Event| {};
+    let out = Run::new(Config::new("Have famous people spoken about X?", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
+    assert!(out.found, "{:?} {:?}", out, b.0.steps);
+    let log = fs::read_to_string(st.path("log.jsonl")).unwrap();
+    // the plan's query ran; the collect step had none, so the model wrote them; the added step used its own
+    assert!(log.contains(r#"\"X developer\""#), "{}", log);
+    assert!(b.0.steps.contains(&"queries".to_string()));
+    assert!(log.contains(r#"\"ModA famous\""#), "{}", log);
+    assert!(log.contains("plan-edit"));
+    let task = json::parse(&fs::read_to_string(st.path("task.json")).unwrap()).unwrap();
+    let plan = task.get("plan").unwrap();
+    assert_eq!(plan.get("size").unwrap().as_str(), Some("normal"));
+    assert_eq!(plan.get("keywords").unwrap().as_arr().unwrap().len(), 1);
+    let steps: Vec<String> = plan.get("steps").unwrap().as_arr().unwrap().iter().map(|s| format!("{} {} {}", s.get("id").unwrap().as_str().unwrap(), s.get("kind").unwrap().as_str().unwrap(), s.get("status").unwrap().as_str().unwrap())).collect();
+    assert_eq!(steps, ["1 search done", "1.1 collect done", "2 search done", "3 answer done"]);
     let _ = fs::remove_dir_all(r);
 }

@@ -72,6 +72,7 @@ impl Brain for Reader {
                 }
             }
             "verify" => reply(r#"{"supported":true,"problem":""}"#),
+            "review" => reply(r#"{"result":"read","done":true,"keywords":[],"add":[],"drop":[],"next":"","answer_now":true}"#),
             "queries" => reply(r#"{"queries":[]}"#),
             "compact" => reply(r#"{"notes":"short"}"#),
             _ => Err(format!("unexpected step {}", name)),

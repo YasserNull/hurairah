@@ -3,7 +3,7 @@
 // it on disk. Nothing in here knows about any topic: what to search, collect or check is the model's.
 //
 // Steps have ids like "2" and "2.1": two levels at most. A step is open, doing, done or dropped.
-// A step with sub-steps runs after them: its sub-steps first, then the step itself is closed with them.
+// A step runs before its sub-steps, and is closed once they are.
 
 use super::steps::Query;
 use crate::json::Json;
@@ -332,19 +332,27 @@ impl Todo {
         }
     }
 
-    // what runs next: the step the model named if it is open, else the most urgent open step that
-    // has no open sub-steps, in list order on ties. The answer step only when nothing else is left.
+    // what runs next: the step the model named if it can run, else the most urgent step that can, in
+    // list order on ties. A step runs before its sub-steps (they refine what it finds), and they run
+    // before it closes. The answer step only when nothing else is left.
     pub fn next(&self, hint: &str) -> Option<usize> {
-        let leaf = |s: &Step| !s.closed() && !self.children(&s.id).any(|c| !c.closed());
+        let can = |s: &Step| {
+            let parent_ran = match s.parent().and_then(|p| self.get(p)) {
+                Some(p) => p.runs > 0 || p.closed(),
+                None => true,
+            };
+            let subs_open = self.children(&s.id).any(|c| !c.closed());
+            !s.closed() && parent_ran && (s.runs == 0 || !subs_open)
+        };
         if let Some(i) = self.index(hint.trim()) {
-            if leaf(&self.steps[i]) && self.steps[i].kind != "answer" {
+            if can(&self.steps[i]) && self.steps[i].kind != "answer" {
                 return Some(i);
             }
         }
-        let work = self.steps.iter().enumerate().filter(|(_, s)| leaf(s) && s.kind != "answer").min_by_key(|(i, s)| (s.priority, *i));
+        let work = self.steps.iter().enumerate().filter(|(_, s)| can(s) && s.kind != "answer").min_by_key(|(i, s)| (s.priority, *i));
         match work {
             Some((i, _)) => Some(i),
-            None => self.steps.iter().position(leaf),
+            None => self.steps.iter().position(|s| can(s) && s.kind == "answer"),
         }
     }
 

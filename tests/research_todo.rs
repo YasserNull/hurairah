@@ -24,13 +24,15 @@ fn a_plan_gets_ids_sub_steps_and_an_answer_step() {
 }
 
 #[test]
-fn next_runs_sub_steps_first_then_by_priority() {
-    let mut a = step("search", "a", 2);
+fn next_runs_a_step_then_its_sub_steps_then_by_priority() {
+    let mut a = step("search", "a", 1);
     a.sub = vec![step("collect", "a1", 3), step("collect", "a2", 1)];
     let mut t = Todo::new("g", "d", None, vec![], vec![a, step("verify", "b", 1)]);
-    // 1 has open sub-steps, so it waits; 1.2 and 2 are both high: list order
+    // sub-steps wait for their step to run once; 1 and 2 are both high: list order
+    assert_eq!(t.steps[t.next("1.2").unwrap()].id, "1");
+    t.steps[0].runs = 1;
+    // it ran and has open sub-steps: it waits for them; the model's pick wins when it can run
     assert_eq!(t.steps[t.next("").unwrap()].id, "1.2");
-    // the model's pick wins when it can run
     assert_eq!(t.steps[t.next("2").unwrap()].id, "2");
     // but not a step with open sub-steps, an unknown id, or the answer
     assert_eq!(t.steps[t.next("1").unwrap()].id, "1.2");
@@ -41,7 +43,7 @@ fn next_runs_sub_steps_first_then_by_priority() {
         let c = t.apply(i, &Review { done: true, result: format!("{} found", id), ..Review::default() });
         assert!(c.closed.contains(&id.to_string()));
     }
-    // both sub-steps done: their parent is closed with them
+    // both sub-steps done: their step is closed with them
     assert_eq!(t.get("1").unwrap().status, Status::Done);
     assert_eq!(t.get("1").unwrap().result, "1.1 found; 1.2 found");
     assert_eq!(t.steps[t.next("").unwrap()].id, "2");

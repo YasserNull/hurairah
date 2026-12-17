@@ -20,7 +20,7 @@ use super::repo;
 use super::search::{Backend, Hit};
 use super::steps::{self, Brain, Choice, Query, Reply, CANCELLED};
 use super::store::{self, Store};
-use super::todo::Todo;
+use super::todo::{NewStep, Review, Status, Step, Todo};
 use super::url;
 use crate::json::{self, Json};
 use std::fs;
@@ -218,7 +218,6 @@ pub struct Run<'a> {
     last_useful: Instant,
     // state kept in the folder
     plan: Todo,
-    pending: Vec<Query>,
     tried: Vec<String>,
     frontier: Vec<Item>,
     seen: Vec<String>,
@@ -229,6 +228,11 @@ pub struct Run<'a> {
     missing: String,
     draft: String,
     notes_at_last_answer: usize,
+    hint: String,      // the step the last review asked for next
+    now: String,       // the step running, as "2.1 search: ..."
+    trail: Vec<String>, // tool lines of the step running, for its review
+    added: usize,      // links ever put in the queue, to see whether a step found any
+    answered: bool,    // an answer was tried since the last new note
     fails: usize,
     last_new: usize, // notes the last extract gave, for its tool line
     status: String,
@@ -271,7 +275,6 @@ impl<'a> Run<'a> {
             started: Instant::now(),
             last_useful: Instant::now(),
             plan: Todo::default(),
-            pending: Vec::new(),
             tried: Vec::new(),
             frontier: Vec::new(),
             seen: Vec::new(),
@@ -282,6 +285,11 @@ impl<'a> Run<'a> {
             missing: String::new(),
             draft: String::new(),
             notes_at_last_answer: 0,
+            hint: String::new(),
+            now: String::new(),
+            trail: Vec::new(),
+            added: 0,
+            answered: false,
             fails: 0,
             last_new: 0,
             status: String::new(),
@@ -307,20 +315,16 @@ impl<'a> Run<'a> {
                 if self.cfg.question.is_empty() {
                     self.cfg.question = s("question");
                 }
-                self.plan.goal = s("goal");
-                self.plan.done_when = s("done_when");
+                if let Some(t) = v.get("plan").and_then(Todo::from_json) {
+                    self.plan = t;
+                }
+                // a step that was running when the run stopped runs again
+                for st in self.plan.steps.iter_mut().filter(|x| x.status == Status::Doing) {
+                    st.status = Status::Open;
+                }
                 self.missing = s("missing");
                 self.draft = s("draft");
-                let list = |k: &str| -> Vec<String> { v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_string).collect() };
-                self.plan.aims = list("aims");
-                self.tried = list("tried");
-                self.pending = v
-                    .get("pending")
-                    .and_then(Json::as_arr)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter_map(|q| Some(Query { q: q.get("q")?.as_str()?.to_string(), source: q.get("source").and_then(Json::as_str).unwrap_or("web").to_string() }))
-                    .collect();
+                self.tried = v.get("tried").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(Json::as_str).map(str::to_string).collect();
                 self.sources = v.get("sources").and_then(Json::as_f64).unwrap_or(0.0) as usize;
                 self.dry = v.get("dry").and_then(Json::as_f64).unwrap_or(0.0) as usize;
             }
@@ -344,15 +348,11 @@ impl<'a> Run<'a> {
 
     fn save(&self, status: &str) {
         let q = |v: &[String]| Json::Arr(v.iter().map(|s| Json::str(s)).collect());
-        let pending = Json::Arr(self.pending.iter().map(|p| Json::obj(vec![("q", Json::str(&p.q)), ("source", Json::str(&p.source))])).collect());
         let t = Json::obj(vec![
             ("question", Json::str(&self.cfg.question)),
             ("status", Json::str(status)),
-            ("goal", Json::str(&self.plan.goal)),
-            ("done_when", Json::str(&self.plan.done_when)),
-            ("aims", q(&self.plan.aims)),
+            ("plan", self.plan.to_json()),
             ("tried", q(&self.tried)),
-            ("pending", pending),
             ("sources", Json::Num(self.sources as f64)),
             ("notes", Json::Num(self.notes.len() as f64)),
             ("dry", Json::Num(self.dry as f64)),
@@ -381,6 +381,7 @@ impl<'a> Run<'a> {
     // what was just done, as a line that stays: the way the research went, step by step
     fn tool(&mut self, line: &str) {
         self.log("tool", line);
+        self.trail.push(line.to_string());
         (self.on)(Event::Tool(line.to_string()));
     }
 
@@ -404,7 +405,8 @@ impl<'a> Run<'a> {
     }
 
     fn head(&self) -> steps::Head {
-        steps::head(&self.cfg.question, &self.plan.done_when, &self.digest).with_unknown(&self.missing)
+        let todo = self.plan.text(self.tokens.bytes(self.cfg.ctx / 10).max(600));
+        steps::head(&self.cfg.question, &self.plan.done_when, &self.digest).with_todo(&todo, &self.now).with_unknown(&self.missing)
     }
 
     // every model step goes through here: cancel, failures in a row, token calibration
@@ -460,61 +462,192 @@ impl<'a> Run<'a> {
         if self.cfg.question.is_empty() {
             return Err(Stop::Because("no question".into()));
         }
-        if self.plan.done_when.is_empty() {
-            self.show("planning");
-            let r = steps::plan(self.brain, &self.cfg.question, &self.cancel);
-            match self.step(r)? {
-                Some(p) => {
-                    self.say(&format!("plan: {}", p.goal));
-                    self.pending = p.steps.iter().flat_map(|s| s.queries.clone()).collect();
-                    self.plan = p;
-                }
-                None => {
-                    self.plan = Todo::fallback(&self.cfg.question);
-                    self.pending = vec![Query { q: self.cfg.question.clone(), source: "web".into() }];
-                }
-            }
-            if self.pending.is_empty() {
-                self.pending.push(Query { q: self.cfg.question.clone(), source: "web".into() });
-            }
-            self.save("running");
+        if self.plan.steps.is_empty() {
+            self.plan()?;
         } else {
             self.say(&format!("resuming: {} notes, {} sources, {} links waiting", self.notes.len(), self.sources, self.frontier.len()));
         }
         loop {
             self.checks()?;
-            if !self.pending.is_empty() {
-                let q = self.pending.remove(0);
-                self.search(&q)?;
-                self.save("running");
+            let i = match self.plan.next(&self.hint) {
+                Some(i) => i,
+                None => return Err(Stop::Because("the to-do list has no open step left".into())),
+            };
+            self.hint.clear();
+            if self.plan.steps[i].kind == "answer" {
+                if let Some(stop) = self.answer_step()? {
+                    return Err(stop);
+                }
                 continue;
             }
-            if self.frontier.is_empty() {
-                self.dry += 1;
-                if self.dry > 3 {
-                    return Err(Stop::Because("three rounds of new searches found no new links".into()));
-                }
-                self.show("looking for new searches");
-                let head = self.head();
-                let r = steps::queries(self.brain, &head, &self.tried, &self.cancel);
-                if let Some(qs) = self.step(r)? {
-                    self.pending = qs.into_iter().filter(|q| !self.tried.contains(&format!("{}: {}", q.source, q.q))).collect();
-                }
-                self.save("running");
-                continue;
-            }
-            // the best link next; fewer hops from the search first when scores tie
-            let i = (0..self.frontier.len()).max_by_key(|&i| (self.frontier[i].score, u64::MAX - self.frontier[i].depth, u64::MAX - i as u64)).unwrap();
-            let item = self.frontier.remove(i);
-            let before = self.notes.len();
-            self.open(&item)?;
+            self.plan.steps[i].status = Status::Doing;
+            self.plan.steps[i].runs += 1;
+            let st = self.plan.steps[i].clone();
+            self.now = st.title();
+            self.trail.clear();
             self.save("running");
-            if self.notes.len() > before || (self.notes.len() > self.notes_at_last_answer && self.frontier.is_empty()) {
+            let before = self.notes.len();
+            self.run_step(&st)?;
+            let gave = self.gave(before);
+            let answer_now = self.review(&st.id, &gave)?;
+            self.now.clear();
+            self.save("running");
+            if answer_now {
                 if let Some(stop) = self.try_answer()? {
                     return Err(stop);
                 }
+                // not yet: what is missing becomes a step of its own
+                if !self.missing.is_empty() {
+                    let m = self.missing.clone();
+                    self.plan.missing(&m);
+                }
             }
         }
+    }
+
+    // the model writes the to-do list; twice failed, the list is: search the question, then answer
+    fn plan(&mut self) -> Result<(), Stop> {
+        self.show("planning");
+        let mut plan = None;
+        for _ in 0..2 {
+            let r = steps::plan(self.brain, &self.cfg.question, &self.cancel);
+            if let Some(p) = self.step(r)? {
+                plan = Some(p);
+                break;
+            }
+        }
+        let mut p = plan.unwrap_or_else(|| Todo::fallback(&self.cfg.question));
+        if p.goal.is_empty() {
+            p.goal = self.cfg.question.clone();
+        }
+        if p.done_when.is_empty() {
+            p.done_when = "a direct answer to the question".into();
+        }
+        // a list with nothing to do but answer still looks once
+        if p.only_answer_left() {
+            p.add("", NewStep { kind: "search".into(), what: self.cfg.question.clone(), priority: 1, ..NewStep::default() });
+        }
+        self.plan = p;
+        self.say(&format!("plan: {}", self.plan.goal));
+        self.log("plan", &self.plan.text(1 << 20));
+        self.save("running");
+        Ok(())
+    }
+
+    // one step of the list, done by code: searches and reading, or nothing for a step that only weighs
+    fn run_step(&mut self, st: &Step) -> Result<(), Stop> {
+        match st.kind.as_str() {
+            "compare" => Ok(()),
+            "read" => {
+                let link = st.what.split_whitespace().map(|w| w.trim_matches(|c: char| "()<>[],;\"'".contains(c))).find(|w| w.starts_with("http://") || w.starts_with("https://")).map(str::to_string);
+                match link {
+                    Some(l) if self.is_new(&l) => {
+                        let item = Item { url: l, title: String::new(), snippet: String::new(), score: 10, depth: 0 };
+                        self.open(&item)
+                    }
+                    _ => self.read_best_links(1, false),
+                }
+            }
+            _ => {
+                let mut qs = st.queries.clone();
+                if qs.is_empty() || st.runs > 1 {
+                    self.show(&format!("writing searches for step {}", st.id));
+                    let head = self.head();
+                    let r = steps::queries(self.brain, &head, &self.tried, &self.cancel);
+                    if let Some(more) = self.step(r)? {
+                        qs = more;
+                    }
+                }
+                let before = self.added;
+                for q in qs.iter().take(4) {
+                    self.checks()?;
+                    self.search(q)?;
+                }
+                // searches that bring no new link, step after step: the web has nothing more on this
+                if self.added == before && self.frontier.is_empty() {
+                    self.dry += 1;
+                    if self.dry >= 3 {
+                        return Err(Stop::Because("three rounds of new searches found no new links".into()));
+                    }
+                    return Ok(());
+                }
+                self.dry = 0;
+                self.read_best_links(self.plan.size.reads(), st.kind == "verify")
+            }
+        }
+    }
+
+    // the best links waiting, up to `n`; for a check, a site not read yet comes first
+    fn read_best_links(&mut self, n: usize, other_site: bool) -> Result<(), Stop> {
+        let hosts: Vec<String> = self.notes.iter().filter_map(|x| url::parse(&x.url).map(|u| u.host.clone())).collect();
+        for _ in 0..n {
+            self.checks()?;
+            if self.frontier.is_empty() {
+                return Ok(());
+            }
+            let new_site = |it: &Item| !other_site || !url::parse(&it.url).map(|u| hosts.contains(&u.host)).unwrap_or(false);
+            // the best link next; fewer hops from the search first when scores tie
+            let i = (0..self.frontier.len())
+                .max_by_key(|&i| (new_site(&self.frontier[i]), self.frontier[i].score, u64::MAX - self.frontier[i].depth, u64::MAX - i as u64))
+                .unwrap();
+            let item = self.frontier.remove(i);
+            self.open(&item)?;
+            self.save("running");
+        }
+        Ok(())
+    }
+
+    // what a step gave, for its review: the new notes and the lines of what was done
+    fn gave(&self, before: usize) -> String {
+        let mut s = match self.notes.len() - before {
+            0 => "no new notes\n".to_string(),
+            n => format!("{} new note{}:\n", n, if n == 1 { "" } else { "s" }),
+        };
+        for n in &self.notes[before..] {
+            s.push_str(&n.line());
+        }
+        let t = if self.trail.len() > 12 { &self.trail[self.trail.len() - 12..] } else { &self.trail[..] };
+        if !t.is_empty() {
+            s.push_str("done:\n");
+            for l in t {
+                s.push_str(&format!("- {}\n", l));
+            }
+        }
+        s
+    }
+
+    // the model looks at what the step gave and changes the list; returns answer_now
+    fn review(&mut self, id: &str, gave: &str) -> Result<bool, Stop> {
+        self.show(&format!("reviewing step {}", id));
+        let head = self.head();
+        let ran = self.now.clone();
+        let r = steps::review(self.brain, &head, &ran, gave, &self.cancel);
+        // without a review the step counts as done, so the list moves on
+        let rv = self.step(r)?.unwrap_or(Review { done: true, ..Review::default() });
+        let i = match self.plan.steps.iter().position(|x| x.id == id) {
+            Some(i) => i,
+            None => return Ok(rv.answer_now),
+        };
+        let c = self.plan.apply(i, &rv);
+        if !c.is_empty() {
+            self.log("plan-edit", &format!("closed {:?} added {:?} dropped {:?} raised {:?}", c.closed, c.added, c.dropped, c.raised));
+        }
+        self.hint = rv.next.clone();
+        Ok(rv.answer_now)
+    }
+
+    // the answer step: tried when nothing else is left; a rejected answer leaves a step for what is missing
+    fn answer_step(&mut self) -> Result<Option<Stop>, Stop> {
+        if self.answered && self.notes.len() == self.notes_at_last_answer {
+            // asked already with these same notes: look for what is missing instead
+            let what = if self.missing.is_empty() { "sources the answer can cite".to_string() } else { self.missing.clone() };
+            if self.plan.missing(&what).is_empty() {
+                return Ok(Some(Stop::Because("the to-do list ran out before the answer was found".into())));
+            }
+            self.answered = false;
+            return Ok(None);
+        }
+        self.try_answer()
     }
 
     fn search(&mut self, q: &Query) -> Result<(), Stop> {
@@ -552,15 +685,10 @@ impl<'a> Run<'a> {
         let r = steps::rank(self.brain, &head, &cands, &self.cancel);
         // without scores, keep the search's own order
         let scores = self.step(r)?.unwrap_or_else(|| (0..fresh.len()).map(|i| (10 - i.min(9)) as u8 / 2 + 1).collect());
-        let mut added = 0;
         for (h, s) in fresh.iter().zip(scores) {
             if s > 0 {
                 self.add(&h.url, &h.title, &h.snippet, s as u64, 0);
-                added += 1;
             }
-        }
-        if added > 0 {
-            self.dry = 0;
         }
         Ok(())
     }
@@ -578,6 +706,7 @@ impl<'a> Run<'a> {
             return;
         }
         self.frontier.push(Item { url: link.to_string(), title: title.to_string(), snippet: snippet.to_string(), score, depth });
+        self.added += 1;
         if self.frontier.len() > 500 {
             let worst = (0..self.frontier.len()).min_by_key(|&i| self.frontier[i].score).unwrap();
             self.frontier.remove(worst);
@@ -764,7 +893,12 @@ impl<'a> Run<'a> {
     fn query(&self) -> Vec<(String, f64)> {
         let mut parts: Vec<(&str, f64)> = vec![(&self.cfg.question, 1.0), (&self.plan.goal, 0.7), (&self.plan.done_when, 0.7), (&self.missing, 2.0)];
         for s in &self.plan.aims {
-            parts.push((s, 1.0));
+            parts.push((s, 0.7));
+        }
+        // the step running counts most after what is unknown, then the words it gathered
+        parts.push((&self.now, 1.5));
+        for k in &self.plan.keywords {
+            parts.push((k, 1.0));
         }
         for t in &self.tried {
             parts.push((t, 0.5));
@@ -1092,6 +1226,7 @@ impl<'a> Run<'a> {
 
     fn try_answer(&mut self) -> Result<Option<Stop>, Stop> {
         self.notes_at_last_answer = self.notes.len();
+        self.answered = true;
         self.show("trying an answer");
         let head = self.head();
         let r = steps::answer(self.brain, &head, &self.cancel);
@@ -1131,7 +1266,13 @@ impl<'a> Run<'a> {
         self.show("checking the answer against its quotes");
         let r = steps::verify(self.brain, &self.cfg.question, &d.answer, &quotes, &self.cancel);
         match self.step(r)? {
-            Some((true, _)) => Ok(Some(Stop::Found(d.answer, cites))),
+            Some((true, _)) => {
+                for st in self.plan.steps.iter_mut().filter(|x| x.kind == "answer" && !x.closed()) {
+                    st.status = Status::Done;
+                    st.result = "found and checked".into();
+                }
+                Ok(Some(Stop::Found(d.answer, cites)))
+            }
             Some((false, problem)) => {
                 self.say(&format!("answer not backed yet: {}", problem));
                 self.missing = problem;
