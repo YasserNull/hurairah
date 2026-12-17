@@ -16,18 +16,27 @@ cargo build --release
 - `--time MIN`: for `/research`, how long it goes on with no new fact before it stops (default 60).
 
 At start it asks the server about the model and shows what it learns: the model name, the context length, the
-thinking levels, whether it takes images, and the server build. After each answer it shows the tokens, the speed
-and how full the context is.
+thinking levels, whether it takes images, and the server build. Under each answer it shows how much was read and
+written and how fast, and how full the context is:
+
+```
+read 3000 tok at 2000 tok/s (+200 cached) · wrote 22 tok at 20.0 tok/s (~16 thinking) · context 3222/32768 (9%) · 2.8s
+```
+
+The numbers come from the server; where it leaves one out, hurairah times it itself and marks it `~`.
 
 Works on Linux and in Termux on Android (needs `stty`, which both have).
 
 ## Using it
 
-Type a prompt and press Enter; the answer streams back. Thinking shows dimmed above the answer.
+Type a prompt and press Enter; the answer streams back. Thinking shows dimmed above the answer (`/thinking` hides
+it). Until the first word comes, a line shows the prompt being read (`reading the prompt 1500/3000 tokens (50%)`)
+or that it waits for the model, with the seconds, so it never looks stuck.
 
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
 
-- `/think <level>`: the thinking level. Shown only when the server lists levels for the model; until you pick one, the server's default is used.
+- `/effort <level>`: the thinking level (`/think` still works). Shown only when the server lists levels for the model; until you pick one, the server's default is used.
+- `/thinking`: show or hide the thinking (`/thinking on|off` sets it). Hidden, a line counts it while it runs (`· thinking · ~120 tokens · 4.1s`) and `· thought for 4.1s (~120 tokens)` stays above the answer.
 - `/research <question>`: deep research on the web (below).
 - `/new`: a new session (the conversation is cleared).
 - `/exit`: quit.
@@ -49,6 +58,22 @@ docs, PDF and EPUB books, zip and tar archives, and whole code repositories. It 
 Your model does all of it in small steps (plan, rank results, choose where to read, take facts with quotes, answer,
 check), each a JSON answer through `response_format` `json_schema`. PolyStrata and llama-server both take that, so
 the engine needs no change. Pieces of text are cut to fit the model's context.
+
+While it runs, every step it takes stays on screen, and the line under them says where it is and what the model is
+doing now:
+
+```
+· Searched duckduckgo "rust ownership rules" · 8 results (5 new)
+· Fetched https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html · 46 KB
+  │ extract: The page lists three rules; the first one answers ...
+· Read "What is Ownership?" part 2/5 lines 120-240 · +3 notes
+· Downloaded PDF https://... · 3.4 MB
+· Cloned https://github.com/... · Grepped ... for owner · 12 hits
+[2:14] reading 3/5 · "What is Ownership?" · notes 4 · sources 2 │ model extract: thinking ~40 tok · 3s
+```
+
+The `│` lines are the model's thinking (only with `/thinking` on). Between steps the status line shows the last
+step's read and write speed, and at the end a line sums up the model's steps and tokens.
 
 - `/research resume [N]`: carry on from where one stopped (default: the newest that did not find its answer).
 - `/research list`: past research, newest first, with its status.
@@ -82,6 +107,7 @@ It speaks the OpenAI chat completions API that both serve:
 | Thinking levels | `supported_reasoning_efforts` in `/v1/models` | `chat_template_caps.reasoning_effort_levels` in `/props` |
 | Level sent as | `reasoning_effort` | `reasoning_effort` |
 | Tokens and speed | `usage` and `timings` on the last chunk | `timings` on the last chunk (`prompt_n` + `cache_n`) |
+| Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
 
 ## Layout
 
