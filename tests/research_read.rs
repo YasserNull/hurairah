@@ -1,5 +1,5 @@
-// Reading long texts: only the parts that match the question go to the model, and a text's map
-// marks the sections that match.
+// Reading long texts: only the parts that match the question go to the model, a source that gives
+// nothing twice in a row is left, and a text's map marks the sections that match.
 use hurairah::json::{self, Json};
 use hurairah::research::fetch::{FetchError, Fetched};
 use hurairah::research::run::{Config, Event, Run, Web};
@@ -113,6 +113,16 @@ fn only_the_matching_part_is_read() {
     assert!(b.pieces[0].contains(KEY));
     assert!(b.pieces[0].len() < 2000, "{}", b.pieces[0].len());
     assert!(tools.iter().any(|t| t.starts_with("Read \"") && t.contains("lines ") && t.ends_with("+1 note")), "{:?}", tools);
+}
+
+#[test]
+fn a_source_that_gives_nothing_twice_is_left() {
+    // every line matches a little ("owner"), none answers
+    let body: String = (0..300).map(|i| format!("The owner of garden {} waters the tomatoes every morning.\n", i)).collect();
+    let (b, tools, found) = run("dry", "text/plain", body);
+    assert!(!found);
+    assert_eq!(b.pieces.len(), 2, "{:?}", tools);
+    assert!(tools.iter().any(|t| t.starts_with("Left \"") && t.ends_with("two reads in a row gave nothing new")), "{:?}", tools);
 }
 
 #[test]

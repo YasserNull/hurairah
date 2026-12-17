@@ -1028,6 +1028,11 @@ impl<'a> Run<'a> {
             new += 1;
         }
         self.last_new = new;
+        // a source that gives nothing twice in a row is left
+        self.src_dry = if new == 0 { self.src_dry + 1 } else { 0 };
+        if self.src_dry >= 2 {
+            self.left = true;
+        }
         if new > 0 {
             // the hour counts from the last useful fact
             self.last_useful = Instant::now();
