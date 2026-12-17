@@ -1,5 +1,6 @@
 // The REPL: type a prompt, Enter sends it, the answer streams back.
 // Typing "/" at the start shows the commands under the line; Up/Down pick, Tab or Enter take one.
+// Typing "@" at the start of a word shows what can be mentioned: @research makes the message a research.
 // Ctrl+C stops an answer or a research (or clears the line), Ctrl+D on an empty line or /exit quits.
 // /research <question> runs a long web research on its own thread; its status line redraws in place.
 // Without a terminal (piped input) it reads one prompt or command per line.
@@ -41,10 +42,53 @@ pub struct Item {
     pub desc: String,
     pub submit: bool,  // false: taking it fills the line (it needs an argument)
     pub enabled: bool, // false: shown grey, the arrows pass over it and it cannot be taken
+    pub before: String, // what stays on the line before it when it is taken (an @ mention keeps the words before it)
 }
 
 fn item(text: &str, desc: &str, submit: bool) -> Item {
-    Item { text: text.into(), desc: desc.into(), submit, enabled: true }
+    Item { text: text.into(), desc: desc.into(), submit, enabled: true, before: String::new() }
+}
+
+// what can follow an @ inside a message: (name, what it does)
+const MENTIONS: [(&str, &str); 1] = [("@research", "deep web research on this message")];
+
+// the @ menu: when the word being typed starts with @, the mentions it can still become.
+// None when the last word is not an @ word (or the line ends with a space).
+pub fn mention_menu(buf: &str) -> Option<Vec<Item>> {
+    if buf.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let start = buf.rfind(char::is_whitespace).map(|i| i + buf[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
+    let word = &buf[start..];
+    if !word.starts_with('@') {
+        return None;
+    }
+    Some(
+        MENTIONS
+            .iter()
+            .filter(|(m, _)| m.starts_with(word))
+            .map(|(m, d)| Item { before: buf[..start].to_string(), ..item(m, d, false) })
+            .collect(),
+    )
+}
+
+// "Hello , @research what is llm?" is a research on the message with the mention taken out.
+// None when the line is a command or has no @research word; Some("") when nothing else is left.
+pub fn mention(line: &str) -> Option<String> {
+    if line.trim_start().starts_with('/') {
+        return None;
+    }
+    let mut found = false;
+    let mut rest: Vec<&str> = Vec::new();
+    for w in line.split_whitespace() {
+        // a mark right after it, like "@research:", still counts
+        if w.trim_end_matches([':', ',', '.', ';']) == "@research" {
+            found = true;
+        } else {
+            rest.push(w);
+        }
+    }
+    found.then(|| rest.join(" "))
 }
 
 // the item the selection is on: `sel`, or the next one that can be taken; None when none can
@@ -68,7 +112,7 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool)
 // the same, with auto_scroll: whether new text shows as it comes (/auto-scroll)
 pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool, auto_scroll: bool) -> Vec<Item> {
     if !buf.starts_with('/') {
-        return vec![];
+        return mention_menu(buf).unwrap_or_default();
     }
     // the argument of /effort (and its old name /think): the levels
     for name in ["/effort", "/think"] {
@@ -273,7 +317,7 @@ impl Editor {
             }
             Key::Tab if selected(items, self.sel).is_some() => {
                 let it = &items[selected(items, self.sel).unwrap()];
-                self.buf = if it.submit { it.text.clone() } else { format!("{} ", it.text) };
+                self.buf = if it.submit { format!("{}{}", it.before, it.text) } else { format!("{}{} ", it.before, it.text) };
                 self.sel = 0;
                 Edit::Changed
             }
@@ -282,7 +326,7 @@ impl Editor {
                     let it = &items[i];
                     self.sel = 0;
                     if !it.submit {
-                        self.buf = format!("{} ", it.text);
+                        self.buf = format!("{}{} ", it.before, it.text);
                         return Edit::Changed;
                     }
                     self.buf.clear();
@@ -1039,6 +1083,8 @@ impl Repl {
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         if let Some(c) = command(line) {
             self.run_command(c, tx)
+        } else if let Some(q) = mention(line) {
+            self.research(research_arg(&q), tx)
         } else {
             self.messages.push(msg("user", line));
             Step::Answering(self.ask(tx.clone()))
@@ -1110,7 +1156,7 @@ impl Repl {
         let (question, st) = match arg {
             ResearchArg::Help => {
                 out(&format!(
-                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\nctrl+c stops it and shows what was found so far{}\n",
+                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\nctrl+c stops it and shows what was found so far{}\n",
                     d, self.idle_minutes, r
                 ));
                 return Step::Idle;

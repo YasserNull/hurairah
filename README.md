@@ -41,6 +41,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
   what is held so far.
 - `/research <question>`: deep research on the web (below).
+- `@research` inside a message does the same with the rest of the message: `Hello , @research what is llm?`.
+  Typing `@` at the start of a word shows what can be mentioned (only `@research` for now); Tab or Enter takes it.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
   `$HURAIRAH_HOME/sessions/`).
@@ -94,7 +96,8 @@ doing now:
 The `│` lines are the model's thinking (only with `/thinking` on), the `›` lines what it writes. Between steps the status line shows the last
 step's read and write speed, and at the end a line sums up the model's steps and tokens.
 
-`/research` has no sub-commands: every word after it is the question. Ctrl+C stops it and shows what was found so
+`/research` has no sub-commands: every word after it is the question. With `@research`, the question is the whole
+message with `@research` taken out. Ctrl+C stops it and shows what was found so
 far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and

@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{mention, mention_menu, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -267,4 +267,61 @@ fn auto_scroll_command() {
     assert!(menu("/auto", &[], None, true)[0].desc.contains("is on"));
     assert!(menu_with("/auto", &[], None, true, false)[0].desc.contains("is off"));
     assert_eq!(texts(&menu("/auto-scroll o", &[], None, true)), vec!["/auto-scroll on", "/auto-scroll off"]);
+}
+
+#[test]
+fn at_menu_lists_mentions() {
+    // "@" at the start of a word shows what can be mentioned; for now only research
+    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@research"]);
+    let m = menu("Hello , @re", &levels(), None, true);
+    assert_eq!(texts(&m), vec!["@research"]);
+    assert_eq!(m[0].before, "Hello , ");
+    assert!(!m[0].submit); // taking it leaves room for the question
+    assert!(menu("Hello , @x", &levels(), None, true).is_empty());
+    // not inside a word (an address), not once the word is done, not in a command
+    assert!(mention_menu("mail me at a@b").is_none());
+    assert!(mention_menu("Hello @research ").is_none());
+    assert!(menu("/research @", &levels(), None, true).is_empty());
+    assert!(mention_menu("hello").is_none());
+    assert_eq!(mention_menu("مرحبا @").unwrap()[0].before, "مرحبا ");
+}
+
+#[test]
+fn taking_a_mention_keeps_the_words_before_it() {
+    let lv = levels();
+    let mut ed = Editor::default();
+    for c in "Hello , @r".chars() {
+        ed.key(Key::Char(c), &[]);
+    }
+    let m = menu(&ed.buf, &lv, None, true);
+    assert_eq!(ed.key(Key::Tab, &m), Edit::Changed);
+    assert_eq!(ed.buf, "Hello , @research ");
+    // Enter does the same, and does not send the line
+    let mut ed = Editor::default();
+    for c in "@".chars() {
+        ed.key(Key::Char(c), &[]);
+    }
+    let m = menu(&ed.buf, &lv, None, true);
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Changed);
+    assert_eq!(ed.buf, "@research ");
+    for c in "what is llm?".chars() {
+        ed.key(Key::Char(c), &[]);
+    }
+    let m = menu(&ed.buf, &lv, None, true);
+    assert!(m.is_empty());
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("@research what is llm?".into()));
+}
+
+#[test]
+fn a_message_with_research_in_it() {
+    assert_eq!(mention("Hello , @research what is llm?"), Some("Hello , what is llm?".into()));
+    assert_eq!(mention("@research what is llm?"), Some("what is llm?".into()));
+    assert_eq!(mention("what is llm? @research"), Some("what is llm?".into()));
+    assert_eq!(mention("@research: rust ownership"), Some("rust ownership".into()));
+    assert_eq!(mention("@research"), Some("".into())); // nothing to research: the help shows
+    assert_eq!(mention("hello"), None);
+    assert_eq!(mention("mail a@research.org"), None);
+    assert_eq!(mention("@researcher here"), None);
+    assert_eq!(mention("/research @research x"), None); // a command stays a command
+    assert_eq!(research_arg(&mention("@research").unwrap()), ResearchArg::Help);
 }
