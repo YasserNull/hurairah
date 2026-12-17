@@ -4,3 +4,4 @@
 // out of one piece of text at a time. Everything lives on disk, so a book never has to fit in the context.
 
 pub mod store;
+pub mod url;
