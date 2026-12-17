@@ -3,7 +3,9 @@
 //   GET  /v1/models            -> data[].id, and PolyStrata's data[].supported_reasoning_efforts
 //   GET  /props                -> both: default_generation_settings.n_ctx, modalities, build_info;
 //                                 llama-server: chat_template_caps.reasoning_effort_levels
-//   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE]
+//   POST /v1/chat/completions  -> SSE chunks: choices[0].delta.{content, reasoning_content}, then data: [DONE].
+//                                 The last chunk has usage and llama.cpp's timings (both servers). With
+//                                 "return_progress": true both send prompt_progress chunks while the prompt is read.
 // The thinking level is sent as top-level "reasoning_effort" (PolyStrata reads it; "none" turns thinking off).
 
 use crate::http::{self, Endpoint};
@@ -21,12 +23,33 @@ pub struct Model {
     pub vision: bool,         // takes images
 }
 
+// What the server says about one answer's work, each part only when it says it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Stats {
+    pub prompt: Option<u64>,       // the whole prompt, in tokens
+    pub cached: Option<u64>,       // the part of it the server already had (not read again)
+    pub prompt_ms: Option<f64>,    // time spent reading the rest
+    pub read_per_s: Option<f64>,   // prompt reading speed, tokens per second
+    pub tokens: Option<u64>,       // tokens written (thinking included)
+    pub write_ms: Option<f64>,     // time spent writing them
+    pub write_per_s: Option<f64>,  // writing speed, tokens per second
+}
+
+impl Stats {
+    // the prompt tokens that were really read: all of it less what was cached
+    pub fn read(&self) -> Option<u64> {
+        Some(self.prompt?.saturating_sub(self.cached.unwrap_or(0)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Delta {
+    // the prompt is being read: processed counts from token 0, cache of them were reused (llama.cpp's prompt_progress)
+    Progress { processed: u64, total: u64, cache: u64, ms: u64 },
     Reasoning(String),
     Content(String),
-    // the end of the answer: why it stopped, prompt and generated tokens, speed when the server reports them
-    Done { finish: Option<String>, prompt: Option<u64>, tokens: Option<u64>, tok_per_s: Option<f64> },
+    // the end of the answer: why it stopped and the numbers the server reports
+    Done { finish: Option<String>, stats: Stats },
 }
 
 fn error_text(status: u16, body: &str) -> String {
@@ -156,6 +179,9 @@ pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Jso
         ("model", Json::str(model)),
         ("messages", Json::Arr(messages.to_vec())),
         ("stream", Json::Bool(true)),
+        // llama.cpp's flag, which PolyStrata reads too: prompt_progress chunks while the prompt is read,
+        // so a long prompt does not look like a hang. Other servers ignore it.
+        ("return_progress", Json::Bool(true)),
     ];
     if let Some(e) = effort {
         kv.push(("reasoning_effort", Json::str(e)));
@@ -187,6 +213,13 @@ pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
         return Err(format!("server error: {}", msg));
     }
     let mut out = Vec::new();
+    let num = |o: Option<&Json>, k: &str| o.and_then(|x| x.get(k)).and_then(|n| n.as_f64()).filter(|n| *n >= 0.0);
+    if let Some(p) = v.get("prompt_progress") {
+        let n = |k: &str| num(Some(p), k).unwrap_or(0.0) as u64;
+        if n("total") > 0 {
+            out.push(Delta::Progress { processed: n("processed"), total: n("total"), cache: n("cache"), ms: n("time_ms") });
+        }
+    }
     let choice = v.get("choices").and_then(|c| c.at(0));
     if let Some(d) = choice.and_then(|c| c.get("delta")) {
         // "reasoning" is the newer name some servers use for the same thing
@@ -206,16 +239,27 @@ pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
     }
     let finish = choice.and_then(|c| c.get("finish_reason")).and_then(|f| f.as_str()).map(|s| s.to_string());
     if finish.is_some() {
-        // PolyStrata puts usage on this chunk. llama-server sends usage only when asked (stream_options), but its
-        // timings are here: prompt_n counts only the tokens it had to process, cache_n the ones it reused.
-        let num = |o: Option<&Json>, k: &str| o.and_then(|x| x.get(k)).and_then(|n| n.as_f64()).map(|n| n as u64);
-        let (u, t) = (v.get("usage"), v.get("timings"));
-        let prompt = num(u, "prompt_tokens").or_else(|| Some(num(t, "prompt_n")? + num(t, "cache_n").unwrap_or(0)));
-        let tokens = num(u, "completion_tokens").or_else(|| num(t, "predicted_n"));
-        let tok_per_s = t.and_then(|t| t.get("predicted_per_second")).and_then(|n| n.as_f64());
-        out.push(Delta::Done { finish, prompt, tokens, tok_per_s });
+        out.push(Delta::Done { finish, stats: parse_stats(&v) });
     }
     Ok(out)
+}
+
+// PolyStrata puts usage and timings on the last chunk. llama-server sends usage only when asked (stream_options),
+// but its timings are there: prompt_n counts only the tokens it had to read, cache_n the ones it reused.
+pub fn parse_stats(v: &Json) -> Stats {
+    let num = |o: Option<&Json>, k: &str| o.and_then(|x| x.get(k)).and_then(|n| n.as_f64()).filter(|n| *n >= 0.0);
+    let (u, t) = (v.get("usage"), v.get("timings"));
+    let cached = num(t, "cache_n").or_else(|| num(u.and_then(|u| u.get("prompt_tokens_details")), "cached_tokens"));
+    let prompt = num(u, "prompt_tokens").or_else(|| Some(num(t, "prompt_n")? + cached.unwrap_or(0.0)));
+    Stats {
+        prompt: prompt.map(|n| n as u64),
+        cached: cached.map(|n| n as u64),
+        prompt_ms: num(t, "prompt_ms"),
+        read_per_s: num(t, "prompt_per_second").filter(|n| *n > 0.0),
+        tokens: num(u, "completion_tokens").or_else(|| num(t, "predicted_n")).map(|n| n as u64),
+        write_ms: num(t, "predicted_ms"),
+        write_per_s: num(t, "predicted_per_second").filter(|n| *n > 0.0),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,7 +307,7 @@ pub fn chat_stream(
     }
     if !finished {
         // the stream ended without a finish reason: still close the answer for the caller
-        on(Delta::Done { finish: None, prompt: None, tokens: None, tok_per_s: None });
+        on(Delta::Done { finish: None, stats: Stats::default() });
     }
     Ok(())
 }

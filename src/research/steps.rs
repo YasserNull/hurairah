@@ -50,8 +50,8 @@ impl Brain for Engine {
             let mut prompt = None;
             let r = api::chat_stream(&self.ep, &req, cancel.clone(), |d| match d {
                 api::Delta::Content(s) => text.push_str(&s),
-                api::Delta::Done { prompt: p, .. } => prompt = p,
-                api::Delta::Reasoning(_) => {}
+                api::Delta::Done { stats, .. } => prompt = stats.prompt,
+                api::Delta::Reasoning(_) | api::Delta::Progress { .. } => {}
             });
             match r {
                 Err(api::StreamError::Cancelled) => return Err(CANCELLED.into()),

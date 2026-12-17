@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props, pick_model, Props, Delta, Model, StreamError};
+use hurairah::api::{chat_request, chat_stream, parse_chunk, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -26,7 +26,7 @@ fn request_body() {
     let msgs = vec![Json::obj(vec![("role", Json::str("user")), ("content", Json::str("hi"))])];
     assert_eq!(
         chat_request("m", &msgs, Some("high")).dump(),
-        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"reasoning_effort":"high"}"#
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"return_progress":true,"reasoning_effort":"high"}"#
     );
     assert!(!chat_request("m", &msgs, None).dump().contains("reasoning_effort"));
 }
@@ -40,16 +40,31 @@ fn chunks() {
     // PolyStrata's last chunk: usage and llama.cpp-style timings ride on the finish chunk
     assert_eq!(
         parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":12},"timings":{"predicted_per_second":55.5}}"#).unwrap(),
-        vec![Delta::Done { finish: Some("stop".into()), prompt: None, tokens: Some(12), tok_per_s: Some(55.5) }]
+        vec![Delta::Done { finish: Some("stop".into()), stats: Stats { tokens: Some(12), write_per_s: Some(55.5), ..Default::default() } }]
     );
     assert_eq!(
         parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":30,"completion_tokens":5}}"#).unwrap(),
-        vec![Delta::Done { finish: Some("length".into()), prompt: Some(30), tokens: Some(5), tok_per_s: None }]
+        vec![Delta::Done { finish: Some("length".into()), stats: Stats { prompt: Some(30), tokens: Some(5), ..Default::default() } }]
     );
     // llama-server without stream_options: timings only
     assert_eq!(
         parse_chunk(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"cache_n":100,"prompt_n":20,"predicted_n":7,"predicted_per_second":40.0}}"#).unwrap(),
-        vec![Delta::Done { finish: Some("stop".into()), prompt: Some(120), tokens: Some(7), tok_per_s: Some(40.0) }]
+        vec![Delta::Done { finish: Some("stop".into()), stats: Stats { prompt: Some(120), cached: Some(100), tokens: Some(7), write_per_s: Some(40.0), ..Default::default() } }]
+    );
+    // PolyStrata's whole finish chunk: usage with cached_tokens, timings in llama.cpp's names
+    let polystrata = r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500,"prompt_tokens_details":{"cached_tokens":200}},"timings":{"cache_n":200,"prompt_n":1000,"prompt_ms":1250.0,"prompt_per_second":800.0,"predicted_n":300,"predicted_ms":7500.0,"predicted_per_second":40.0}}"#;
+    let s = Stats { prompt: Some(1200), cached: Some(200), prompt_ms: Some(1250.0), read_per_s: Some(800.0), tokens: Some(300), write_ms: Some(7500.0), write_per_s: Some(40.0) };
+    assert_eq!(s.read(), Some(1000));
+    assert_eq!(parse_chunk(polystrata).unwrap(), vec![Delta::Done { finish: Some("stop".into()), stats: s }]);
+    // usage alone: the cached part comes from prompt_tokens_details; a null speed is no speed
+    assert_eq!(
+        parse_stats(&json::parse(r#"{"usage":{"prompt_tokens":50,"prompt_tokens_details":{"cached_tokens":40}},"timings":{"prompt_per_second":null}}"#).unwrap()),
+        Stats { prompt: Some(50), cached: Some(40), ..Default::default() }
+    );
+    // prompt progress, as both servers send it when asked; an empty one is nothing
+    assert_eq!(
+        parse_chunk(r#"{"choices":[{"delta":{}}],"prompt_progress":{"total":4000,"cache":1000,"processed":2500,"time_ms":900}}"#).unwrap(),
+        vec![Delta::Progress { processed: 2500, total: 4000, cache: 1000, ms: 900 }]
     );
     assert_eq!(parse_chunk(r#"{"choices":[],"prompt_progress":{"processed":10}}"#).unwrap(), vec![]);
     assert!(parse_chunk(r#"{"error":{"message":"context full"}}"#).unwrap_err().contains("context full"));
@@ -92,7 +107,7 @@ fn stream_end_to_end_chunked() {
     assert_eq!(got, vec![
         Delta::Reasoning("think".into()),
         Delta::Content("هريرة".into()),
-        Delta::Done { finish: Some("stop".into()), prompt: None, tokens: None, tok_per_s: None },
+        Delta::Done { finish: Some("stop".into()), stats: Stats::default() },
     ]);
     let sent = h.join().unwrap();
     let body = &sent[sent.find("\r\n\r\n").unwrap() + 4..];
@@ -108,7 +123,7 @@ fn stream_http_error_and_missing_finish() {
     let (ep, _h) = fake("HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n");
     let mut got = vec![];
     chat_stream(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(false)), |d| got.push(d)).unwrap();
-    assert_eq!(got.last(), Some(&Delta::Done { finish: None, prompt: None, tokens: None, tok_per_s: None }));
+    assert_eq!(got.last(), Some(&Delta::Done { finish: None, stats: Stats::default() }));
 }
 
 #[test]

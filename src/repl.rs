@@ -743,6 +743,7 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Done { .. } => a.done = Some(d),
+            Delta::Progress { .. } => {}
         }
     }
 
@@ -758,7 +759,8 @@ impl Repl {
         match res {
             Ok(()) => {
                 let mut info = vec![];
-                if let Some(Delta::Done { finish, prompt, tokens, tok_per_s }) = &a.done {
+                if let Some(Delta::Done { finish, stats }) = &a.done {
+                    let (prompt, tokens, tok_per_s) = (&stats.prompt, &stats.tokens, &stats.write_per_s);
                     if let Some(n) = tokens {
                         info.push(format!("{} tokens", n));
                     }
