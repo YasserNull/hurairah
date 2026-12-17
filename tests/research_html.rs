@@ -62,6 +62,9 @@ a | 1
     ]);
     let links: Vec<(&str, &str)> = p.links.iter().map(|l| (l.href.as_str(), l.text.as_str())).collect();
     assert_eq!(links, vec![("/", "Home"), ("ch2.html", "Next chapter"), ("https://doc.rust-lang.org/std/", "the std docs"), ("/license", "License")]);
+    let std = &p.links[2];
+    assert!(p.text[std.at.unwrap()..].starts_with("the std docs"));
+    assert_eq!(p.links[0].at, None); // in the menu
     assert!(!p.text.contains("not text"));
     assert!(!p.text.contains("hidden"));
     assert!(!p.text.contains("Copyright"));

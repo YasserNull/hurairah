@@ -13,6 +13,7 @@ pub struct Heading {
 pub struct Link {
     pub href: String, // as written in the page, entities decoded
     pub text: String,
+    pub at: Option<usize>, // where it is in Page::text; None for links in menus and footers
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -321,7 +322,10 @@ pub fn to_text(html: &str) -> Page {
                     if let Some((href, start)) = link.take() {
                         let t = if quiet > 0 { std::mem::take(&mut link_text_quiet) } else { out.text[start.min(out.text.len())..].to_string() };
                         let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-                        page.links.push(Link { href, text: t });
+                        let start = start.min(out.text.len());
+                        let lead = out.text[start..].len() - out.text[start..].trim_start().len();
+                        let at = if quiet > 0 { None } else { Some(start + lead) };
+                        page.links.push(Link { href, text: t, at });
                     }
                 } else if let Some(h) = attr(inner_t, "href") {
                     link_text_quiet.clear();
