@@ -43,6 +43,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/research <question>`: deep research on the web (below).
 - `@research` inside a message does the same with the rest of the message: `Hello , @research what is llm?`.
   Typing `@` at the start of a word shows what can be mentioned (only `@research` for now); Tab or Enter takes it.
+- `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
+  folder, what was found where and what was noticed along the way.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
   `$HURAIRAH_HOME/sessions/`).

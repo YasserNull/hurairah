@@ -159,6 +159,14 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
             .map(|(w, d)| item(&format!("/auto-scroll {}", w), d, true))
             .collect();
     }
+    if let Some(arg) = buf.strip_prefix("/notes ") {
+        let arg = arg.trim_start();
+        return [("on", "research writes Notes.md: what was found where, what was noticed"), ("off", "no Notes.md")]
+            .iter()
+            .filter(|(w, _)| w.starts_with(arg))
+            .map(|(w, d)| item(&format!("/notes {}", w), d, true))
+            .collect();
+    }
     if buf.contains(char::is_whitespace) {
         return vec![];
     }
@@ -174,11 +182,18 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     let scroll = if auto_scroll { "on, enter turns it off" } else { "off, enter turns it on" };
     all.push(item("/auto-scroll", &format!("auto-scroll is {}", scroll), true));
     all.push(item("/research", "deep web research: <question>", false));
+    // the Repl puts whether notes are on in this line (notes_desc)
+    all.push(item("/notes", "toggle notes (Notes.md during research)", true));
     all.push(item("/resume", "go back to a saved chat", false));
     all.push(item("/clear", "clear the screen and start a new chat", true));
     all.push(item("/new", "new chat (the screen stays)", true));
     all.push(item("/exit", "quit", true));
     all.into_iter().filter(|i| i.text.starts_with(buf)).collect()
+}
+
+// the /notes line of the menu, with whether notes are on
+pub fn notes_desc(on: bool) -> String {
+    if on { "notes are on (Notes.md during research), enter turns them off".into() } else { "notes are off, enter turns them on".into() }
 }
 
 // the argument of /resume: the saved chats, newest first, as (title, when)
@@ -199,6 +214,7 @@ pub enum Command {
     Effort(Option<String>),   // None: list the levels. /think is its old name
     Thinking(Option<bool>),   // None: toggle
     AutoScroll(Option<bool>), // None: toggle
+    Notes(Option<bool>),      // None: toggle
     Research(ResearchArg),
     Resume(Option<String>), // None: list the saved chats
     Clear,
@@ -228,6 +244,12 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::AutoScroll(None),
             Some("on") => Command::AutoScroll(Some(true)),
             Some("off") => Command::AutoScroll(Some(false)),
+            Some(_) => Command::Unknown(line.to_string()),
+        },
+        "/notes" => match arg.as_deref() {
+            None => Command::Notes(None),
+            Some("on") => Command::Notes(Some(true)),
+            Some("off") => Command::Notes(Some(false)),
             Some(_) => Command::Unknown(line.to_string()),
         },
         "/research" => Command::Research(research_arg(rest)),
@@ -544,6 +566,7 @@ pub struct Repl {
     effort: Option<String>,
     show_thinking: bool, // /thinking: the thinking text, or only a line that says it is thinking
     auto_scroll: bool,   // /auto-scroll: off holds the output of an answer or a research
+    notes: bool,         // /notes: research writes Notes.md
     told_hold: bool,     // the line that says output is held was shown once
     cols: usize,         // terminal width, read once
     messages: Vec<Json>,
@@ -751,7 +774,7 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
+        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, notes: true, told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
         r.reset();
         r
     }
@@ -813,7 +836,11 @@ impl Repl {
                 return v;
             }
         }
-        menu_with(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking, self.auto_scroll)
+        let mut v = menu_with(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking, self.auto_scroll);
+        for i in v.iter_mut().filter(|i| i.text == "/notes") {
+            i.desc = notes_desc(self.notes);
+        }
+        v
     }
 
     fn resume(&mut self, arg: Option<String>) {
@@ -1131,6 +1158,11 @@ impl Repl {
                 let what = if self.auto_scroll { "on: new text shows as it comes" } else { "off: answers and research show at the end, or when you press a key" };
                 out(&format!("{}auto-scroll {}{}\n", d, what, r));
             }
+            Command::Notes(on) => {
+                self.notes = on.unwrap_or(!self.notes);
+                let what = if self.notes { "on: research writes Notes.md, what was found where and what was noticed" } else { "off: research writes no Notes.md" };
+                out(&format!("{}notes {}{}\n", d, what, r));
+            }
             Command::Thinking(on) => {
                 self.show_thinking = on.unwrap_or(!self.show_thinking);
                 let what = if self.show_thinking { "shown" } else { "hidden (a line counts it while it runs)" };
@@ -1175,7 +1207,7 @@ impl Repl {
         let (question, st) = match arg {
             ResearchArg::Help => {
                 out(&format!(
-                    "{}/research <question>   research the web from a to-do list the model writes and keeps changing, until the answer\n                        is found and checked, its budget is spent, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\nctrl+c stops it and shows what was found so far{}\n",
+                    "{}/research <question>   research the web from a to-do list the model writes and keeps changing, until the answer\n                        is found and checked, its budget is spent, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\n/notes                  turns Notes.md on or off (on by default)\nctrl+c stops it and shows what was found so far{}\n",
                     d, self.idle_minutes, r
                 ));
                 return Step::Idle;
@@ -1195,6 +1227,7 @@ impl Repl {
         let mut cfg = Config::new(&question, self.model.ctx);
         cfg.idle = Duration::from_secs(self.idle_minutes * 60);
         cfg.searx = self.searx.clone();
+        cfg.notes = self.notes;
         out(&format!("{}research folder: {}{}\n", d, st.dir.display(), r));
 
         let cancel = Arc::new(AtomicBool::new(false));

@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{notes_desc, mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -12,10 +12,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/notes", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/notes", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
@@ -104,7 +104,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 7);
+    assert_eq!(ed.sel, 8);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -243,7 +243,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(7));
+    assert_eq!(selected(&m, ed.sel), Some(8));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels
@@ -333,4 +333,17 @@ fn to_do_lines_in_the_terminal() {
     assert_eq!(todo_line("  ✱ 1.1 collect: names", true), "\x1b[1m  ✱ 1.1 collect: names\x1b[0m");
     assert_eq!(todo_line("✓ 1 search: a · b", true), "\x1b[90m✓ 1 search: a · b\x1b[0m");
     assert_eq!(todo_line("+ 2 search: a", true), "+ 2 search: a");
+}
+
+#[test]
+fn notes_toggle() {
+    assert_eq!(command("/notes"), Some(Command::Notes(None)));
+    assert_eq!(command("/notes on"), Some(Command::Notes(Some(true))));
+    assert_eq!(command("/notes off"), Some(Command::Notes(Some(false))));
+    assert_eq!(command("/notes maybe"), Some(Command::Unknown("/notes maybe".into())));
+    let m = menu("/no", &levels(), None, true);
+    assert_eq!(texts(&m), vec!["/notes"]);
+    assert!(m[0].submit);
+    assert_eq!(texts(&menu("/notes o", &levels(), None, true)), vec!["/notes on", "/notes off"]);
+    assert!(notes_desc(true).contains("on") && notes_desc(false).contains("off"));
 }
