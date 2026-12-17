@@ -12,6 +12,7 @@ use crate::research::run::{Config, Event, Outcome, RealWeb, Run};
 use crate::research::steps::Engine;
 use crate::research::store::{self, now_secs, Store};
 use crate::session;
+use crate::settings::{self, CommandMode, Switches};
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
@@ -181,7 +182,11 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/thinking", &format!("thinking is {}", shown), true));
     let scroll = if auto_scroll { "on, enter turns it off" } else { "off, enter turns it on" };
     all.push(item("/auto-scroll", &format!("auto-scroll is {}", scroll), true));
-    all.push(item("/research", "deep web research: <question>", false));
+    // the Repl puts whether each switch is on in its line (switch_desc)
+    all.push(item("/search", "toggle web search", true));
+    all.push(item("/command", "toggle running commands", true));
+    all.push(item("/research", "toggle deep web research", true));
+    all.push(item("/todo", "toggle the to-do list", true));
     // the Repl puts whether notes are on in this line (notes_desc)
     all.push(item("/notes", "toggle notes (Notes.md during research)", true));
     all.push(item("/resume", "go back to a saved chat", false));
@@ -194,6 +199,24 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
 // the /notes line of the menu, with whether notes are on
 pub fn notes_desc(on: bool) -> String {
     if on { "notes are on (Notes.md during research), enter turns them off".into() } else { "notes are off, enter turns them on".into() }
+}
+
+// the line of a switch in the / menu, with its state and what Enter does
+pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
+    let (on, what) = match name {
+        "/search" => (sw.search, "web search"),
+        "/research" => (sw.research, "deep web research"),
+        "/todo" => (sw.todo, "the to-do list"),
+        "/command" => {
+            return Some(match sw.command {
+                CommandMode::Off => "running commands is off, enter turns it on (asks before each)".into(),
+                CommandMode::Ask => "running commands is on, asks before each; enter turns it off".into(),
+                CommandMode::Auto => "running commands is on, runs without asking; enter turns it off".into(),
+            })
+        }
+        _ => return None,
+    };
+    Some(format!("{} is {}, enter turns it {}", what, if on { "on" } else { "off" }, if on { "off" } else { "on" }))
 }
 
 // the argument of /resume: the saved chats, newest first, as (title, when)
@@ -215,6 +238,9 @@ pub enum Command {
     Thinking(Option<bool>),   // None: toggle
     AutoScroll(Option<bool>), // None: toggle
     Notes(Option<bool>),      // None: toggle
+    Search(Option<bool>),     // None: toggle
+    Cmd(Option<CommandMode>), // None: toggle between off and ask
+    Todo(Option<bool>),       // None: toggle
     Research(ResearchArg),
     Resume(Option<String>), // None: list the saved chats
     Clear,
@@ -252,6 +278,23 @@ pub fn command(line: &str) -> Option<Command> {
             Some("off") => Command::Notes(Some(false)),
             Some(_) => Command::Unknown(line.to_string()),
         },
+        "/search" => match arg.as_deref().map(on_off) {
+            None => Command::Search(None),
+            Some(Some(b)) => Command::Search(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/todo" => match arg.as_deref().map(on_off) {
+            None => Command::Todo(None),
+            Some(Some(b)) => Command::Todo(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/command" => match arg.as_deref() {
+            None => Command::Cmd(None),
+            Some(a) => match CommandMode::named(a) {
+                Some(m) => Command::Cmd(Some(m)),
+                None => Command::Unknown(line.to_string()),
+            },
+        },
         "/research" => Command::Research(research_arg(rest)),
         "/resume" => Command::Resume(arg),
         "/clear" => Command::Clear,
@@ -261,19 +304,28 @@ pub fn command(line: &str) -> Option<Command> {
     })
 }
 
-#[derive(Debug, PartialEq)]
-pub enum ResearchArg {
-    Ask(String),
-    Help,
+fn on_off(s: &str) -> Option<bool> {
+    match s {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
 }
 
-// everything after /research is the question; nothing after it shows how to use it
+#[derive(Debug, PartialEq)]
+pub enum ResearchArg {
+    Set(Option<bool>), // None: toggle
+    Text(String),      // a question after /research: research is asked for with @research now
+}
+
+// /research turns research on or off; anything else after it is a question, which gets a hint
 pub fn research_arg(rest: &str) -> ResearchArg {
     let rest = rest.trim();
-    if rest.is_empty() {
-        ResearchArg::Help
-    } else {
-        ResearchArg::Ask(rest.to_string())
+    match rest {
+        "" => ResearchArg::Set(None),
+        "on" => ResearchArg::Set(Some(true)),
+        "off" => ResearchArg::Set(Some(false)),
+        _ => ResearchArg::Text(rest.to_string()),
     }
 }
 
@@ -567,6 +619,7 @@ pub struct Repl {
     show_thinking: bool, // /thinking: the thinking text, or only a line that says it is thinking
     auto_scroll: bool,   // /auto-scroll: off holds the output of an answer or a research
     notes: bool,         // /notes: research writes Notes.md
+    sw: Switches,        // /search, /command, /research, /todo: kept in the settings file
     told_hold: bool,     // the line that says output is held was shown once
     cols: usize,         // terminal width, read once
     messages: Vec<Json>,
@@ -774,7 +827,7 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, notes: true, told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
+        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, notes: true, sw: Switches::load(&settings::file()), told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
         r.reset();
         r
     }
@@ -837,8 +890,12 @@ impl Repl {
             }
         }
         let mut v = menu_with(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking, self.auto_scroll);
-        for i in v.iter_mut().filter(|i| i.text == "/notes") {
-            i.desc = notes_desc(self.notes);
+        for i in v.iter_mut() {
+            if i.text == "/notes" {
+                i.desc = notes_desc(self.notes);
+            } else if let Some(d) = switch_desc(&i.text, &self.sw) {
+                i.desc = d;
+            }
         }
         v
     }
@@ -1130,14 +1187,18 @@ impl Repl {
         if let Some(c) = command(line) {
             self.run_command(c, tx)
         } else if let Some(q) = mention(line) {
-            self.research(research_arg(&q), tx)
+            if q.is_empty() {
+                out(&format!("{}@research needs a question after it: \"@research what is llm?\"{}\n", self.c(DIM), self.c(RESET)));
+                return Step::Idle;
+            }
+            self.research(q, tx)
         } else {
             self.messages.push(msg("user", line));
             Step::Answering(self.ask(tx.clone()))
         }
     }
 
-    fn run_command(&mut self, c: Command, tx: &Sender<Ev>) -> Step {
+    fn run_command(&mut self, c: Command, _tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         match c {
             Command::Exit => return Step::Quit,
@@ -1191,7 +1252,37 @@ impl Repl {
                     out(&format!("{}unknown level {} (levels: {}){}\n", d, level, self.model.efforts.join(", "), r));
                 }
             }
-            Command::Research(arg) => return self.research(arg, tx),
+            Command::Search(on) => {
+                self.sw.search = on.unwrap_or(!self.sw.search);
+                let what = if self.sw.search { "on: the model searches the web when it needs to, or when you write @search" } else { "off" };
+                out(&format!("{}web search {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Todo(on) => {
+                self.sw.todo = on.unwrap_or(!self.sw.todo);
+                let what = if self.sw.todo { "on: the model keeps a to-do list for requests with several steps, and research plans its own" } else { "off: no to-do list in chat, and research follows a fixed plan (search, read, answer)" };
+                out(&format!("{}to-do list {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Cmd(m) => {
+                self.sw.command = m.unwrap_or(if self.sw.command.on() { CommandMode::Off } else { CommandMode::Ask });
+                let what = match self.sw.command {
+                    CommandMode::Off => "off",
+                    CommandMode::Ask => "on: the model can run shell commands here, and asks you before each one (/command auto runs them without asking)",
+                    CommandMode::Auto => "on and automatic: the model runs shell commands here without asking",
+                };
+                out(&format!("{}running commands {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Research(ResearchArg::Set(on)) => {
+                self.sw.research = on.unwrap_or(!self.sw.research);
+                let what = if self.sw.research { "on: the model starts a deep research when a question needs many sources, or when you write @research" } else { "off" };
+                out(&format!("{}deep research {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Research(ResearchArg::Text(q)) => {
+                out(&format!("{}/research only turns research on or off now; to research, write: @research {}{}\n", d, q, r));
+            }
             Command::Unknown(name) => {
                 out(&format!("{}unknown command {} (type / to see them){}\n", d, name, r));
             }
@@ -1201,24 +1292,23 @@ impl Repl {
 
     // ---- /research ----
 
-    fn research(&mut self, arg: ResearchArg, tx: &Sender<Ev>) -> Step {
+    // the switches to the settings file, so the next run starts with them
+    fn save_switches(&self) {
+        let f = settings::file();
+        if let Err(e) = self.sw.save(&f) {
+            out(&format!("{}could not save the switches ({}): {}{}\n", self.c(DIM), f.display(), e, self.c(RESET)));
+        }
+    }
+
+    fn research(&mut self, question: String, tx: &Sender<Ev>) -> Step {
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         let root = store::root();
-        let (question, st) = match arg {
-            ResearchArg::Help => {
-                out(&format!(
-                    "{}/research <question>   research the web from a to-do list the model writes and keeps changing, until the answer\n                        is found and checked, its budget is spent, or {} minutes pass with no new fact\n@research               the same from inside a message: \"Hello, @research what is llm?\"\n/notes                  turns Notes.md on or off (on by default)\nctrl+c stops it and shows what was found so far{}\n",
-                    d, self.idle_minutes, r
-                ));
+        let st = match Store::create(&root, &question) {
+            Ok(st) => st,
+            Err(e) => {
+                out(&format!("{}error: cannot make a folder in {}: {}{}\n", red, root.display(), e, r));
                 return Step::Idle;
             }
-            ResearchArg::Ask(q) => match Store::create(&root, &q) {
-                Ok(st) => (q, st),
-                Err(e) => {
-                    out(&format!("{}error: cannot make a folder in {}: {}{}\n", red, root.display(), e, r));
-                    return Step::Idle;
-                }
-            },
         };
         if !crate::research::proc::have("curl") {
             out(&format!("{}error: /research needs curl (apt install curl, or pkg install curl on Termux){}\n", red, r));

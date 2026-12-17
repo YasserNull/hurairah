@@ -6,5 +6,6 @@ pub mod http;
 pub mod api;
 pub mod term;
 pub mod session;
+pub mod settings;
 pub mod repl;
 pub mod research;

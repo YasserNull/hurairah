@@ -1,5 +1,6 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{notes_desc, mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{notes_desc, mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, switch_desc, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::settings::{CommandMode, Switches};
 use hurairah::term::Key;
 
 fn levels() -> Vec<String> {
@@ -12,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/notes", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/research", "/notes", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
@@ -104,7 +105,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 8);
+    assert_eq!(ed.sel, 11);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -127,18 +128,56 @@ fn editor_menu_pick() {
 
 #[test]
 fn research_command() {
-    let ask = |q: &str| Some(Command::Research(ResearchArg::Ask(q.into())));
-    assert_eq!(command("/research  how does  the borrow checker work? "), ask("how does  the borrow checker work?"));
-    assert_eq!(command("/research كيف يعمل المترجم"), ask("كيف يعمل المترجم"));
-    assert_eq!(command("/research"), Some(Command::Research(ResearchArg::Help)));
-    // there are no sub-commands: every word after /research is the question
-    assert_eq!(command("/research list"), ask("list"));
-    assert_eq!(command("/research continue"), ask("continue"));
-    assert_eq!(command("/research resume 2"), ask("resume 2"));
-    assert_eq!(research_arg("  what is llm?  "), ResearchArg::Ask("what is llm?".into()));
+    // /research only turns research on or off; a question after it is kept to show a hint
+    assert_eq!(command("/research"), Some(Command::Research(ResearchArg::Set(None))));
+    assert_eq!(command("/research on"), Some(Command::Research(ResearchArg::Set(Some(true)))));
+    assert_eq!(command("/research off"), Some(Command::Research(ResearchArg::Set(Some(false)))));
+    assert_eq!(command("/research  how does  the borrow checker work? "), Some(Command::Research(ResearchArg::Text("how does  the borrow checker work?".into()))));
+    assert_eq!(research_arg("  what is llm?  "), ResearchArg::Text("what is llm?".into()));
     assert_eq!(texts(&menu("/re", &[], None, true)), vec!["/research", "/resume"]);
-    assert!(!menu("/re", &[], None, true)[0].submit); // taking it leaves room for the question
-    assert_eq!(menu("/re", &[], None, true)[0].desc, "deep web research: <question>");
+    assert!(menu("/re", &[], None, true)[0].submit); // a switch: Enter runs it
+}
+
+#[test]
+fn switch_commands() {
+    assert_eq!(command("/search"), Some(Command::Search(None)));
+    assert_eq!(command("/search on"), Some(Command::Search(Some(true))));
+    assert_eq!(command("/search off"), Some(Command::Search(Some(false))));
+    assert!(matches!(command("/search maybe"), Some(Command::Unknown(_))));
+    assert_eq!(command("/todo off"), Some(Command::Todo(Some(false))));
+    assert_eq!(command("/todo"), Some(Command::Todo(None)));
+    assert_eq!(command("/command"), Some(Command::Cmd(None)));
+    assert_eq!(command("/command on"), Some(Command::Cmd(Some(CommandMode::Ask))));
+    assert_eq!(command("/command auto"), Some(Command::Cmd(Some(CommandMode::Auto))));
+    assert_eq!(command("/command off"), Some(Command::Cmd(Some(CommandMode::Off))));
+    assert!(matches!(command("/command now"), Some(Command::Unknown(_))));
+    // each switch's menu line says its state and what Enter does
+    let mut sw = Switches::default();
+    assert_eq!(switch_desc("/search", &sw).unwrap(), "web search is on, enter turns it off");
+    sw.todo = false;
+    assert_eq!(switch_desc("/todo", &sw).unwrap(), "the to-do list is off, enter turns it on");
+    assert!(switch_desc("/command", &sw).unwrap().contains("asks before each"));
+    sw.command = CommandMode::Off;
+    assert!(switch_desc("/command", &sw).unwrap().starts_with("running commands is off"));
+    assert_eq!(switch_desc("/notes", &sw), None);
+}
+
+#[test]
+fn switches_file() {
+    // defaults: everything on, commands asked
+    let d = Switches::parse("");
+    assert_eq!(d, Switches { search: true, command: CommandMode::Ask, research: true, todo: true });
+    let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\n");
+    assert_eq!(s, Switches { search: false, command: CommandMode::Auto, research: false, todo: false });
+    assert_eq!(Switches::parse(&s.text()), s);
+    // a bad line or value keeps the default
+    assert_eq!(Switches::parse("search maybe\nnoise\ncommand\n"), d);
+    let dir = std::env::temp_dir().join(format!("hurairah-settings-{}", std::process::id()));
+    let f = dir.join("settings");
+    assert_eq!(Switches::load(&f), d); // no file
+    s.save(&f).unwrap();
+    assert_eq!(Switches::load(&f), s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -243,7 +282,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(8));
+    assert_eq!(selected(&m, ed.sel), Some(11));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels
@@ -323,7 +362,6 @@ fn a_message_with_research_in_it() {
     assert_eq!(mention("mail a@research.org"), None);
     assert_eq!(mention("@researcher here"), None);
     assert_eq!(mention("/research @research x"), None); // a command stays a command
-    assert_eq!(research_arg(&mention("@research").unwrap()), ResearchArg::Help);
 }
 
 #[test]

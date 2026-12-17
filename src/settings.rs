@@ -1,0 +1,103 @@
+// The tool switches, kept between runs in $HURAIRAH_HOME/settings (else ~/.hurairah/settings).
+// One "name value" per line:
+//   search on|off
+//   command ask|auto|off     (ask: a yes or no before each command; auto: runs without asking)
+//   research on|off
+//   todo on|off
+// A missing file, line or value keeps the default: everything on, commands asked.
+
+use crate::session;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CommandMode {
+    Off,
+    Ask,
+    Auto,
+}
+
+impl CommandMode {
+    pub fn on(self) -> bool {
+        self != CommandMode::Off
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            CommandMode::Off => "off",
+            CommandMode::Ask => "ask",
+            CommandMode::Auto => "auto",
+        }
+    }
+    pub fn named(s: &str) -> Option<CommandMode> {
+        Some(match s {
+            "off" => CommandMode::Off,
+            "on" | "ask" => CommandMode::Ask,
+            "auto" => CommandMode::Auto,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Switches {
+    pub search: bool,
+    pub command: CommandMode,
+    pub research: bool,
+    pub todo: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Switches {
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true }
+    }
+}
+
+fn on_off(s: &str) -> Option<bool> {
+    match s {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+impl Switches {
+    pub fn parse(text: &str) -> Switches {
+        let mut s = Switches::default();
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            let (k, v) = match (it.next(), it.next()) {
+                (Some(k), Some(v)) => (k, v),
+                _ => continue,
+            };
+            match k {
+                "search" => s.search = on_off(v).unwrap_or(s.search),
+                "command" => s.command = CommandMode::named(v).unwrap_or(s.command),
+                "research" => s.research = on_off(v).unwrap_or(s.research),
+                "todo" => s.todo = on_off(v).unwrap_or(s.todo),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn text(&self) -> String {
+        let w = |b: bool| if b { "on" } else { "off" };
+        format!("search {}\ncommand {}\nresearch {}\ntodo {}\n", w(self.search), self.command.name(), w(self.research), w(self.todo))
+    }
+
+    pub fn load(file: &Path) -> Switches {
+        fs::read_to_string(file).map(|t| Switches::parse(&t)).unwrap_or_default()
+    }
+
+    pub fn save(&self, file: &Path) -> io::Result<()> {
+        if let Some(d) = file.parent() {
+            fs::create_dir_all(d)?;
+        }
+        fs::write(file, self.text())
+    }
+}
+
+pub fn file() -> PathBuf {
+    session::home().join("settings")
+}
