@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, pick_resume, research_arg, Command, Edit, Editor, Item, ResearchArg};
 use std::path::PathBuf;
 use hurairah::term::Key;
 
@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/research", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/research", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/research", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/research", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
@@ -105,7 +105,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 4);
+    assert_eq!(ed.sel, 6);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -139,8 +139,27 @@ fn research_command() {
     assert_eq!(command("/research list of rust web frameworks"), ask("list of rust web frameworks"));
     assert_eq!(command("/research resume writing tips"), ask("resume writing tips"));
     assert_eq!(research_arg("resume 0"), ResearchArg::Ask("resume 0".into()));
-    assert_eq!(texts(&menu("/re", &[], None, true)), vec!["/research"]);
+    assert_eq!(texts(&menu("/re", &[], None, true)), vec!["/research", "/resume"]);
     assert!(!menu("/re", &[], None, true)[0].submit); // taking it leaves room for the question
+    // "continue" is the word now; "resume" still works
+    assert_eq!(command("/research continue"), Some(Command::Research(ResearchArg::Resume(None))));
+    assert_eq!(command("/research continue 3"), Some(Command::Research(ResearchArg::Resume(Some(3)))));
+}
+
+#[test]
+fn chat_commands() {
+    assert_eq!(command("/clear"), Some(Command::Clear));
+    assert_eq!(command("/resume"), Some(Command::Resume(None)));
+    assert_eq!(command("/resume 2"), Some(Command::Resume(Some("2".into()))));
+    // /resume's menu lists saved chats, not research
+    let chats = vec![("rust lifetimes".to_string(), "5m ago".to_string()), ("termux keys".to_string(), "2d ago".to_string())];
+    let m = resume_menu("/resume ", &chats).unwrap();
+    assert_eq!(texts(&m), vec!["/resume 1", "/resume 2"]);
+    assert!(m[1].desc.starts_with("termux keys · 2d ago") && m[1].submit);
+    // typing narrows it by number or by words of the title
+    assert_eq!(texts(&resume_menu("/resume term", &chats).unwrap()), vec!["/resume 2"]);
+    assert_eq!(texts(&resume_menu("/resume 1", &chats).unwrap()), vec!["/resume 1"]);
+    assert!(resume_menu("/resum", &chats).is_none());
 }
 
 #[test]
@@ -241,7 +260,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(4));
+    assert_eq!(selected(&m, ed.sel), Some(6));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels

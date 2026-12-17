@@ -1,6 +1,6 @@
 // The research loop. Code holds the clock, the queue of links and the context; the model is asked
 // small things one at a time (see steps.rs). Everything is written to the research folder as it
-// happens, so Ctrl+C, a crash or a closed terminal leave a run that `/research resume` continues.
+// happens, so Ctrl+C, a crash or a closed terminal leave a run that `/research continue` continues.
 //
 // It stops when:
 //   - an answer is found, every quote it cites is in its source word for word, and a separate check
@@ -1173,7 +1173,7 @@ impl<'a> Run<'a> {
             if !self.missing.is_empty() {
                 r.push_str(&format!("Still unknown: {}\n\n", self.missing));
             }
-            r.push_str("Continue with: /research resume\n\n");
+            r.push_str("Continue with: /research continue\n\n");
         }
         r.push_str(&format!("## Notes ({})\n\n", self.notes.len()));
         for n in &self.notes {

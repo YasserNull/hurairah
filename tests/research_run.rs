@@ -200,7 +200,7 @@ fn stops_when_searches_run_dry() {
     let out = Run::new(Config::new("q", None), st.clone(), &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
     assert!(out.reason.contains("three rounds"), "{}", out.reason);
     assert_eq!(b.steps.iter().filter(|s| *s == "queries").count(), 3);
-    assert!(fs::read_to_string(&out.report).unwrap().contains("/research resume"));
+    assert!(fs::read_to_string(&out.report).unwrap().contains("/research continue"));
     let _ = fs::remove_dir_all(r);
 }
 

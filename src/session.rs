@@ -1,0 +1,124 @@
+// Chats are kept on disk so /resume can go back to one. Research has its own folders (research/);
+// this is only the conversation.
+//   $HURAIRAH_HOME/sessions, else ~/.hurairah/sessions
+//   one file per chat: {"title", "model", "created", "updated", "messages": [...]}
+
+use crate::json::{self, Json};
+use crate::research::store::{now_secs, stamp};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+// $HURAIRAH_HOME, else ~/.hurairah (Termux sets HOME too)
+pub fn home() -> PathBuf {
+    if let Some(h) = std::env::var_os("HURAIRAH_HOME") {
+        return PathBuf::from(h);
+    }
+    match std::env::var_os("HOME") {
+        Some(h) => PathBuf::from(h).join(".hurairah"),
+        None => PathBuf::from(".hurairah"),
+    }
+}
+
+pub fn root() -> PathBuf {
+    home().join("sessions")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub file: PathBuf,
+    pub title: String,
+    pub model: String,
+    pub created: u64,
+    pub updated: u64,
+    pub messages: Vec<Json>,
+}
+
+// the first question, on one line, for the list
+pub fn title_of(messages: &[Json]) -> String {
+    let first = messages.iter().find(|m| m.get("role").and_then(Json::as_str) == Some("user"));
+    let text = first.and_then(|m| m.get("content")).and_then(Json::as_str).unwrap_or("");
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 70 {
+        line.chars().take(69).collect::<String>() + "…"
+    } else {
+        line
+    }
+}
+
+// a chat is worth keeping once it has a question in it
+pub fn worth_keeping(messages: &[Json]) -> bool {
+    messages.iter().any(|m| m.get("role").and_then(Json::as_str) == Some("user"))
+}
+
+// a new file name: the time, then a number when two chats start in the same minute
+pub fn new_file(root: &Path) -> PathBuf {
+    let base = stamp(now_secs());
+    let mut f = root.join(format!("{}.json", base));
+    let mut n = 2;
+    while f.exists() {
+        f = root.join(format!("{}-{}.json", base, n));
+        n += 1;
+    }
+    f
+}
+
+impl Session {
+    pub fn to_json(&self) -> Json {
+        Json::obj(vec![
+            ("title", Json::str(&self.title)),
+            ("model", Json::str(&self.model)),
+            ("created", Json::Num(self.created as f64)),
+            ("updated", Json::Num(self.updated as f64)),
+            ("messages", Json::Arr(self.messages.clone())),
+        ])
+    }
+
+    // write a temporary file, then rename: a crash leaves the old chat or the new one, never half
+    pub fn save(&self) -> io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = self.file.with_extension("tmp");
+        fs::write(&tmp, self.to_json().dump())?;
+        fs::rename(tmp, &self.file)
+    }
+
+    pub fn load(file: &Path) -> Result<Session, String> {
+        let text = fs::read_to_string(file).map_err(|e| format!("{}: {}", file.display(), e))?;
+        let v = json::parse(&text).map_err(|e| format!("{}: {}", file.display(), e))?;
+        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+        let n = |k: &str| v.get(k).and_then(Json::as_f64).unwrap_or(0.0) as u64;
+        let messages = v.get("messages").and_then(Json::as_arr).map(|a| a.to_vec()).unwrap_or_default();
+        Ok(Session { file: file.to_path_buf(), title: s("title"), model: s("model"), created: n("created"), updated: n("updated"), messages })
+    }
+}
+
+// saved chats, the last one used first
+pub fn list(root: &Path) -> Vec<Session> {
+    let mut v: Vec<Session> = match fs::read_dir(root) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("json"))
+            .filter_map(|p| Session::load(&p).ok())
+            .collect(),
+        Err(_) => vec![],
+    };
+    v.sort_by(|a, b| b.updated.cmp(&a.updated).then(b.file.cmp(&a.file)));
+    v
+}
+
+// "5m ago", "3h ago", "2d ago"
+pub fn ago(then: u64, now: u64) -> String {
+    let s = now.saturating_sub(then);
+    if s < 60 {
+        "just now".into()
+    } else if s < 3600 {
+        format!("{}m ago", s / 60)
+    } else if s < 86400 {
+        format!("{}h ago", s / 3600)
+    } else {
+        format!("{}d ago", s / 86400)
+    }
+}

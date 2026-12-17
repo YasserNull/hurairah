@@ -9,7 +9,8 @@ use crate::http::Endpoint;
 use crate::json::Json;
 use crate::research::run::{self as research, Config, Event, Outcome, RealWeb, Run};
 use crate::research::steps::Engine;
-use crate::research::store::{self, Store};
+use crate::research::store::{self, now_secs, Store};
+use crate::session;
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
@@ -98,10 +99,25 @@ pub fn menu(buf: &str, efforts: &[String], effort: Option<&str>, thinking: bool)
     }
     let shown = if thinking { "shown, enter hides it" } else { "hidden, enter shows it" };
     all.push(item("/thinking", &format!("thinking is {}", shown), true));
-    all.push(item("/research", "deep web research: <question> | resume [N] | list", false));
-    all.push(item("/new", "new session", true));
+    all.push(item("/research", "deep web research: <question> | continue [N] | list", false));
+    all.push(item("/resume", "go back to a saved chat", false));
+    all.push(item("/clear", "clear the screen and start a new chat", true));
+    all.push(item("/new", "new chat (the screen stays)", true));
     all.push(item("/exit", "quit", true));
     all.into_iter().filter(|i| i.text.starts_with(buf)).collect()
+}
+
+// the argument of /resume: the saved chats, newest first, as (title, when)
+pub fn resume_menu(buf: &str, chats: &[(String, String)]) -> Option<Vec<Item>> {
+    let arg = buf.strip_prefix("/resume ")?.trim_start().to_lowercase();
+    Some(
+        chats
+            .iter()
+            .enumerate()
+            .filter(|(i, (t, _))| (i + 1).to_string().starts_with(&arg) || t.to_lowercase().contains(&arg))
+            .map(|(i, (t, when))| item(&format!("/resume {}", i + 1), &format!("{} · {}", t, when), true))
+            .collect(),
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -109,6 +125,8 @@ pub enum Command {
     Effort(Option<String>),   // None: list the levels. /think is its old name
     Thinking(Option<bool>),   // None: toggle
     Research(ResearchArg),
+    Resume(Option<String>), // None: list the saved chats
+    Clear,
     New,
     Exit,
     Unknown(String),
@@ -132,6 +150,8 @@ pub fn command(line: &str) -> Option<Command> {
             Some(_) => Command::Unknown(line.to_string()),
         },
         "/research" => Command::Research(research_arg(rest)),
+        "/resume" => Command::Resume(arg),
+        "/clear" => Command::Clear,
         "/new" => Command::New,
         "/exit" | "/quit" => Command::Exit,
         _ => Command::Unknown(name.to_string()),
@@ -152,8 +172,9 @@ pub fn research_arg(rest: &str) -> ResearchArg {
     match (it.next(), it.next(), it.next()) {
         (None, _, _) => ResearchArg::Help,
         (Some("list"), None, _) => ResearchArg::List,
-        (Some("resume"), None, _) => ResearchArg::Resume(None),
-        (Some("resume"), Some(n), None) => match n.parse::<usize>() {
+        // "resume" was its first name; /resume alone is for chats now
+        (Some("continue" | "resume"), None, _) => ResearchArg::Resume(None),
+        (Some("continue" | "resume"), Some(n), None) => match n.parse::<usize>() {
             Ok(n) if n > 0 => ResearchArg::Resume(Some(n)),
             _ => ResearchArg::Ask(rest.to_string()),
         },
@@ -161,7 +182,7 @@ pub fn research_arg(rest: &str) -> ResearchArg {
     }
 }
 
-// which folder /research resume [N] continues; `list` is newest first with (folder, question, status)
+// which folder /research continue [N] continues; `list` is newest first with (folder, question, status)
 pub fn pick_resume(list: &[(PathBuf, String, String)], n: Option<usize>) -> Result<usize, String> {
     match n {
         Some(n) if n <= list.len() => Ok(n - 1),
@@ -466,6 +487,9 @@ pub struct Repl {
     tty: bool,
     searx: Option<String>,
     idle_minutes: u64,
+    chat: Option<PathBuf>,                // the file this chat is saved in; None until it has a question
+    created: u64,
+    chats: Option<Vec<session::Session>>, // saved chats other than this one, read when /resume needs them
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -476,6 +500,15 @@ fn out(s: &str) {
     let mut o = io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
     let _ = o.flush();
+}
+
+// at most n characters, with … when cut
+fn cut(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n.saturating_sub(1)).collect::<String>() + "…"
+    }
 }
 
 // what is on screen for the input line: newlines and tabs shown as one cell each
@@ -596,7 +629,7 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60 };
+        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
         r.reset();
         r
     }
@@ -608,12 +641,108 @@ impl Repl {
         self
     }
 
+    // a new chat; the one before stays saved for /resume
     fn reset(&mut self) {
+        self.chat = None;
+        self.created = now_secs();
+        self.chats = None;
         self.messages.clear();
         let sys = SYSTEM.trim();
         if !sys.is_empty() {
             self.messages.push(msg("system", sys));
         }
+    }
+
+    // ---- saved chats ----
+
+    // after each answer: the whole chat to its file
+    fn save(&mut self) {
+        if !session::worth_keeping(&self.messages) {
+            return;
+        }
+        let file = self.chat.get_or_insert_with(|| session::new_file(&session::root())).clone();
+        let s = session::Session {
+            file,
+            title: session::title_of(&self.messages),
+            model: self.model.id.clone(),
+            created: self.created,
+            updated: now_secs(),
+            messages: self.messages.clone(),
+        };
+        if let Err(e) = s.save() {
+            out(&format!("{}could not save this chat ({}): {}{}\n", self.c(DIM), s.file.display(), e, self.c(RESET)));
+        }
+        self.chats = None;
+    }
+
+    fn chats(&mut self) -> &[session::Session] {
+        if self.chats.is_none() {
+            let me = self.chat.clone();
+            self.chats = Some(session::list(&session::root()).into_iter().filter(|c| Some(&c.file) != me.as_ref()).collect());
+        }
+        self.chats.as_deref().unwrap_or(&[])
+    }
+
+    fn items(&mut self, buf: &str) -> Vec<Item> {
+        if buf.starts_with("/resume ") {
+            let now = now_secs();
+            let chats: Vec<(String, String)> = self.chats().iter().map(|c| (c.title.clone(), session::ago(c.updated, now))).collect();
+            if let Some(v) = resume_menu(buf, &chats) {
+                return v;
+            }
+        }
+        menu(buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking)
+    }
+
+    fn resume(&mut self, arg: Option<String>) {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        let now = now_secs();
+        let cols = self.cols.max(20);
+        let list = self.chats().to_vec();
+        let arg = match arg {
+            None => {
+                if list.is_empty() {
+                    out(&format!("{}no saved chats yet ({}){}\n", d, session::root().display(), r));
+                    return;
+                }
+                for (i, c) in list.iter().enumerate() {
+                    let n = c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).count();
+                    let line = format!("{:>3}. {} · {} messages · {}", i + 1, c.title, n, session::ago(c.updated, now));
+                    out(&format!("{}{}{}\n", d, cut(&line, cols - 1), r));
+                }
+                out(&format!("{}/resume N opens one; research has its own list: /research list{}\n", d, r));
+                return;
+            }
+            Some(a) => a,
+        };
+        let c = match arg.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= list.len() => list[n - 1].clone(),
+            _ => {
+                out(&format!("{}there is no saved chat {} (/resume lists {}){}\n", d, arg, list.len(), r));
+                return;
+            }
+        };
+        // the saved turns under today's system prompt
+        self.reset();
+        self.messages.extend(c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).cloned());
+        self.chat = Some(c.file.clone());
+        self.created = c.created;
+        let turns = self.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) == Some("user")).count();
+        out(&format!("{}resumed{} {}{} · {} question{} · {}{}\n", b, r, d, c.title, turns, if turns == 1 { "" } else { "s" }, session::ago(c.updated, now), r));
+        if !c.model.is_empty() && c.model != self.model.id {
+            out(&format!("{}it was with {}; the model now is {}{}\n", d, c.model, self.model.id, r));
+        }
+        // the last exchange, so it is clear where it stopped
+        let last = |role: &str| self.messages.iter().rev().find(|m| m.get("role").and_then(Json::as_str) == Some(role)).and_then(|m| m.get("content")).and_then(Json::as_str).unwrap_or("").to_string();
+        let one = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (q, a) = (last("user"), last("assistant"));
+        if !q.is_empty() {
+            out(&format!("{}  you: {}{}\n", d, cut(&one(&q), cols - 8), r));
+        }
+        if !a.is_empty() {
+            out(&format!("{}  › {}{}\n", d, cut(&one(&a), cols - 6), r));
+        }
+        out("\n");
     }
 
     // escape codes only on a terminal; piped output stays plain text
@@ -736,11 +865,11 @@ impl Repl {
                                 }
                                 continue;
                             }
-                            let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking);
+                            let items = self.items(&ed.buf);
                             match ed.key(k, &items) {
                                 Edit::Nothing => {}
                                 Edit::Changed => {
-                                    let items = menu(&ed.buf, &self.model.efforts, self.effort.as_deref(), self.show_thinking);
+                                    let items = self.items(&ed.buf);
                                     screen.draw(&ed, &items);
                                 }
                                 Edit::Interrupt => {
@@ -834,8 +963,16 @@ impl Repl {
             Command::Exit => return Step::Quit,
             Command::New => {
                 self.reset();
-                out(&format!("{}new session{}\n\n", d, r));
+                out(&format!("{}new chat (the last one is in /resume){}\n\n", d, r));
             }
+            Command::Clear => {
+                if self.tty {
+                    out("\x1b[H\x1b[2J\x1b[3J");
+                }
+                self.reset();
+                out(&format!("{}new chat (the last one is in /resume){}\n\n", d, r));
+            }
+            Command::Resume(arg) => self.resume(arg),
             Command::Thinking(on) => {
                 self.show_thinking = on.unwrap_or(!self.show_thinking);
                 let what = if self.show_thinking { "shown" } else { "hidden (a line counts it while it runs)" };
@@ -881,7 +1018,7 @@ impl Repl {
         let st = match arg {
             ResearchArg::Help => {
                 out(&format!(
-                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n/research resume [N]   continue one (N from /research list; default: the newest unfinished)\n/research list        past research, newest first\nctrl+c stops it; the folder keeps everything, so resume carries on{}\n",
+                    "{}/research <question>   research the web until the answer is found and checked, or {} minutes pass with no new fact\n/research continue [N] continue one (N from /research list; default: the newest unfinished)\n/research list        past research, newest first\nctrl+c stops it; the folder keeps everything, so continue carries on{}\n",
                     d, self.idle_minutes, r
                 ));
                 return Step::Idle;
@@ -1061,13 +1198,14 @@ impl Repl {
                 out(&format!("{}best answer so far (not checked):{}\n{}\n", d, r, o.answer.trim()));
                 text.push_str(&format!("Not checked against the sources yet: {}", o.answer.trim()));
             }
-            out(&format!("{}/research resume carries on{}\n", d, r));
+            out(&format!("{}/research continue carries on{}\n", d, r));
         }
         out(&format!("{}report: {}{}\n\n", d, o.report.display(), r));
         // the result joins the conversation, so a follow-up question can use it
         if !text.is_empty() {
             self.messages.push(msg("user", &format!("Research this on the web: {}", question)));
             self.messages.push(msg("assistant", &text));
+            self.save();
         }
     }
 
@@ -1224,6 +1362,7 @@ impl Repl {
                 }
             }
         }
+        self.save();
     }
 }
 

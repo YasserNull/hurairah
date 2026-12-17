@@ -19,13 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // $HURAIRAH_HOME/research, else ~/.hurairah/research (Termux sets HOME too)
 pub fn root() -> PathBuf {
-    if let Some(h) = std::env::var_os("HURAIRAH_HOME") {
-        return PathBuf::from(h).join("research");
-    }
-    match std::env::var_os("HOME") {
-        Some(h) => PathBuf::from(h).join(".hurairah").join("research"),
-        None => PathBuf::from(".hurairah").join("research"),
-    }
+    crate::session::home().join("research")
 }
 
 // a few words of the question for the folder name; any script's letters are kept (Arabic too)
