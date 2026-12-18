@@ -22,6 +22,35 @@ fn sse_text(text: &str) -> String {
     http("200 OK", "text/event-stream", &b)
 }
 
+fn reply(reasoning: &str, content: &str) -> String {
+    let j = |s: &str| hurairah::json::Json::str(s).dump();
+    http("200 OK", "application/json", &format!(r#"{{"choices":[{{"message":{{"role":"assistant","reasoning_content":{},"content":{}}}}}]}}"#, j(reasoning), j(content)))
+}
+
+// project lessons: the probes, their answers (one right, one wrong), the judges and @learn's rewrite
+fn lessons_route(body: &str) -> Option<String> {
+    if body.contains("Write up to 8 short questions") {
+        let probes = if body.contains("probe me") { r#"{"probes":[{"q":"How are tests run?","fact":"Tests run with cargo test."},{"q":"Is there a GUI?","fact":"There is no GUI; it is a terminal app."}]}"# } else { r#"{"probes":[]}"# };
+        return Some(sse_text(probes));
+    }
+    if !body.contains("\"stream\":false") {
+        return None;
+    }
+    Some(if body.contains("You turn a user's correction") {
+        reply("", "NOTE: This project has no GUI; it is a terminal app.\nKEYWORDS: gui, terminal\nSCOPE: project")
+    } else if body.contains("You check an answer against a known fact") {
+        reply("", if body.contains("Yes, a GTK GUI") { "FAIL it says there is a GUI" } else { "PASS same" })
+    } else if body.contains("strict judge") {
+        reply("", "PASS it says there is no GUI")
+    } else if body.contains("Lessons from this user's") {
+        reply("", "There is no GUI.")
+    } else if body.contains("Is there a GUI?\"") {
+        reply("The user asks about a GUI.", "Yes, a GTK GUI.")
+    } else {
+        reply("", "Run cargo test.")
+    })
+}
+
 fn fake() -> (u16, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -52,12 +81,16 @@ fn fake() -> (u16, Seen) {
                 ("GET", p) if p.starts_with("/v1/models") => http("200 OK", "application/json", r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#),
                 ("GET", p) if p.starts_with("/props") => http("200 OK", "application/json", r#"{"chat_template":"x"}"#),
                 ("POST", "/v1/chat/completions") => {
-                    if body.contains("Below are some files of the project") {
+                    if let Some(r) = lessons_route(&body) {
+                        r
+                    } else if body.contains("Below are some files of the project") {
                         sse_text(r#"{"parts":[{"path":"src/main.rs","role":"entry point"}],"facts":["main.rs holds main"],"read":["src/main.rs"],"unknowns":["is a GUI planned?"]}"#)
                     } else if body.contains("Below is one whole file") {
                         sse_text(r#"{"summary":"a file","facts":["no crates are used"],"commands":[{"cmd":"cargo test","kind":"test","why":"runs the tests"}],"unknowns":[]}"#)
                     } else if body.contains("Now write what this project needs") && body.contains("checkme") {
                         sse_text(r##"{"agents_md":"# Demo","notes":"n","questions":[],"commands":[{"cmd":"echo built","kind":"build","why":"build"},{"cmd":"exit 3","kind":"test","why":"tests"},{"cmd":"rm -rf target","kind":"test"}]}"##)
+                    } else if body.contains("Now write what this project needs") && body.contains("probeme") {
+                        sse_text(r##"{"agents_md":"# Demo\n\nprobe me: no GUI, terminal only. Test with `cargo test`.","notes":"n","questions":[],"commands":[]}"##)
                     } else if body.contains("Now write what this project needs") {
                         sse_text(r##"{"agents_md":"# Demo\n\nBuild with `cargo build`, test with `cargo test`.","notes":"main.rs is the entry point.","questions":["Is a GUI planned?","Which Rust version?"],"commands":[]}"##)
                     } else {
@@ -196,4 +229,43 @@ fn build_and_test_commands_are_checked_by_the_command_rules() {
     assert!(out.contains("running commands is off, so /init did not check `echo built`, `exit 3`"), "{}", out);
     assert!(!std::fs::read_to_string(proj2.join(".hurairah/notes.md")).unwrap().contains("Checked"));
     let _ = seen;
+}
+
+#[test]
+fn wrong_answers_become_project_lessons_after_the_review() {
+    let (port, seen) = fake();
+    let (home, proj) = setup("probes");
+    std::fs::write(proj.join("probeme.txt"), "x").unwrap();
+    let out = run(port, &home, &proj, "/init\ny\n5\n1\nis there a gui here?\n");
+    assert!(out.contains("project lessons: asking what the model knows without AGENTS.md"), "{}", out);
+    assert!(out.contains("2 questions: 1 answered right without AGENTS.md, 1 wrong"), "{}", out);
+    assert!(out.contains("1. This project has no GUI; it is a terminal app."), "{}", out);
+    assert!(out.contains("question: Is there a GUI? · fact: There is no GUI; it is a terminal app."), "{}", out);
+    assert!(out.contains("text lesson: PASS"), "{}", out);
+    assert!(out.contains("Save as this project's lessons? [Y all · numbers like 1 3 · n none]"), "{}", out);
+    assert!(out.contains("Saved P1 (text, this project only): This project has no GUI"), "{}", out);
+    let saved = std::fs::read_to_string(proj.join(".hurairah/lessons/lessons.json")).unwrap();
+    assert!(saved.contains("\"id\":\"P1\"") && saved.contains("Is there a GUI?") && saved.contains("There is no GUI; it is a terminal app."), "{}", saved);
+    assert!(!home.join("lessons/lessons.json").exists());
+    // the probe was asked as a chat request with the project's root and notes, without AGENTS.md
+    let asked = seen.lock().unwrap().iter().find(|b| b.contains("Is there a GUI?\"") && b.contains("\"stream\":false") && !b.contains("known fact") && !b.contains("Lessons from")).cloned().unwrap();
+    assert!(asked.contains("# Project\\nRoot: "), "{}", asked);
+    assert!(!asked.contains("probe me"), "{}", asked);
+    // the next chat in the project uses the lesson
+    assert!(out.contains("· Lesson P1 used (gui)"), "{}", out);
+}
+
+#[test]
+fn project_lessons_need_learn_on_and_n_saves_none() {
+    let (port, _) = fake();
+    let (home, proj) = setup("probes-off");
+    std::fs::write(proj.join("probeme.txt"), "x").unwrap();
+    let out = run(port, &home, &proj, "/learn off\n/init\ny\n");
+    assert!(out.contains("wrote AGENTS.md"), "{}", out);
+    assert!(!out.contains("project lessons"), "{}", out);
+    let (home, proj) = setup("probes-no");
+    std::fs::write(proj.join("probeme.txt"), "x").unwrap();
+    let out = run(port, &home, &proj, "/init\ny\nn\n");
+    assert!(out.contains("no project lesson saved"), "{}", out);
+    assert!(!proj.join(".hurairah/lessons/lessons.json").exists());
 }

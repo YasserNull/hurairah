@@ -6,6 +6,7 @@
 
 pub mod scan;
 pub mod steps;
+pub mod probe;
 
 use crate::json::{self, Json};
 use crate::project;

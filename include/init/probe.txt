@@ -1,0 +1,2 @@
+Below are the project's AGENTS.md and your notes on it. Write up to 8 short questions that someone working in this project could ask in a chat, each answered by one fact in this text that cannot be known without reading it: commands, layout, conventions, traps, decisions. Skip what any developer would know anyway.
+- probes: each with "q", the question as the user would ask it, standing alone, and "fact", the fact from the text that answers it, in one short sentence.

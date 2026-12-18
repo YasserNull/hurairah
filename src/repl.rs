@@ -15,7 +15,7 @@ use crate::session;
 use crate::project::{self, Project};
 
 mod init_ui;
-use init_ui::{InitDone, InitPending};
+use init_ui::{InitDone, InitPending, ProbeDone};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use crate::learn::{self, flow, ui::{self as learn_ui, LearnArg}};
@@ -486,6 +486,7 @@ enum Ev {
     InitSay(String),        // /init: what it is doing now
     InitEnd(Box<InitDone>),
     InitRan(Box<InitPending>, String), // a build or test command /init checked, and its result line
+    ProbeEnd(Box<ProbeDone>),          // /init's project lessons: the questions tried and the drafts
 }
 
 // @learn running on its own thread
@@ -1230,7 +1231,7 @@ impl Repl {
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
-            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_)) {
+            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_)) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
@@ -1243,6 +1244,7 @@ impl Repl {
                         Step::InitAsk(p) => {
                             self.init_answers(*p);
                         }
+                        Step::ProbeReview(_) => out("no project lesson saved (no answer came)\n"),
                         _ => {}
                     }
                     return;
@@ -1305,7 +1307,7 @@ impl Repl {
                                     }
                                     continue;
                                 }
-                                Step::Learning(l) | Step::Initing(l) => {
+                                Step::Learning(l) | Step::Initing(l) | Step::Probing(l) => {
                                     if k == Key::CtrlC && !l.cancel.swap(true, Ordering::Relaxed) {
                                         out(&format!("\r\x1b[2K{}· stopping…{}", DIM, RESET));
                                     }
@@ -1384,6 +1386,13 @@ impl Repl {
                                         next = Some(self.init_answers(*p));
                                     }
                                 }
+                                Edit::Interrupt if matches!(busy, Step::ProbeReview(_)) => {
+                                    screen.clear_menu(&ed);
+                                    out("\n");
+                                    ed = Editor::default();
+                                    let b = std::mem::replace(&mut busy, Step::Idle);
+                                    next = Some(self.on_line(b, "n", &tx));
+                                }
                                 Edit::Interrupt if matches!(busy, Step::EditNote(_)) => {
                                     screen.clear_menu(&ed);
                                     out("\n");
@@ -1403,15 +1412,15 @@ impl Repl {
                                     tmp.sel = 0;
                                     screen.draw(&tmp, &[]);
                                     out("\n");
-                                    if let Step::EditNote(_) | Step::InitAsk(_) = &busy {
+                                    if let Step::EditNote(_) | Step::InitAsk(_) | Step::ProbeReview(_) = &busy {
                                         let b = std::mem::replace(&mut busy, Step::Idle);
                                         match self.on_line(b, &line, &tx) {
                                             Step::Idle => next = Some(Step::Idle),
-                                            Step::InitAsk(p) => {
+                                            s @ (Step::InitAsk(_) | Step::ProbeReview(_)) => {
                                                 ed = Editor::default();
                                                 screen = Screen::default();
                                                 screen.draw(&ed, &[]);
-                                                busy = Step::InitAsk(p);
+                                                busy = s;
                                             }
                                             s => busy = s,
                                         }
@@ -1475,7 +1484,7 @@ impl Repl {
                     }
                 }
                 Ev::InitSay(say) => {
-                    if let Step::Initing(l) = &mut busy {
+                    if let Step::Initing(l) | Step::Probing(l) = &mut busy {
                         self.learn_say(l, &say);
                     }
                 }
@@ -1487,6 +1496,11 @@ impl Repl {
                 Ev::InitRan(p, line) => {
                     if let Step::Initing(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.init_ran(l, p, line, &tx));
+                    }
+                }
+                Ev::ProbeEnd(done) => {
+                    if let Step::Probing(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.probe_done(l, *done));
                     }
                 }
                 Ev::LearnEnd(inp, res) => {
@@ -1504,6 +1518,11 @@ impl Repl {
             }
             if let Some(s) = next {
                 busy = s;
+                if matches!(busy, Step::ProbeReview(_)) && self.tty {
+                    ed = Editor::default();
+                    screen = Screen::default();
+                    screen.draw(&ed, &[]);
+                }
                 if matches!(busy, Step::Idle) {
                     hold_flush(true);
                     if self.tty {
@@ -1850,7 +1869,8 @@ impl Repl {
                 self.submit(line, tx)
             }
             Step::InitCheck(p) => self.init_check_line(p, line, tx),
-            Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line),
+            Step::ProbeReview(d) => self.probe_line(d, line),
+            Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line, tx),
             other => self.learn_line(other, line, tx),
         }
     }
@@ -1924,77 +1944,24 @@ impl Repl {
         }
     }
 
-    // saves the layers that passed: the record on the server, the lesson in lessons.json
+    // saves the layers that passed (flow::keep): the record on the server, the lesson in lessons.json
     fn learn_save(&mut self, draft: &flow::Draft, inp: &flow::Input) -> Step {
-        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
-        // a project lesson goes to <project>/.hurairah/lessons as P1..., named on the server with the
-        // project's id so it never meets another project's P1
-        let here = if draft.scope_project { self.project_root() } else { None };
-        let (dir, pid) = match &here {
-            Some(root) => match project::ensure(root) {
-                Ok(pid) => (learn::project_dir(root), Some(pid)),
-                Err(e) => {
-                    out(&format!("{}could not make {}: {}{}\n\n", red, project::dir(root).display(), e, r));
-                    return Step::Idle;
-                }
-            },
-            None => (learn::dir(), None),
-        };
-        let mut lessons = learn::load(&dir);
-        if lessons.len() >= learn::MAX_LESSONS {
-            out(&format!("{}there are {} lessons already, the most kept; /learn remove one first{}\n\n", red, lessons.len(), r));
-            return Step::Idle;
+        let root = self.project_root();
+        match flow::keep(&inp.ep, draft, &inp.question, &inp.feedback, &inp.model, root.as_deref()) {
+            Ok(k) => self.kept_line(&k, &draft.note),
+            Err(e) => out(&format!("{}{}{}\n", self.c(RED), e, self.c(RESET))),
         }
-        let id = learn::next_id_with(&lessons, if pid.is_some() { 'P' } else { 'L' });
-        let rec_id = learn::record_name(pid.as_deref(), &id);
-        let mut record = None;
-        let mut text_ok = draft.text_ok();
-        if draft.record_ok() {
-            let (cand, model) = (draft.candidate.clone().unwrap_or_default(), draft.jasosa.clone().unwrap_or_default());
-            let step = draft.place.as_ref().map(|p| p.step).unwrap_or(0);
-            match learn::server::save(&inp.ep, &cand, &rec_id) {
-                Ok(()) => record = Some(learn::Record { id: rec_id.clone(), model, step, action: if draft.both { "both".into() } else { "note".into() } }),
-                Err(e) => {
-                    out(&format!("{}the server did not save the note record: {}{}\n", red, e, r));
-                    if !text_ok {
-                        out(&format!("{}nothing saved{}\n\n", d, r));
-                        learn::log(&dir, "failed", vec![("error", Json::str(&e))]);
-                        return Step::Idle;
-                    }
-                }
-            }
-        } else {
-            text_ok = text_ok && draft.text_ok();
-        }
-        let lesson = learn::Lesson {
-            id: id.clone(),
-            created: crate::research::store::now_secs(),
-            note: draft.note.clone(),
-            keywords: draft.keywords.clone(),
-            prompt: inp.question.chars().take(learn::MAX_PROMPT).collect(),
-            feedback: inp.feedback.clone(),
-            model: inp.model.clone(),
-            record: record.clone(),
-            text_ok,
-        };
-        lessons.push(lesson);
-        if let Err(e) = learn::save(&dir, &lessons) {
-            out(&format!("{}could not write {}: {}{}\n\n", red, dir.join("lessons.json").display(), e, r));
-            return Step::Idle;
-        }
-        let layers = match (record.is_some(), text_ok) {
-            (true, true) => "note record + text",
-            (true, false) => "note record",
-            _ => "text",
-        };
-        learn::log(
-            &dir,
-            "saved",
-            vec![("id", Json::str(&id)), ("note", Json::str(&draft.note)), ("layers", Json::str(layers)), ("step", record.as_ref().map(|x| Json::Num(x.step as f64)).unwrap_or(Json::Null))],
-        );
-        let whose = if pid.is_some() { ", this project only" } else { "" };
-        out(&format!("{}Saved {} ({}{}): {}{}\n\n", d, id, layers, whose, draft.note, r));
+        out("\n");
         Step::Idle
+    }
+
+    fn kept_line(&self, k: &flow::Kept, note: &str) {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        if let Some(w) = &k.warning {
+            out(&format!("{}{}{}\n", red, w, r));
+        }
+        let whose = if k.project { ", this project only" } else { "" };
+        out(&format!("{}Saved {} ({}{}): {}{}\n", d, k.id, k.layers, whose, note, r));
     }
 
     fn learn_command(&mut self, a: LearnArg) {
@@ -2739,6 +2706,8 @@ enum Step {
     InitReview(Box<InitPending>),  // AGENTS.md and notes, waiting for y, e or n
     InitAsk(Box<InitPending>),     // the line being typed answers one of /init's questions
     InitCheck(Box<InitPending>),   // waiting for the user's yes to run a build or test command
+    Probing(Learning),             // /init's project lessons running on their own thread
+    ProbeReview(Box<ProbeDone>),   // the line being typed picks the project lessons to save
     Quit,
 }
 

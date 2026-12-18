@@ -2,7 +2,7 @@
 // the code could not answer. The work itself is in src/init/.
 
 use super::*;
-use crate::init::{self, scan, steps, InitArg, Wrote};
+use crate::init::{self, probe, scan, steps, InitArg, Wrote};
 use crate::research::steps::CANCELLED;
 
 // what the /init thread sends back
@@ -24,6 +24,27 @@ pub(super) struct InitPending {
     pub ci: usize,               // the next one
     pub checked: Vec<String>,    // their result lines, for the notes
     pub run_all: bool,           // "a": the rest run without asking
+}
+
+// what the project-lessons thread sends back: the probes tried, and the drafts of the wrong answers
+pub(super) struct ProbeDone {
+    pub root: PathBuf,
+    pub model: String,
+    pub total: usize, // probes written
+    pub tried: Vec<probe::Tried>,
+    pub stopped: bool,
+    pub error: Option<String>, // the probes could not be written
+}
+
+// what the probes are written from: the root, AGENTS.md and the notes as saved (with the answers)
+pub(super) struct ProbeInput {
+    root: PathBuf,
+    agents: String,
+    notes: String,
+}
+
+fn probe_input(p: &InitPending) -> ProbeInput {
+    ProbeInput { root: p.done.root.clone(), agents: p.draft.agents.clone(), notes: init::add_answers(&p.draft.notes, &p.answers) }
 }
 
 pub(super) const UNCHANGED: &str = "unchanged";
@@ -297,7 +318,7 @@ impl Repl {
     }
 
     // the answer to the review, or to a question
-    pub(super) fn init_line(&mut self, s: Step, line: &str) -> Step {
+    pub(super) fn init_line(&mut self, s: Step, line: &str, tx: &Sender<Ev>) -> Step {
         let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
         match s {
             Step::InitReview(mut p) => {
@@ -343,7 +364,7 @@ impl Repl {
                 }
                 if p.draft.questions.is_empty() {
                     out("\n");
-                    return Step::Idle;
+                    return self.probe_start(probe_input(&p), tx);
                 }
                 self.init_ask(&p);
                 Step::InitAsk(p)
@@ -356,7 +377,9 @@ impl Repl {
                     self.init_ask(&p);
                     return Step::InitAsk(p);
                 }
-                self.init_answers(*p)
+                let what = probe_input(&p);
+                self.init_answers(*p);
+                self.probe_start(what, tx)
             }
             other => other,
         }
@@ -383,6 +406,157 @@ impl Repl {
         if !p.drafts_only {
             let when = self.project_now();
             out(&format!("{}{}{}\n", d, when, r));
+        }
+        out("\n");
+        Step::Idle
+    }
+
+    // ---- project lessons from /init's questions ----
+
+    // With /learn on: probes written from AGENTS.md and the notes, each asked as a chat request
+    // without AGENTS.md (the chat's thinking level), judged against its fact with thinking off; each
+    // wrong answer goes through @learn's flow as a correction (feedback = the fact, kept for the project)
+    pub(super) fn probe_start(&mut self, what: ProbeInput, tx: &Sender<Ev>) -> Step {
+        if !self.sw.learn {
+            return Step::Idle;
+        }
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        out(&format!("{}project lessons: asking what the model knows without AGENTS.md · ctrl+c stops and keeps what is done{}\n", d, r));
+        let name = what.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| what.root.display().to_string());
+        // the chat's system message for this project, without AGENTS.md: the root and the notes
+        let (notes, notes_cut) = project::cut(&what.notes, project::NOTES_MAX);
+        let bare = Project { root: what.root.clone(), id: String::new(), agents: None, agents_cut: false, notes: notes.trim().to_string(), notes_cut };
+        let system = system_text(SYSTEM, &bare.block());
+        let judge_effort = if self.model.efforts.iter().any(|e| e == "none") { Some("none".to_string()) } else { None };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let base = flow::Input {
+            ep: self.ep.clone(),
+            model: self.model.id.clone(),
+            judge_effort,
+            effort: self.effort.clone(),
+            req: Json::Null,
+            question: String::new(),
+            thinking: String::new(),
+            answer: String::new(),
+            feedback: String::new(),
+            both: false,
+            jasosa: self.jasosa.clone(),
+            notes_on: self.sw.learn_notes,
+            text_on: self.sw.learn_text,
+            saved: self.lessons_all(),
+            note: None,
+            project: Some(name.clone()),
+            scope: Some(true),
+            cancel: cancel.clone(),
+        };
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let t2 = tx.clone();
+            let (root, model) = (what.root.clone(), base.model.clone());
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let say = |s: &str| {
+                    let _ = t2.send(Ev::InitSay(s.to_string()));
+                };
+                say("writing questions from AGENTS.md and the notes");
+                let mut brain = Engine { ep: base.ep.clone(), model: base.model.clone(), effort: base.effort.clone(), tap: None };
+                let probes = match probe::write(&mut brain, &name, &what.agents, &what.notes, &base.cancel) {
+                    Ok(p) => p,
+                    Err(e) if e == CANCELLED => return (0, vec![], true, None),
+                    Err(e) => return (0, vec![], false, Some(e)),
+                };
+                let req_for = |p: &probe::Probe| probe::answer_request(&base.model, &system, &p.q, base.effort.as_deref());
+                let (tried, stopped) = probe::run(
+                    &probes,
+                    &base.cancel,
+                    say,
+                    |p| {
+                        let r = learn::server::ask(&base.ep, &req_for(p), None, base.cancel.clone())?;
+                        Ok(probe::Asked { thinking: r.reasoning, answer: r.content })
+                    },
+                    |p, a| {
+                        let shown = if a.answer.trim().is_empty() { &a.thinking } else { &a.answer };
+                        let req = api::chat_request(&base.model, &probe::judge_request(&p.q, &p.fact, shown), base.judge_effort.as_deref());
+                        let v = learn::server::ask(&base.ep, &req, None, base.cancel.clone())?;
+                        probe::verdict(if v.content.trim().is_empty() { &v.reasoning } else { &v.content })
+                    },
+                    |i, p, a| {
+                        let mut inp = base.clone();
+                        inp.req = req_for(p);
+                        inp.question = p.q.clone();
+                        inp.thinking = a.thinking.clone();
+                        inp.answer = a.answer.clone();
+                        inp.feedback = p.fact.clone();
+                        flow::run(&inp, |s| say(&format!("question {} · {}", i + 1, s)))
+                    },
+                );
+                (probes.len(), tried, stopped, None)
+            }))
+            .unwrap_or_else(|_| (0, vec![], false, Some("the project lessons crashed".into())));
+            let _ = tx.send(Ev::ProbeEnd(Box::new(ProbeDone { root, model, total: res.0, tried: res.1, stopped: res.2, error: res.3 })));
+        });
+        Step::Probing(Learning { cancel, started: Instant::now(), phase: String::new() })
+    }
+
+    pub(super) fn probe_done(&mut self, l: Learning, done: ProbeDone) -> Step {
+        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        if self.tty && !l.phase.is_empty() {
+            out("\n");
+        }
+        if let Some(e) = &done.error {
+            init::log(&done.root, "probes failed", vec![("error", Json::str(e))]);
+            out(&format!("{}project lessons: {}{}\n\n", red, e, r));
+            return Step::Idle;
+        }
+        let wrong = done.tried.iter().filter(|t| matches!(t.verdict, probe::Verdict::Fail(_))).count();
+        let drafts = probe::savable(&done.tried);
+        init::log(
+            &done.root,
+            "probed",
+            vec![("questions", Json::Num(done.total as f64)), ("asked", Json::Num(done.tried.len() as f64)), ("wrong", Json::Num(wrong as f64)), ("drafts", Json::Num(drafts.len() as f64)), ("stopped", Json::Bool(done.stopped))],
+        );
+        if done.total == 0 {
+            let why = if done.stopped { "stopped before any question" } else { "the model wrote no questions" };
+            out(&format!("{}project lessons: {}{}\n\n", d, why, r));
+            return Step::Idle;
+        }
+        for (i, line) in probe::review_lines(&done.tried, done.total, done.stopped).iter().enumerate() {
+            if i == 0 {
+                out(&format!("{}{}{}\n", b, line, r));
+            } else {
+                out(&format!("{}\n", line));
+            }
+        }
+        if drafts.is_empty() {
+            out(&format!("{}no project lesson to save{}\n\n", d, r));
+            return Step::Idle;
+        }
+        out(&format!("{}{}{}\n", b, probe::QUESTION, r));
+        Step::ProbeReview(Box::new(done))
+    }
+
+    // the answer to the review: all, some by number, or none
+    pub(super) fn probe_line(&mut self, done: Box<ProbeDone>, line: &str) -> Step {
+        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        let drafts = probe::savable(&done.tried);
+        let chosen = match probe::pick(line, drafts.len()) {
+            Some(v) => v,
+            None => {
+                out(&format!("{}{}{}\n", b, probe::QUESTION, r));
+                return Step::ProbeReview(done);
+            }
+        };
+        if chosen.is_empty() {
+            out(&format!("{}no project lesson saved{}\n\n", d, r));
+            return Step::Idle;
+        }
+        for k in chosen {
+            let t = &done.tried[drafts[k]];
+            if let Some(Ok(dr)) = &t.lesson {
+                match flow::keep(&self.ep, dr, &t.probe.q, &t.probe.fact, &done.model, Some(&done.root)) {
+                    Ok(kept) => self.kept_line(&kept, &dr.note),
+                    Err(e) => out(&format!("{}{}: {}{}\n", red, k + 1, e, r)),
+                }
+            }
         }
         out("\n");
         Step::Idle

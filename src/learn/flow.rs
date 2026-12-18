@@ -221,3 +221,77 @@ fn record_layer(inp: &Input, ctx: &Ctx, d: &mut Draft, say: &mut impl FnMut(&str
     say("checking the note record");
     Ok(Outcome::Done(check::record(ctx, &inp.req, &cand.id, &inp.question, &inp.feedback)?))
 }
+
+// ---- saving ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub id: String,
+    pub layers: &'static str,    // "note record + text", "note record" or "text"
+    pub project: bool,           // kept for the project only (P1...)
+    pub warning: Option<String>, // the record failed but the text lesson was saved
+}
+
+// Saves the layers of a draft that passed: the record on the server, the lesson in lessons.json.
+// A project lesson (scope_project, with the project's root) goes to <project>/.hurairah/lessons as
+// P1..., named on the server with the project's id so it never meets another project's P1. @learn's
+// review and /init's project lessons both save here.
+pub fn keep(ep: &Endpoint, d: &Draft, question: &str, feedback: &str, model: &str, root: Option<&std::path::Path>) -> Result<Kept, String> {
+    let here = if d.scope_project { root } else { None };
+    let (dir, pid) = match here {
+        Some(r) => match crate::project::ensure(r) {
+            Ok(pid) => (super::project_dir(r), Some(pid)),
+            Err(e) => return Err(format!("could not make {}: {}", crate::project::dir(r).display(), e)),
+        },
+        None => (super::dir(), None),
+    };
+    let mut lessons = super::load(&dir);
+    if lessons.len() >= super::MAX_LESSONS {
+        return Err(format!("there are {} lessons already, the most kept; /learn remove one first", lessons.len()));
+    }
+    let id = super::next_id_with(&lessons, if pid.is_some() { 'P' } else { 'L' });
+    let rec_id = super::record_name(pid.as_deref(), &id);
+    let mut record = None;
+    let mut warning = None;
+    let text_ok = d.text_ok();
+    if d.record_ok() {
+        let (cand, jas) = (d.candidate.clone().unwrap_or_default(), d.jasosa.clone().unwrap_or_default());
+        let step = d.place.as_ref().map(|p| p.step).unwrap_or(0);
+        match server::save(ep, &cand, &rec_id) {
+            Ok(()) => record = Some(super::Record { id: rec_id.clone(), model: jas, step, action: if d.both { "both".into() } else { "note".into() } }),
+            Err(e) => {
+                if !text_ok {
+                    super::log(&dir, "failed", vec![("error", Json::str(&e))]);
+                    return Err(format!("the server did not save the note record: {}; nothing saved", e));
+                }
+                warning = Some(format!("the server did not save the note record: {}", e));
+            }
+        }
+    }
+    if record.is_none() && !text_ok {
+        return Err("no check passed; nothing saved".into());
+    }
+    lessons.push(Lesson {
+        id: id.clone(),
+        created: crate::research::store::now_secs(),
+        note: d.note.clone(),
+        keywords: d.keywords.clone(),
+        prompt: question.chars().take(super::MAX_PROMPT).collect(),
+        feedback: feedback.chars().take(super::MAX_FEEDBACK).collect(),
+        model: model.to_string(),
+        record: record.clone(),
+        text_ok,
+    });
+    super::save(&dir, &lessons).map_err(|e| format!("could not write {}: {}", dir.join("lessons.json").display(), e))?;
+    let layers = match (record.is_some(), text_ok) {
+        (true, true) => "note record + text",
+        (true, false) => "note record",
+        _ => "text",
+    };
+    super::log(
+        &dir,
+        "saved",
+        vec![("id", Json::str(&id)), ("note", Json::str(&d.note)), ("layers", Json::str(layers)), ("step", record.as_ref().map(|x| Json::Num(x.step as f64)).unwrap_or(Json::Null))],
+    );
+    Ok(Kept { id, layers, project: pid.is_some(), warning })
+}

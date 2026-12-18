@@ -111,6 +111,13 @@ pub fn review_lines(d: &Draft) -> Vec<String> {
     if d.both {
         v.push("  +penalty: the record also pushes the model away from that token".to_string());
     }
+    v.extend(check_lines(d));
+    v
+}
+
+// what each check found: the note record, the regression set, the text lesson
+pub fn check_lines(d: &Draft) -> Vec<String> {
+    let mut v = Vec::new();
     v.extend(layer_line("note record", &d.record));
     match &d.regress {
         Outcome::Done(r) if r.changed.is_empty() => v.push(format!("  regression: {}/{} answers the same", r.total, r.total)),
