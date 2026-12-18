@@ -52,7 +52,13 @@ fn fake() -> (u16, Seen) {
                 ("GET", p) if p.starts_with("/search") => http("200 OK", "application/json", r#"{"results":[]}"#),
                 ("POST", "/v1/chat/completions") => {
                     if body.contains("Plan the next round of learning this topic") {
-                        sse_text(r#"{"subtopics":[{"name":"spawning","known":1,"question":"how does spawn work"}],"keywords":["tokio"]}"#)
+                        // after 12 plans the model finds nothing left, so an endless "yes" still ends
+                        let plans = s2.lock().unwrap().iter().filter(|r| r.contains("Plan the next round of learning this topic")).count();
+                        if plans > 12 {
+                            sse_text(r#"{"subtopics":[]}"#)
+                        } else {
+                            sse_text(r#"{"subtopics":[{"name":"spawning","known":1,"question":"how does spawn work"}],"keywords":["tokio"]}"#)
+                        }
                     } else {
                         sse_text("hello back")
                     }
@@ -160,4 +166,15 @@ fn a_matching_message_gets_the_verified_lines_of_the_guide() {
     let chat = seen.lock().unwrap().iter().find(|r| r.contains("how do I spawn in tokio?")).cloned().unwrap();
     assert!(chat.contains("What was learned about tokio (verified claims only):\\nspawning:\\n- spawn returns a JoinHandle"), "{}", chat);
     assert!(!chat.contains("spawn needs a runtime"), "{}", chat);
+}
+
+#[test]
+fn auto_approval_answers_keep_going_yes() {
+    let (port, _) = fake();
+    let b = base("approval");
+    let home = b.join("home");
+    // no answer is piped for "keep going?": with /approval on it goes on by itself; the input closing ends the run
+    let out = run(port, &home, &home, "/approval on\n@learn +topic tokio runtime\n");
+    assert!(out.contains("keeping going (auto approval"), "{}", out);
+    assert!(!out.contains("keep going? [y/N]"), "{}", out);
 }

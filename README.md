@@ -43,7 +43,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
-  build checks and a topic's test programs all run without asking. `/command off` still takes the tool away.
+  build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
+  (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
 - `/learn`: lessons from your corrections and topics learned in depth (`/learn on|off`, `/learn list`,

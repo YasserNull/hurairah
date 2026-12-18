@@ -27,6 +27,7 @@ struct RealIo {
     cfg: Config,       // research runs start from it
     notes: String,
     system: String, // the quiz's chat requests: include/system.txt and the notes
+    approval: bool, // /approval on: "keep going?" is answered yes
 }
 
 impl RealIo {
@@ -114,6 +115,10 @@ impl topic::Io for RealIo {
     }
 
     fn keep_going(&mut self) -> bool {
+        if self.approval {
+            self.say("3 rounds found nothing new: keeping going (auto approval; ctrl+c stops)");
+            return true;
+        }
         self.ask_user("3 rounds found nothing new: keep going? [y/N]", false)
     }
 }
@@ -197,7 +202,7 @@ impl Repl {
             scope: None,
             cancel: cancel.clone(),
         };
-        let io = RealIo { tx: tx.clone(), system: system_text(SYSTEM, &notes), base, cfg, notes: notes.clone() };
+        let io = RealIo { tx: tx.clone(), system: system_text(SYSTEM, &notes), base, cfg, notes: notes.clone(), approval: self.sw.approval };
         // auto approval: the test programs run without asking (/command off still runs none)
         let command = if self.sw.approval && self.sw.command != CommandMode::Off { CommandMode::Auto } else { self.sw.command };
         let tx = tx.clone();
