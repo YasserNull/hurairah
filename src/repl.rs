@@ -718,6 +718,8 @@ pub struct Repl {
     call_n: usize,            // tool calls in this chat, for their ids
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
+    spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
+    spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
@@ -1008,6 +1010,8 @@ impl Repl {
             call_n: 0,
             queue: VecDeque::new(),
             turn_calls: 0,
+            spy_calls: 0,
+            spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
             prompt_used: 0,
             last_req: None,
@@ -1051,6 +1055,8 @@ impl Repl {
         self.commands_ok = false;
         self.queue.clear();
         self.turn_calls = 0;
+        self.spy_calls = 0;
+        *self.spy.lock().unwrap() = learn::spy::Spy::default();
         self.todo.clear();
         self.prompt_used = 0;
         self.last_req = None;
@@ -1699,6 +1705,7 @@ impl Repl {
         self.messages.push(m);
         self.queue.clear();
         self.turn_calls = 0;
+        self.spy_calls = 0;
         Step::Answering(self.ask(tx.clone()))
     }
 
@@ -2761,8 +2768,17 @@ impl Repl {
                 Some(c) => c,
                 None => return Step::Answering(self.ask(tx.clone())),
             };
-            self.turn_calls += 1;
             let name = call.name.clone();
+            if name == "jasosa" {
+                self.spy_calls += 1;
+                if self.spy_calls > learn::spy::MAX_CALLS {
+                    self.tool_line(&format!("jasosa not run · {} jasosa calls for one message is the most", learn::spy::MAX_CALLS));
+                    self.add_result(&call, &format!("not run: {} jasosa calls for one message is the most. Tell the user how far you got.", learn::spy::MAX_CALLS));
+                    continue;
+                }
+            } else {
+                self.turn_calls += 1;
+            }
             if self.turn_calls > tools::MAX_CALLS {
                 self.tool_line(&format!("{} not run · {} tool calls for one message is the most", name, tools::MAX_CALLS));
                 self.add_result(&call, &format!("not run: {} tool calls for one message is the most. Answer now with what you have.", tools::MAX_CALLS));
@@ -2817,6 +2833,28 @@ impl Repl {
                         return Step::Confirm(call);
                     }
                     return self.start_command(call, cmd, tx);
+                }
+                "jasosa" => {
+                    let action = call.arg("action").unwrap_or_default();
+                    if action.trim() == "save" {
+                        if let Err(e) = learn::spy::savable(&self.spy, &call.json().and_then(|v| v.get("candidate").and_then(Json::as_str).map(|s| s.to_string()))) {
+                            self.tool_line(&format!("Jasosa save · {}", e));
+                            self.add_result(&call, &format!("not saved: {}", e));
+                            continue;
+                        }
+                        if !self.sw.approval {
+                            if !self.tty {
+                                self.tool_line("Jasosa did not save · no terminal to ask in (/approval on saves without asking)");
+                                self.add_result(&call, "not saved: the user could not be asked. They can allow it with /approval on.");
+                                continue;
+                            }
+                            let note = call.json().and_then(|v| v.get("candidate").and_then(Json::as_str).map(|s| s.to_string())).unwrap_or_default();
+                            let n = self.spy.lock().unwrap().cands.iter().find(|c| c.id == note).map(|c| c.note.clone()).unwrap_or_default();
+                            self.show_choice(&format!("{}save this note as a lesson?{} {}", self.c(BOLD), r, n), &SAVE_CHOICES);
+                            return Step::Confirm(call);
+                        }
+                    }
+                    return self.start_spy(call, tx);
                 }
                 "search" => {
                     let q = match call.arg("query") {
@@ -2884,6 +2922,43 @@ impl Repl {
             let (text, line) = match tools::command::run(&cmd, Duration::from_secs(60), &c) {
                 Ok(ran) => (ran.text(), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
                 Err(e) => (format!("could not run: {}", e), format!("Ran {} · failed: {}", cut(&cmd, 60), e)),
+            };
+            let _ = tx.send(Ev::ToolEnd(call2, text, line));
+        });
+        let t = ToolRun { call, what, started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Step::Tool(t)
+    }
+
+    // a jasosa call on its own thread: ask, note or save
+    fn start_spy(&mut self, call: Call, tx: &Sender<Ev>) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = learn::spy::Ctx {
+            ep: self.ep.clone(),
+            model: self.model.id.clone(),
+            jasosa: self.jasosa.clone().unwrap_or_default(),
+            effort: self.effort.clone(),
+            judge_effort: self.judge_effort(),
+            cancel: cancel.clone(),
+        };
+        let saved: Vec<(String, String)> = self.lessons_all().into_iter().filter(|l| !l.prompt.trim().is_empty()).map(|l| (l.id, l.prompt)).collect();
+        let (tx, call2, spy) = (tx.clone(), call.clone(), self.spy.clone());
+        let v = call.json().unwrap_or(Json::Null);
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str().map(|s| s.to_string()).or_else(|| x.as_f64().map(|n| n.to_string())));
+        let step = v.get("step").and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))).filter(|n| *n >= 0.0).map(|n| n as u64);
+        let action = s("action").unwrap_or_default().trim().to_lowercase();
+        let (prompt, answer, trace, note, cand, words) = (s("prompt"), s("answer"), s("trace"), s("note"), s("candidate"), s("keywords"));
+        let what = format!("jasosa {}", action);
+        thread::spawn(move || {
+            let r = match action.as_str() {
+                "ask" => learn::spy::ask(&spy, &c, &prompt, &answer),
+                "note" => learn::spy::note(&spy, &c, &trace, step, &note),
+                "save" => learn::spy::save(&spy, &c, &cand, &words, &saved),
+                _ => Err("action must be ask, note or save".into()),
+            };
+            let (text, line) = match r {
+                Ok(x) => x,
+                Err(e) => (format!("could not: {}", e), format!("Jasosa {} · {}", action, cut(&e, 100))),
             };
             let _ = tx.send(Ev::ToolEnd(call2, text, line));
         });
@@ -2964,7 +3039,40 @@ impl Repl {
         out(&format!("\x1b[{}A\r\x1b[J{}  {}{}\n", opts.len() - 1, self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
     }
 
+    // a key while a jasosa save waits for a yes
+    fn spy_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
+        let k = self.move_choice(k, &SAVE_CHOICES)?;
+        match k {
+            Key::Char('y') | Key::Char('Y') => {
+                self.end_choice(&SAVE_CHOICES, 0);
+                Some(self.start_spy(call, tx))
+            }
+            Key::Char('n') | Key::Char('N') => {
+                self.end_choice(&SAVE_CHOICES, 1);
+                self.tool_line("Jasosa did not save · you declined");
+                self.add_result(&call, "not saved: the user declined");
+                Some(self.next_call(tx))
+            }
+            Key::CtrlC => {
+                self.end_choice(&SAVE_CHOICES, 1);
+                self.tool_line("Jasosa did not save · stopped");
+                self.add_result(&call, "the user stopped this");
+                for c in std::mem::take(&mut self.queue) {
+                    self.add_result(&c, "not run: the user stopped");
+                }
+                self.messages.push(msg("assistant", "(stopped)"));
+                self.save();
+                out("\n");
+                Some(Step::Idle)
+            }
+            _ => None,
+        }
+    }
+
     fn confirm_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
+        if call.name == "jasosa" {
+            return self.spy_key(k, call, tx);
+        }
         let cmd = call.arg("cmd").unwrap_or_default();
         let k = match self.move_choice(k, &RUN_CHOICES) {
             Some(k) => k,
@@ -3059,6 +3167,7 @@ fn spawn_input(tx: Sender<Ev>, tty: bool) {
 
 // The rows of an approval question, drawn like the / menu: a name and what it does. Enter takes the
 // highlighted one; the first letter takes one at once.
+pub const SAVE_CHOICES: [(&str, &str); 2] = [("Yes", "save it as a lesson"), ("No", "do not save it")];
 pub const RUN_CHOICES: [(&str, &str); 3] = [("Yes", "run it"), ("No", "do not run it"), ("Always", "yes for the rest of this chat")];
 pub const CHECK_CHOICES: [(&str, &str); 3] = [("Yes", "run this check"), ("No", "skip it"), ("All", "yes for all the checks")];
 

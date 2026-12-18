@@ -16,7 +16,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 4] = ["search", "command", "research", "todo"];
+pub const NAMES: [&str; 5] = ["search", "command", "research", "todo", "jasosa"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +107,19 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
         ),
+        "jasosa" => (
+            "Fix your own answer with note records (jasosa), for a question whose right answer the user gave. Only this tool, in steps: action \"ask\" with prompt (the question) and answer (the right answer) runs you fresh on the question and gives your answer, whether it is right, a trace and your thinking by step. Action \"note\" with trace, step and note puts the note into that thinking at that step, runs again and gives the new answer: the note is one short line of plain English (ASCII) on how to think at that point, never the answer itself or a clue that names it. Find the step where the thinking went wrong and try again with other steps or notes until the answer is right. Then action \"save\" with candidate and keywords (2 to 6 words for this kind of question, comma separated) keeps it as a lesson; the user is asked first.",
+            vec![
+                ("action", "string", "ask, note or save"),
+                ("prompt", "string?", "ask: the question, as the user gave it"),
+                ("answer", "string?", "ask: the right answer the user gave"),
+                ("trace", "string?", "note: the trace from ask"),
+                ("step", "integer?", "note: the step where the note goes in"),
+                ("note", "string?", "note: the note, plain English, under 40 tokens"),
+                ("candidate", "string?", "save: the candidate from note"),
+                ("keywords", "string?", "save: 2 to 6 words, comma separated"),
+            ],
+        ),
         _ => ("", vec![]),
     }
 }
@@ -119,8 +132,13 @@ pub fn defs(sw: &Switches) -> Json {
         let mut props = Vec::new();
         let mut req = Vec::new();
         for (a, t, d) in &args {
+            // a type ending in ? is an argument only some calls take
+            let (t, needed) = match t.strip_suffix('?') {
+                Some(t) => (t, false),
+                None => (*t, true),
+            };
             let mut p = vec![("type", Json::str(t)), ("description", Json::str(d))];
-            if *t == "array" {
+            if t == "array" {
                 let item = Json::obj(vec![
                     ("type", Json::str("object")),
                     ("properties", Json::obj(vec![("text", Json::obj(vec![("type", Json::str("string"))])), ("done", Json::obj(vec![("type", Json::str("boolean"))]))])),
@@ -129,7 +147,9 @@ pub fn defs(sw: &Switches) -> Json {
                 p.push(("items", item));
             }
             props.push((*a, Json::obj(p)));
-            req.push(Json::str(a));
+            if needed {
+                req.push(Json::str(a));
+            }
         }
         let params = Json::obj(vec![("type", Json::str("object")), ("properties", Json::obj(props)), ("required", Json::Arr(req))]);
         let f = Json::obj(vec![("name", Json::str(name)), ("description", Json::str(desc)), ("parameters", params)]);

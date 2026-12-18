@@ -79,8 +79,18 @@ The model has four tools and calls them itself when a request needs them; you do
   question, so a command only runs with `/command auto`.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.
 - `todo`: the model's own to-do list for a request with several steps, printed as it changes.
+- `jasosa` (only where the engine takes note records, BadPolyStrata with jasosa; `/jasosa on|off`): the model fixes
+  its own answer with note records and nothing else. Give it a question and its right answer, e.g.
+  `use only @jasosa so that you answer this right: "..." The right answer: ...`. The model then calls, by itself:
+  `ask` (a fresh run on the question, with no chat and no saved lessons: its answer, whether it is right, and its
+  thinking one sentence a line, each with the step it starts at), `note` (a short note put into that thinking at a
+  step it picks, as a note record that is not saved; the run again, and the new answer) as many times as it takes,
+  then `save` (the regression set first; a changed answer keeps it out; then a lesson, L1...). A note may not give
+  the answer away: one that holds it is refused, and so is one a judge says names it in any wording, so the record
+  is about how to think. Saving asks first (a list like the `/` menu; `/approval on` saves without asking; with no
+  terminal and approval off nothing is saved). Its calls are counted apart: at most 24 per message.
 
-`@search`, `@command` and `@research` in a message point the model at a tool (the message is sent as typed);
+`@search`, `@command`, `@research` and `@jasosa` in a message point the model at a tool (the message is sent as typed);
 typing `@` shows them, greyed when off. A tool that is off is not offered, and the model is told it exists and how
 to turn it on, so `@search what is llm` with search off gets an answer saying so.
 

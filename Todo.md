@@ -10,6 +10,7 @@ How it works for the user is in README.md, under Projects, Lessons and Topics.
 - `0705f42` init: the model reads the project and drafts `AGENTS.md` and notes.
 - `9d8730a` init: `/init` in the REPL, with a review, questions and refresh.
 - `add5b06` init: check the build and test commands before the review.
+- learn: `@jasosa`, the model fixes its answer by itself with note records (`src/learn/spy.rs`).
 - settings: `/jasosa on|off`, grey where the engine has no note records.
 - learn: `@learn` asks inside the whole chat with a temporary message (not on the last reply only); covers every reply in the chat; the message is a plain one, without the thinking.
 - `b48af74` learn: lessons kept for one project (P1...), and the chat names its records.
