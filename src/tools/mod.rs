@@ -75,6 +75,7 @@ fn on(sw: &Switches, name: &str) -> bool {
         "command" => sw.command.on(),
         "research" => sw.research,
         "todo" => sw.todo,
+        "jasosa" => sw.jasosa && sw.jasosa_here,
         _ => false,
     }
 }
@@ -140,7 +141,8 @@ pub fn defs(sw: &Switches) -> Json {
 // the part of the system prompt about tools: which are on, which are off, and in text mode how to call
 pub fn system_note(sw: &Switches, mode: Mode) -> String {
     let ons: Vec<&str> = NAMES.iter().copied().filter(|n| on(sw, n)).collect();
-    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n)).collect();
+    // jasosa on a server without note records is not a tool that is off: it is not there
+    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n) && (*n != "jasosa" || sw.jasosa_here)).collect();
     let mut s = String::new();
     if !ons.is_empty() {
         s.push_str("You have tools and you call them yourself whenever the request needs them, without asking first. ");

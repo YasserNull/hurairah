@@ -411,3 +411,13 @@ fn the_lesson_is_asked_in_the_whole_chat_and_about_the_reply_it_quotes() {
     let chat2 = g.iter().filter(|(_, p, b)| p == "/v1/chat/completions" && b.contains("\"stream\":true")).count();
     assert_eq!(chat2, 2, "no third chat request: the question is not a chat turn");
 }
+
+#[test]
+fn jasosa_switch_is_kept_where_the_engine_has_it() {
+    let (port, _seen) = fake(true, true);
+    let h = home("jasosa-switch");
+    let out = run(port, &h, "/jasosa\n/jasosa on\n/jasosa off\n");
+    assert!(out.contains("@jasosa off") && out.contains("@jasosa on: write @jasosa"), "{}", out);
+    let set = std::fs::read_to_string(h.join("settings")).unwrap();
+    assert!(set.contains("jasosa off"), "{}", set);
+}

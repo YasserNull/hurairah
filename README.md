@@ -45,6 +45,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
+- `/jasosa on|off`: the `@jasosa` tool, on by default. Grey in the menu (and it says why) when the engine takes
+  no note records (BadPolyStrata with jasosa); there the tool is not offered at all.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
 - `/learn`: lessons from your corrections and topics learned in depth (`/learn on|off`, `/learn list`,

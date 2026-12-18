@@ -280,3 +280,18 @@ fn auto_approval_runs_commands_without_asking_and_off_asks_again() {
     let _ = run(port, "/approval on\n/command off\nrun it\n");
     assert!(!got.lock().unwrap()[0].contains(r#""name":"command""#));
 }
+
+#[test]
+fn jasosa_is_grey_where_the_engine_has_no_note_records() {
+    // this server has no strata_jasosa: /jasosa says why, and the tool is neither offered nor named as off
+    let (port, got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        sse(&[content("hi"), done("stop")])
+    }));
+    let out = run(port, "/jasosa on\nhello\n");
+    assert!(out.contains("takes no note records"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(!got[0].contains("jasosa"), "{}", got[0]);
+}

@@ -74,10 +74,14 @@ pub fn todo_line(l: &str, color: bool) -> String {
     }
 }
 
-const MENTIONS: [(&str, &str); 4] = [
+// why /jasosa and @jasosa are grey
+const NO_JASOSA: &str = "this engine takes no note records (BadPolyStrata with jasosa), so @jasosa cannot run here";
+
+const MENTIONS: [(&str, &str); 5] = [
     ("@search", "search the web for this"),
     ("@command", "run a shell command for this"),
     ("@research", "deep web research on this"),
+    ("@jasosa", "give a question and its right answer: the model fixes itself with note records"),
     ("@learn", "teach the model: what its last answer got wrong (+fix), or a topic to learn (+topic)"),
 ];
 
@@ -199,6 +203,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
+    all.push(item("/jasosa", "toggle @jasosa: the model fixes itself with note records", true));
     // the Repl puts whether notes are on in this line (notes_desc)
     all.push(item("/notes", "toggle notes (Notes.md during research)", true));
     all.push(item("/learn", "lessons from your corrections: list, remove, on/off", false));
@@ -221,6 +226,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
         "/learn" => {
             return Some(if sw.learn {
                 format!("lessons are on (text {}, notes {}); list, remove, on/off", if sw.learn_text { "on" } else { "off" }, if sw.learn_notes { "on" } else { "off" })
@@ -270,6 +276,7 @@ pub enum Command {
     Cmd(Option<CommandMode>), // None: toggle between off and ask
     Approval(Option<bool>),   // None: toggle
     Todo(Option<bool>),       // None: toggle
+    Jasosa(Option<bool>),     // None: toggle
     Learn(LearnArg),
     Init(crate::init::InitArg),
     Research(ResearchArg),
@@ -325,6 +332,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(m) => Command::Cmd(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        "/jasosa" => match arg.as_deref().map(on_off) {
+            None => Command::Jasosa(None),
+            Some(Some(b)) => Command::Jasosa(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/approval" => match arg.as_deref().map(on_off) {
             None => Command::Approval(None),
@@ -1016,6 +1028,7 @@ impl Repl {
 
     // /props says whether the server takes note records (BadPolyStrata jasosa)
     pub fn jasosa(mut self, model: Option<String>) -> Repl {
+        self.sw.jasosa_here = model.is_some();
         self.jasosa = model;
         self
     }
@@ -1101,6 +1114,10 @@ impl Repl {
         for i in v.iter_mut() {
             if i.text == "/notes" {
                 i.desc = notes_desc(self.notes);
+            } else if (i.text == "/jasosa" || i.text == "@jasosa") && self.jasosa.is_none() {
+                // grey: Enter on /jasosa says why
+                i.enabled = false;
+                i.desc = NO_JASOSA.into();
             } else if let Some(d) = switch_desc(&i.text, &self.sw) {
                 i.desc = d;
             } else if i.text == "@learn" {
@@ -1759,6 +1776,16 @@ impl Repl {
                     CommandMode::Auto => "on and automatic: the model runs shell commands here without asking",
                 };
                 out(&format!("{}running commands {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Jasosa(on) => {
+                if self.jasosa.is_none() {
+                    out(&format!("{}{}{}\n", d, NO_JASOSA, r));
+                    return Step::Idle;
+                }
+                self.sw.jasosa = on.unwrap_or(!self.sw.jasosa);
+                let what = if self.sw.jasosa { "on: write @jasosa with a question and its right answer, and the model tries to fix itself with note records" } else { "off" };
+                out(&format!("{}@jasosa {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Approval(on) => {
