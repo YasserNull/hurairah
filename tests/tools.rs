@@ -1,7 +1,7 @@
 use hurairah::api::Delta;
 use hurairah::json::{self, Json};
 use hurairah::settings::{CommandMode, Switches};
-use hurairah::tools::{self, Call, Calls, Format, Mode, TextCalls};
+use hurairah::tools::{self, todo, Call, Calls, Format, Mode, TextCalls};
 
 fn all_on() -> Switches {
     Switches::default()
@@ -170,4 +170,14 @@ fn head_and_tail() {
     let s = "a".repeat(50) + &"b".repeat(50);
     let t = tools::head_tail(&s, 10);
     assert!(t.starts_with("aaaaaaaaaa\n[... 80 bytes") && t.ends_with("bbbbbbbbbb"));
+}
+
+#[test]
+fn todo_list() {
+    let a = json::parse(r#"{"items":[{"text":"search","done":true},{"text":"compare"},"answer"]}"#).unwrap();
+    let items = todo::parse(&a).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(todo::lines(&items), ["To-do (1/3 done)", "  ✓ search", "  ✱ compare", "  ○ answer"]);
+    assert_eq!(todo::result(&items), "to-do list saved: 3 steps, 2 still open");
+    assert!(todo::parse(&json::parse("{}").unwrap()).is_err());
 }
