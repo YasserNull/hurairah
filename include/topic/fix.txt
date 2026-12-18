@@ -1,0 +1,3 @@
+The test program below did not pass. Read its output. If the program is wrong, fix it; if the output shows the claim is false, keep the program as it is.
+- files: the program's files, whole, each "path" and "content".
+- run: the command, from the program's folder.

@@ -269,7 +269,7 @@ pub fn log(dir: &Path, event: &str, fields: Vec<(&str, Json)>) {
 // ---- the text layer ----
 
 // a keyword is found as a whole word: what is next to it is not a letter or digit
-fn has_word(text: &str, word: &str) -> bool {
+pub fn has_word(text: &str, word: &str) -> bool {
     let mut from = 0;
     while let Some(i) = text[from..].find(word) {
         let a = from + i;

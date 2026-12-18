@@ -15,7 +15,9 @@ use crate::session;
 use crate::project::{self, Project};
 
 mod init_ui;
+mod topic_ui;
 use init_ui::{InitDone, InitPending, ProbeDone};
+use topic_ui::{TopicDone, TopicRun};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use crate::learn::{self, flow, kind::{self as learn_kind, Kind}, ui::{self as learn_ui, LearnArg}};
@@ -488,6 +490,9 @@ enum Ev {
     InitEnd(Box<InitDone>),
     InitRan(Box<InitPending>, String), // a build or test command /init checked, and its result line
     ProbeEnd(Box<ProbeDone>),          // /init's project lessons: the questions tried and the drafts
+    TopicSay(String),                  // a topic being learned: what it is doing now
+    TopicAsk(String, bool, Sender<bool>), // a topic's question to the user (with its default); the answer goes back
+    TopicEnd(Box<TopicDone>),
 }
 
 // @learn running on its own thread
@@ -1238,13 +1243,19 @@ impl Repl {
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
-            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_)) {
+            let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
+            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_))) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
                     continue;
                 }
                 if input_closed {
+                    // a topic's question: no, and the run goes on to its end
+                    if let Step::Topic(t) = &mut busy {
+                        self.topic_answer(t, "n");
+                        continue;
+                    }
                     // nobody left to answer: nothing is saved (answers already given are kept)
                     match std::mem::replace(&mut busy, Step::Idle) {
                         Step::Review(b) | Step::EditNote(b) => self.learn_discard(&b.0, "no answer came"),
@@ -1314,6 +1325,25 @@ impl Repl {
                                     }
                                     continue;
                                 }
+                                Step::Topic(t) => {
+                                    if t.ask.is_some() {
+                                        let ans = match k {
+                                            Key::Cr | Key::Lf => "",
+                                            Key::Char('y') | Key::Char('Y') => "y",
+                                            Key::Char('n') | Key::Char('N') => "n",
+                                            Key::CtrlC => {
+                                                t.l.cancel.store(true, Ordering::Relaxed);
+                                                "n"
+                                            }
+                                            _ => continue,
+                                        };
+                                        out("\n");
+                                        self.topic_answer(t, ans);
+                                    } else if k == Key::CtrlC && !t.l.cancel.swap(true, Ordering::Relaxed) {
+                                        out(&format!("\r\x1b[2K{}· stopping…{}", DIM, RESET));
+                                    }
+                                    continue;
+                                }
                                 Step::Learning(l) | Step::Initing(l) | Step::Probing(l) => {
                                     if k == Key::CtrlC && !l.cancel.swap(true, Ordering::Relaxed) {
                                         out(&format!("\r\x1b[2K{}· stopping…{}", DIM, RESET));
@@ -1346,6 +1376,22 @@ impl Repl {
                                         screen.draw(&ed, &[]);
                                         busy = Step::InitAsk(p);
                                     }
+                                    Step::Idle => next = Some(Step::Idle),
+                                    s => busy = s,
+                                }
+                                continue;
+                            }
+                            if let Step::TopicAgain(_) | Step::TopicRemove(_) = &busy {
+                                let again = matches!(busy, Step::TopicAgain(_));
+                                let ans = match k {
+                                    Key::Cr | Key::Lf => if again { "y" } else { "n" },
+                                    Key::Char('y') | Key::Char('Y') => "y",
+                                    Key::Char('n') | Key::Char('N') | Key::CtrlC => "n",
+                                    _ => continue,
+                                };
+                                out("\n");
+                                let b = std::mem::replace(&mut busy, Step::Idle);
+                                match self.on_line(b, ans, &tx) {
                                     Step::Idle => next = Some(Step::Idle),
                                     s => busy = s,
                                 }
@@ -1525,6 +1571,23 @@ impl Repl {
                         next = Some(self.probe_done(l, *done));
                     }
                 }
+                Ev::TopicSay(say) => {
+                    if let Step::Topic(t) = &mut busy {
+                        self.learn_say(&mut t.l, &say);
+                    }
+                }
+                Ev::TopicAsk(q, default, reply) => {
+                    if let Step::Topic(t) = &mut busy {
+                        self.topic_ask(t, &q, default, reply);
+                    } else {
+                        let _ = reply.send(false);
+                    }
+                }
+                Ev::TopicEnd(td) => {
+                    if let Step::Topic(t) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.topic_done(t.l, *td));
+                    }
+                }
                 Ev::LearnKind(p, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.kind_done(l, *p, res, &tx));
@@ -1589,9 +1652,11 @@ impl Repl {
             None => line.to_string(),
         };
         let mut m = msg("user", &text);
-        if let Some(block) = self.lessons_for(line) {
+        // the lessons and a matching topic's verified lines go before the message (kept apart from it)
+        let blocks: Vec<String> = [self.lessons_for(line), self.topic_for(line)].into_iter().flatten().collect();
+        if !blocks.is_empty() {
             if let Json::Obj(kv) = &mut m {
-                kv.push(("lessons".to_string(), Json::str(&block)));
+                kv.push(("lessons".to_string(), Json::str(&blocks.join("\n"))));
             }
         }
         self.messages.push(m);
@@ -1682,7 +1747,7 @@ impl Repl {
                 out(&format!("{}deep research {}{}\n", d, what, r));
                 self.save_switches();
             }
-            Command::Learn(a) => self.learn_command(a),
+            Command::Learn(a) => return self.learn_command(a, _tx),
             Command::Init(a) => return self.init_command(a, _tx),
             Command::Research(ResearchArg::Text(q)) => {
                 out(&format!("{}/research only turns research on or off now; to research, write: @research {}{}\n", d, q, r));
@@ -1704,6 +1769,14 @@ impl Repl {
         match &self.jasosa {
             Some(j) if self.sw.learn && self.sw.learn_notes => learn::record_ids(&self.lessons_all(), j),
             _ => vec![],
+        }
+    }
+
+    // what research and topics get from the project: notes.md only (never AGENTS.md)
+    fn notes_block(&self) -> String {
+        match &self.project {
+            Some(p) if self.sw.project => p.notes_block(),
+            _ => String::new(),
         }
     }
 
@@ -1833,17 +1906,6 @@ impl Repl {
             Kind::Fix => self.learn_fix(text, both, tx),
             Kind::Topic => self.topic_start(text, tx),
         }
-    }
-
-    // a topic is learned by research learn mode, so it needs /research on
-    fn topic_start(&mut self, text: String, _tx: &Sender<Ev>) -> Step {
-        let (d, r) = (self.c(DIM), self.c(RESET));
-        if !self.sw.research {
-            out(&format!("{}learning a topic needs /research on; it is off, so nothing started{}\n\n", d, r));
-            return Step::Idle;
-        }
-        out(&format!("{}learning topics is not built yet: {}{}\n\n", d, text, r));
-        Step::Idle
     }
 
     // @learn as a correction: the last answer, the correction, and a thread that writes the note and checks it
@@ -1987,6 +2049,12 @@ impl Repl {
             Step::InitCheck(p) => self.init_check_line(p, line, tx),
             Step::ProbeReview(d) => self.probe_line(d, line),
             Step::LearnKind(p) => self.kind_line(*p, line, tx),
+            Step::TopicAgain(t) => self.topic_again_line(*t, line, tx),
+            Step::TopicRemove(t) => self.topic_remove_line(*t, line),
+            Step::Topic(mut t) => {
+                self.topic_answer(&mut t, line);
+                Step::Topic(t)
+            }
             Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line, tx),
             other => self.learn_line(other, line, tx),
         }
@@ -2081,7 +2149,7 @@ impl Repl {
         out(&format!("{}Saved {} ({}{}): {}{}\n", d, k.id, k.layers, whose, note, r));
     }
 
-    fn learn_command(&mut self, a: LearnArg) {
+    fn learn_command(&mut self, a: LearnArg, _tx: &Sender<Ev>) -> Step {
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         let onoff = |b: bool| if b { "on" } else { "off" };
         match a {
@@ -2106,6 +2174,7 @@ impl Repl {
                         out(&format!("{}\n", l));
                     }
                 }
+                self.topic_list();
             }
             LearnArg::Set(on) => {
                 self.sw.learn = on;
@@ -2125,11 +2194,12 @@ impl Repl {
                 out(&format!("{}note records {}{}\n", d, what, r));
                 self.save_switches();
             }
+            LearnArg::Remove(id) if crate::research::topic::is_topic_id(&id) => return self.topic_remove_ask(&id),
             LearnArg::Remove(id) => {
                 let root = self.project_root();
                 if learn::is_project_id(&id) && root.is_none() {
                     out(&format!("{}{} is a project's lesson; run hurairah in that project to remove it{}\n", d, id, r));
-                    return;
+                    return Step::Idle;
                 }
                 let dir = learn::dir_of(&id, root.as_deref());
                 let mut lessons = learn::load(&dir);
@@ -2137,7 +2207,7 @@ impl Repl {
                     Some(l) => l.clone(),
                     None => {
                         out(&format!("{}no lesson {} (/learn list shows them){}\n", d, id, r));
-                        return;
+                        return Step::Idle;
                     }
                 };
                 if let Some(rec) = &l.record {
@@ -2147,7 +2217,7 @@ impl Repl {
                             Err(e) if e.contains("no saved lesson") => {}
                             Err(e) => {
                                 out(&format!("{}the server did not remove the note record, so {} stays: {}{}\n", red, l.id, e, r));
-                                return;
+                                return Step::Idle;
                             }
                         }
                     } else {
@@ -2157,13 +2227,14 @@ impl Repl {
                 lessons.retain(|x| x.id != l.id);
                 if let Err(e) = learn::save(&dir, &lessons) {
                     out(&format!("{}could not write the lessons: {}{}\n", red, e, r));
-                    return;
+                    return Step::Idle;
                 }
                 learn::log(&dir, "removed", vec![("id", Json::str(&l.id)), ("note", Json::str(&l.note))]);
                 out(&format!("{}removed {}: {}{}\n", d, l.id, l.note, r));
             }
             LearnArg::Bad(s) => out(&format!("{}{}{}\n", d, s, r)),
         }
+        Step::Idle
     }
 
     // ---- /research ----
@@ -2202,7 +2273,8 @@ impl Repl {
         let tap: crate::research::steps::Tap = Box::new(move |step: &str, d: &Delta| {
             let _ = tap_tx.send(Ev::ResearchModel(step.to_string(), d.clone()));
         });
-        let brain = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone(), tap: Some(tap) };
+        let engine = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone(), tap: Some(tap) };
+        let brain = crate::research::steps::WithNotes { inner: engine, notes: self.notes_block() };
         let (c, tx) = (cancel.clone(), tx.clone());
         thread::spawn(move || {
             let t2 = tx.clone();
@@ -2826,6 +2898,9 @@ enum Step {
     InitCheck(Box<InitPending>),   // waiting for the user's yes to run a build or test command
     Probing(Learning),             // /init's project lessons running on their own thread
     ProbeReview(Box<ProbeDone>),   // the line being typed picks the project lessons to save
+    Topic(TopicRun),               // a topic being learned on its own thread (maybe waiting for a yes)
+    TopicAgain(Box<crate::research::topic::Topic>),  // the topic was learned before: go on? [Y/n]
+    TopicRemove(Box<crate::research::topic::Topic>), // /learn remove T1: sure? [y/N]
     Quit,
 }
 

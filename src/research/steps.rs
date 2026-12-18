@@ -438,3 +438,20 @@ pub fn quote_in(text: &str, quote: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     norm(text).contains(&q.join(" "))
 }
+
+// A brain whose every step also gets the project's notes (project::notes_block) after its system
+// message: research and topic learning see notes.md, not AGENTS.md.
+pub struct WithNotes<B: Brain> {
+    pub inner: B,
+    pub notes: String,
+}
+
+impl<B: Brain> Brain for WithNotes<B> {
+    fn ask(&mut self, name: &str, system: &str, user: &str, schema: &Json, cancel: &Arc<AtomicBool>) -> Result<Reply, String> {
+        if self.notes.trim().is_empty() {
+            return self.inner.ask(name, system, user, schema, cancel);
+        }
+        let sys = format!("{}\n\n{}", system.trim_end(), self.notes.trim());
+        self.inner.ask(name, &sys, user, schema, cancel)
+    }
+}

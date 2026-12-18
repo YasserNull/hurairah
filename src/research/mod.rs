@@ -16,4 +16,5 @@ pub mod chunk;
 pub mod bm25;
 pub mod steps;
 pub mod todo;
+pub mod topic;
 pub mod run;

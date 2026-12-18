@@ -1,0 +1,2 @@
+Compare the repositories below that were found while learning this topic, from the notes about them.
+- markdown: a short comparison in Markdown: what each one is, how they differ (approach, scope, activity, license when known) and when to pick which. Only what the notes show; say what is not known.

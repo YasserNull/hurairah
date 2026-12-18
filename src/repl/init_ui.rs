@@ -34,6 +34,7 @@ pub(super) struct ProbeDone {
     pub tried: Vec<probe::Tried>,
     pub stopped: bool,
     pub error: Option<String>, // the probes could not be written
+    pub topic: bool,           // a topic's quiz (its lessons may be general), not /init's probes
 }
 
 // what the probes are written from: the root, AGENTS.md and the notes as saved (with the answers)
@@ -492,13 +493,13 @@ impl Repl {
                 (probes.len(), tried, stopped, None)
             }))
             .unwrap_or_else(|_| (0, vec![], false, Some("the project lessons crashed".into())));
-            let _ = tx.send(Ev::ProbeEnd(Box::new(ProbeDone { root, model, total: res.0, tried: res.1, stopped: res.2, error: res.3 })));
+            let _ = tx.send(Ev::ProbeEnd(Box::new(ProbeDone { root, model, total: res.0, tried: res.1, stopped: res.2, error: res.3, topic: false })));
         });
         Step::Probing(Learning { cancel, started: Instant::now(), phase: String::new() })
     }
 
     pub(super) fn probe_done(&mut self, l: Learning, done: ProbeDone) -> Step {
-        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         if self.tty && !l.phase.is_empty() {
             out("\n");
         }
@@ -519,7 +520,27 @@ impl Repl {
             out(&format!("{}project lessons: {}{}\n\n", d, why, r));
             return Step::Idle;
         }
-        for (i, line) in probe::review_lines(&done.tried, done.total, done.stopped).iter().enumerate() {
+        self.probe_review(done)
+    }
+
+    fn question_of(done: &ProbeDone) -> &'static str {
+        if done.topic {
+            probe::TOPIC_QUESTION
+        } else {
+            probe::QUESTION
+        }
+    }
+
+    // the drafts and the question; nothing to save: nothing asked
+    pub(super) fn probe_review(&mut self, done: ProbeDone) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        let drafts = probe::savable(&done.tried);
+        let lines = if done.topic {
+            probe::review_lines_as("Lessons from the quiz", "without the topic's notes", &done.tried, done.total, done.stopped)
+        } else {
+            probe::review_lines(&done.tried, done.total, done.stopped)
+        };
+        for (i, line) in lines.iter().enumerate() {
             if i == 0 {
                 out(&format!("{}{}{}\n", b, line, r));
             } else {
@@ -527,10 +548,10 @@ impl Repl {
             }
         }
         if drafts.is_empty() {
-            out(&format!("{}no project lesson to save{}\n\n", d, r));
+            out(&format!("{}no lesson to save{}\n\n", d, r));
             return Step::Idle;
         }
-        out(&format!("{}{}{}\n", b, probe::QUESTION, r));
+        out(&format!("{}{}{}\n", b, Self::question_of(&done), r));
         Step::ProbeReview(Box::new(done))
     }
 
@@ -541,12 +562,12 @@ impl Repl {
         let chosen = match probe::pick(line, drafts.len()) {
             Some(v) => v,
             None => {
-                out(&format!("{}{}{}\n", b, probe::QUESTION, r));
+                out(&format!("{}{}{}\n", b, Self::question_of(&done), r));
                 return Step::ProbeReview(done);
             }
         };
         if chosen.is_empty() {
-            out(&format!("{}no project lesson saved{}\n\n", d, r));
+            out(&format!("{}no {}lesson saved{}\n\n", d, if done.topic { "" } else { "project " }, r));
             return Step::Idle;
         }
         for k in chosen {

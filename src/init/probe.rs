@@ -20,6 +20,7 @@ pub const MAX_PROBES: usize = 8;
 pub const Q_CHARS: usize = 300;
 pub const FACT_CHARS: usize = 400;
 pub const QUESTION: &str = "Save as this project's lessons? [Y all · numbers like 1 3 · n none]";
+pub const TOPIC_QUESTION: &str = "Save as lessons? [Y all · numbers like 1 3 · n none]";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
@@ -185,10 +186,15 @@ pub fn savable(tried: &[Tried]) -> Vec<usize> {
 
 // the review: how many were answered right, then each draft that can be saved, then the rest
 pub fn review_lines(tried: &[Tried], total: usize, stopped: bool) -> Vec<String> {
+    review_lines_as("Project lessons from /init", "without AGENTS.md", tried, total, stopped)
+}
+
+// the same with its own title, and what the answers were given without
+pub fn review_lines_as(title: &str, without: &str, tried: &[Tried], total: usize, stopped: bool) -> Vec<String> {
     let right = tried.iter().filter(|t| matches!(t.verdict, Verdict::Pass(_))).count();
     let wrong = tried.iter().filter(|t| matches!(t.verdict, Verdict::Fail(_))).count();
-    let mut v = vec!["Project lessons from /init".to_string()];
-    let mut head = format!("  {} question{}: {} answered right without AGENTS.md, {} wrong", total, if total == 1 { "" } else { "s" }, right, wrong);
+    let mut v = vec![title.to_string()];
+    let mut head = format!("  {} question{}: {} answered right {}, {} wrong", total, if total == 1 { "" } else { "s" }, right, without, wrong);
     if stopped && tried.len() < total {
         head.push_str(&format!(" · stopped, {} not asked", total - tried.len()));
     }

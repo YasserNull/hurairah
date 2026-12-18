@@ -1,0 +1,2 @@
+Write small test programs that check the claims below. Each program must exit with status 0 only when its claims hold, and print what it saw.
+- programs: at most 2, each with "claims" (the claim ids it checks), "files" (each "path", relative and inside the program's folder, and "content"), "run" (the shell command that builds and runs it from that folder, using only tools a developer machine has) and "expect" (what the output shows when the claims hold).

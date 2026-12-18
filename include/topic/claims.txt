@@ -1,0 +1,2 @@
+Below are notes found about one part of the topic, each with its exact quote and its source.
+- claims: the facts these notes support, each in one short sentence, with "notes" (the numbers of the notes that back it), "contradicted" (true when some notes disagree with it) and "code" (true when a small program could check it, such as how a function behaves). Only claims the quotes really support.

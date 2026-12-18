@@ -1,0 +1,2 @@
+Write up to 5 short questions that test the claims below, each answered by one of them.
+- probes: each with "q", the question as a user would ask it in a chat, standing alone, and "fact", the claim that answers it, in one short sentence.
