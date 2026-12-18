@@ -82,6 +82,11 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
         ("POST", "/v1/jasosa/lessons/save") => http("200 OK", "application/json", r#"{"id":"L1"}"#),
         ("DELETE", p) if p.starts_with("/v1/jasosa/lessons/") => http("200 OK", "application/json", r#"{"removed":"L1"}"#),
         ("POST", "/v1/chat/completions") => {
+            if body.contains("You sort one message") {
+                // @learn's kind: a correction unless the text says otherwise
+                let k = if body.contains("UNSURE") { r#"{"kind":"topic","sure":false}"# } else if body.contains("rust lifetimes") { r#"{"kind":"topic","sure":true}"# } else { r#"{"kind":"fix","sure":true}"# };
+                return reply("", k, "");
+            }
             if body.contains("You turn a user's correction") {
                 // in a project the model is also asked for the lesson's scope
                 let scope = if body.contains("SCOPE: project if") { "\nSCOPE: project" } else { "" };
@@ -229,7 +234,8 @@ fn learn_off_and_remove() {
 fn nothing_to_learn_from_yet() {
     let (port, _) = fake(true, true);
     let h = home("empty");
-    let out = run(port, &h, "@learn you were wrong\n");
+    let out = run(port, &h, "@learn +fix you were wrong\n");
+    assert!(out.contains("· correction (+fix)"), "{}", out);
     assert!(out.contains("no answer in this chat to learn from yet"), "{}", out);
     let _ = std::fs::remove_dir_all(&h);
 }
@@ -338,4 +344,32 @@ fn p_in_the_review_keeps_it_for_every_project() {
     assert!(h.join("lessons").join("lessons.json").exists());
     assert!(seen.lock().unwrap().iter().any(|s| s.1 == "/v1/jasosa/lessons/save" && s.2.contains(r#""id":"L1""#)));
     let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn correction_or_topic() {
+    let (port, seen) = fake(true, true);
+    let h = home("kind");
+    // no answer yet: a topic, and a topic needs /research on
+    let out = run(port, &h, "/research off\n@learn rust lifetimes\n/research on\n");
+    assert!(out.contains("· topic (no answer in this chat yet)"), "{}", out);
+    assert!(out.contains("learning a topic needs /research on; it is off, so nothing started"), "{}", out);
+    // after an answer the model reads it: a correction it is sure of goes on to the lesson draft
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\nn\n");
+    assert!(out.contains("· correction (the model read it so)"), "{}", out);
+    assert!(out.contains("Lesson draft"), "{}", out);
+    let sorted = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("You sort one message")).cloned().unwrap().2;
+    assert!(sorted.contains("Last question:\\nwrite GTK code") && sorted.contains("Use xx() to draw.") && sorted.contains("ask my GTK version first"), "{}", sorted);
+    assert!(sorted.contains("\"stream\":false"));
+    // +topic wins over the model, and it never asks the model
+    let n = seen.lock().unwrap().iter().filter(|(_, _, b)| b.contains("You sort one message")).count();
+    let out = run(port, &h, "write GTK code\n@learn +topic GTK 4 drawing\n");
+    assert!(out.contains("· topic (+topic)"), "{}", out);
+    assert_eq!(seen.lock().unwrap().iter().filter(|(_, _, b)| b.contains("You sort one message")).count(), n);
+    // not sure: the user picks; n starts nothing
+    let out = run(port, &h, "write GTK code\n@learn UNSURE gtk\nc\nn\n");
+    assert!(out.contains("[c correction · t topic]"), "{}", out);
+    assert!(out.contains("· correction (you said)"), "{}", out);
+    let out = run(port, &h, "write GTK code\n@learn UNSURE gtk\nn\n");
+    assert!(out.contains("nothing started"), "{}", out);
 }

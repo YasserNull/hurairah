@@ -18,6 +18,7 @@ pub mod rewrite;
 pub mod locate;
 pub mod check;
 pub mod flow;
+pub mod kind;
 pub mod ui;
 
 use crate::json::{self, Json};

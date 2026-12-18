@@ -18,7 +18,7 @@ mod init_ui;
 use init_ui::{InitDone, InitPending, ProbeDone};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
-use crate::learn::{self, flow, ui::{self as learn_ui, LearnArg}};
+use crate::learn::{self, flow, kind::{self as learn_kind, Kind}, ui::{self as learn_ui, LearnArg}};
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
@@ -76,7 +76,7 @@ const MENTIONS: [(&str, &str); 4] = [
     ("@search", "search the web for this"),
     ("@command", "run a shell command for this"),
     ("@research", "deep web research on this"),
-    ("@learn", "teach the model from its last answer: write what it got wrong"),
+    ("@learn", "teach the model: what its last answer got wrong (+fix), or a topic to learn (+topic)"),
 ];
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
@@ -483,6 +483,7 @@ enum Ev {
     ToolEnd(Call, String, String), // a tool that ran on its own thread: the call, what the model gets, the line shown
     LearnSay(String),              // @learn: what it is doing now
     LearnEnd(Box<flow::Input>, Result<flow::Draft, String>),
+    LearnKind(Box<KindPending>, Result<Option<(Kind, bool)>, String>), // the model's reading: correction or topic, and if it is sure
     InitSay(String),        // /init: what it is doing now
     InitEnd(Box<InitDone>),
     InitRan(Box<InitPending>, String), // a build or test command /init checked, and its result line
@@ -494,6 +495,12 @@ struct Learning {
     cancel: Arc<AtomicBool>,
     started: Instant,
     phase: String, // the last line without its count, so "3/11" redraws in place
+}
+
+// @learn text whose kind is not known yet: the model reads it, or the user is asked
+struct KindPending {
+    text: String,
+    both: bool,
 }
 
 // a tool running on its own thread (search, command)
@@ -1231,7 +1238,7 @@ impl Repl {
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
-            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_)) {
+            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_)) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
@@ -1339,6 +1346,21 @@ impl Repl {
                                         screen.draw(&ed, &[]);
                                         busy = Step::InitAsk(p);
                                     }
+                                    Step::Idle => next = Some(Step::Idle),
+                                    s => busy = s,
+                                }
+                                continue;
+                            }
+                            if let Step::LearnKind(_) = &busy {
+                                let ans = match k {
+                                    Key::Char('c') | Key::Char('C') => "c",
+                                    Key::Char('t') | Key::Char('T') => "t",
+                                    Key::Char('n') | Key::Char('N') | Key::CtrlC => "n",
+                                    _ => continue,
+                                };
+                                out("\n");
+                                let b = std::mem::replace(&mut busy, Step::Idle);
+                                match self.on_line(b, ans, &tx) {
                                     Step::Idle => next = Some(Step::Idle),
                                     s => busy = s,
                                 }
@@ -1501,6 +1523,11 @@ impl Repl {
                 Ev::ProbeEnd(done) => {
                     if let Step::Probing(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.probe_done(l, *done));
+                    }
+                }
+                Ev::LearnKind(p, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.kind_done(l, *p, res, &tx));
                     }
                 }
                 Ev::LearnEnd(inp, res) => {
@@ -1716,24 +1743,113 @@ impl Repl {
         Some(learn::text_block(&picked))
     }
 
-    // @learn: the last answer, the correction, and a thread that writes the note and checks it
+    // the last answer: an assistant message with text and no tool calls
+    fn last_answer(&self) -> Option<usize> {
+        self.messages.iter().rposition(|m| {
+            m.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && m.get("tool_calls").is_none()
+                && m.get("content").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty() && s.trim() != "(stopped)").unwrap_or(false)
+        })
+    }
+
+    fn judge_effort(&self) -> Option<String> {
+        if self.model.efforts.iter().any(|e| e == "none") {
+            Some("none".to_string())
+        } else {
+            None
+        }
+    }
+
+    // @learn: a correction or a topic (learn_kind: +fix/+topic, no answer yet, else the model reads it)
     fn learn_start(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         if !self.sw.learn {
             out(&format!("{}@learn is off: /learn on turns it on{}\n", d, r));
             return Step::Idle;
         }
-        if feedback.trim().is_empty() {
-            out(&format!("{}write what was wrong after @learn, e.g. @learn you should have asked my GTK version first{}\n", d, r));
+        let (text, flag) = learn_kind::flag(&feedback);
+        if text.trim().is_empty() {
+            out(&format!("{}write what was wrong after @learn, e.g. @learn you should have asked my GTK version first; or a topic to learn, e.g. @learn +topic GTK 4 drawing{}\n", d, r));
             return Step::Idle;
         }
-        // the last answer: an assistant message with text and no tool calls
-        let idx = self.messages.iter().rposition(|m| {
-            m.get("role").and_then(|v| v.as_str()) == Some("assistant")
-                && m.get("tool_calls").is_none()
-                && m.get("content").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty() && s.trim() != "(stopped)").unwrap_or(false)
+        if let Some(k) = flag {
+            let why = if k == Kind::Fix { "+fix" } else { "+topic" };
+            return self.learn_as(k, text, both, why, tx);
+        }
+        let idx = match self.last_answer() {
+            Some(i) => i,
+            None => return self.learn_as(Kind::Topic, text, both, "no answer in this chat yet", tx),
+        };
+        let content = |m: &Json, k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let answer = content(&self.messages[idx], "content");
+        let question = self.messages[..idx].iter().rev().find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user")).map(|m| content(m, "content")).unwrap_or_default();
+        let req = api::chat_request(&self.model.id, &learn_kind::request(&question, &answer, &text), self.judge_effort().as_deref());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (ep, c2, tx) = (self.ep.clone(), cancel.clone(), tx.clone());
+        let p = KindPending { text, both };
+        thread::spawn(move || {
+            let res = learn::server::ask(&ep, &req, None, c2).map(|v| learn_kind::parse(if v.content.trim().is_empty() { &v.reasoning } else { &v.content }));
+            let _ = tx.send(Ev::LearnKind(Box::new(p), res));
         });
-        let idx = match idx {
+        Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
+    }
+
+    // the model's reading: sure, it starts; else (or when it could not tell) the user picks
+    fn kind_done(&mut self, l: Learning, p: KindPending, res: Result<Option<(Kind, bool)>, String>, tx: &Sender<Ev>) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        if self.tty && !l.phase.is_empty() {
+            out("\n");
+        }
+        match res {
+            Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                out(&format!("{}@learn stopped{}\n\n", d, r));
+                Step::Idle
+            }
+            Ok(Some((k, true))) => self.learn_as(k, p.text, p.both, "the model read it so", tx),
+            _ => {
+                out(&format!("{}{}{} ", b, learn_kind::ASK, r));
+                if !self.tty {
+                    out("\n");
+                }
+                Step::LearnKind(Box::new(p))
+            }
+        }
+    }
+
+    fn kind_line(&mut self, p: KindPending, line: &str, tx: &Sender<Ev>) -> Step {
+        match learn_kind::key(line) {
+            Some(k) => self.learn_as(k, p.text, p.both, "you said", tx),
+            None => {
+                out(&format!("{}nothing started{}\n\n", self.c(DIM), self.c(RESET)));
+                Step::Idle
+            }
+        }
+    }
+
+    // a dim line says which, then the correction becomes a lesson draft, or the topic is learned
+    fn learn_as(&mut self, k: Kind, text: String, both: bool, why: &str, tx: &Sender<Ev>) -> Step {
+        out(&format!("{}· {} ({}){}\n", self.c(DIM), k.name(), why, self.c(RESET)));
+        match k {
+            Kind::Fix => self.learn_fix(text, both, tx),
+            Kind::Topic => self.topic_start(text, tx),
+        }
+    }
+
+    // a topic is learned by research learn mode, so it needs /research on
+    fn topic_start(&mut self, text: String, _tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        if !self.sw.research {
+            out(&format!("{}learning a topic needs /research on; it is off, so nothing started{}\n\n", d, r));
+            return Step::Idle;
+        }
+        out(&format!("{}learning topics is not built yet: {}{}\n\n", d, text, r));
+        Step::Idle
+    }
+
+    // @learn as a correction: the last answer, the correction, and a thread that writes the note and checks it
+    fn learn_fix(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        let idx = match self.last_answer() {
             Some(i) => i,
             None => {
                 out(&format!("{}no answer in this chat to learn from yet{}\n", d, r));
@@ -1759,7 +1875,7 @@ impl Repl {
                 api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs))
             }
         };
-        let judge_effort = if self.model.efforts.iter().any(|e| e == "none") { Some("none".to_string()) } else { None };
+        let judge_effort = self.judge_effort();
         let cancel = Arc::new(AtomicBool::new(false));
         let inp = flow::Input {
             ep: self.ep.clone(),
@@ -1870,6 +1986,7 @@ impl Repl {
             }
             Step::InitCheck(p) => self.init_check_line(p, line, tx),
             Step::ProbeReview(d) => self.probe_line(d, line),
+            Step::LearnKind(p) => self.kind_line(*p, line, tx),
             Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line, tx),
             other => self.learn_line(other, line, tx),
         }
@@ -2702,6 +2819,7 @@ enum Step {
     Learning(Learning),
     Review(Box<(flow::Draft, flow::Input)>),   // a lesson draft, waiting for y, e or n
     EditNote(Box<(flow::Draft, flow::Input)>), // the line being typed is the new note
+    LearnKind(Box<KindPending>),               // waiting for c (correction) or t (topic)
     Initing(Learning),             // /init running on its own thread
     InitReview(Box<InitPending>),  // AGENTS.md and notes, waiting for y, e or n
     InitAsk(Box<InitPending>),     // the line being typed answers one of /init's questions

@@ -224,3 +224,23 @@ fn in_a_project_the_rewrite_asks_for_the_scope() {
     assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a, b\nSCOPE: maybe").unwrap().project, None);
     assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a, b").unwrap().project, None);
 }
+
+#[test]
+fn correction_or_topic_rules() {
+    use hurairah::learn::kind::{self, Kind};
+    assert_eq!(kind::flag("+topic GTK 4 drawing"), ("GTK 4 drawing".to_string(), Some(Kind::Topic)));
+    assert_eq!(kind::flag("use aa +fix"), ("use aa".to_string(), Some(Kind::Fix)));
+    assert_eq!(kind::flag("use a+fix"), ("use a+fix".to_string(), None));
+    assert_eq!(kind::parse(r#"{"kind":"topic","sure":true}"#), Some((Kind::Topic, true)));
+    assert_eq!(kind::parse("```json\n{\"kind\":\"fix\"}\n```"), Some((Kind::Fix, false)));
+    assert_eq!(kind::parse(r#"{"kind":"maybe","sure":true}"#), None);
+    assert_eq!(kind::parse("fix"), None);
+    assert_eq!(kind::key("T"), Some(Kind::Topic));
+    assert_eq!(kind::key("c"), Some(Kind::Fix));
+    assert_eq!(kind::key("n"), None);
+    let long = "x".repeat(5000);
+    let m = kind::request(&long, &long, "learn tokio");
+    let u = m[1].get("content").and_then(hurairah::json::Json::as_str).unwrap();
+    assert!(u.chars().count() < 2600, "{}", u.chars().count());
+    assert!(u.contains("The @learn text:\nlearn tokio"));
+}
