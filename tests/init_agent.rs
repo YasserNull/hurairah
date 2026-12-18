@@ -36,7 +36,7 @@ fn lessons_route(body: &str) -> Option<String> {
     if !body.contains("\"stream\":false") {
         return None;
     }
-    Some(if body.contains("You turn a user's correction") {
+    Some(if body.contains("Look at the whole conversation above") {
         reply("", "NOTE: This project has no GUI; it is a terminal app.\nKEYWORDS: gui, terminal\nSCOPE: project")
     } else if body.contains("You check an answer against a known fact") {
         reply("", if body.contains("Yes, a GTK GUI") { "FAIL it says there is a GUI" } else { "PASS same" })

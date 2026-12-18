@@ -449,6 +449,9 @@ impl Repl {
             note: None,
             project: Some(name.clone()),
             scope: Some(true),
+            chat: None,
+            targets: vec![],
+            target: None,
             cancel: cancel.clone(),
         };
         let tx = tx.clone();

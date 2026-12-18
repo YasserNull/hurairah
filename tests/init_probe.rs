@@ -17,6 +17,7 @@ fn draft(note: &str, text_pass: bool) -> Draft {
         note: note.into(),
         keywords: vec!["gui".into(), "terminal".into()],
         quote: None,
+        target: 0,
         place: None,
         exact: false,
         candidate: None,

@@ -200,6 +200,9 @@ impl Repl {
             note: None,
             project: self.project_name(),
             scope: None,
+            chat: None,
+            targets: vec![],
+            target: None,
             cancel: cancel.clone(),
         };
         let io = RealIo { tx: tx.clone(), system: system_text(SYSTEM, &notes), base, cfg, notes: notes.clone(), approval: self.sw.approval };

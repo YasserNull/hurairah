@@ -29,7 +29,7 @@ fn msg(role: &str, content: &str) -> Json {
 }
 
 // the request with its messages and nothing else changed
-fn with_messages(req: &Json, messages: Vec<Json>) -> Json {
+pub fn with_messages(req: &Json, messages: Vec<Json>) -> Json {
     match req {
         Json::Obj(kv) => Json::Obj(kv.iter().map(|(k, v)| (k.clone(), if k == "messages" { Json::Arr(messages.clone()) } else { v.clone() })).collect()),
         other => other.clone(),

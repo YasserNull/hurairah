@@ -87,11 +87,11 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
                 let k = if body.contains("UNSURE") { r#"{"kind":"topic","sure":false}"# } else if body.contains("rust lifetimes") { r#"{"kind":"topic","sure":true}"# } else { r#"{"kind":"fix","sure":true}"# };
                 return reply("", k, "");
             }
-            if body.contains("You review a lesson you wrote for yourself") {
+            if body.contains("Review the lesson you wrote for yourself") {
                 // the second look: a correction that says "broaden" gets a general note
                 return reply("", if body.contains("broaden") { "NOTE: Check the request word by word before searching.\nKEYWORDS: search, request" } else { "SAME" }, "");
             }
-            if body.contains("You turn a user's correction") {
+            if body.contains("Look at the whole conversation above") {
                 // in a project the model is also asked for the lesson's scope
                 let scope = if body.contains("SCOPE: project if") { "\nSCOPE: project" } else { "" };
                 return reply("", &format!("NOTE: Ask which GTK version the user has before writing code. GTK here is 1.0: use aa, not xx.\nKEYWORDS: gtk, version\nQUOTE: I will write it with xx.{}", scope), "");
@@ -214,7 +214,7 @@ fn an_edited_note_is_checked_again() {
     assert!(out.contains("Saved L1") && out.contains("Ask the GTK version first. Here GTK is 1.0: use aa."), "{}", out);
     let seen = seen.lock().unwrap();
     // the edit is not rewritten by the model: one rewrite, two records
-    assert_eq!(seen.iter().filter(|s| s.2.contains("You turn a user's correction")).count(), 1);
+    assert_eq!(seen.iter().filter(|s| s.2.contains("Look at the whole conversation above")).count(), 1);
     assert_eq!(seen.iter().filter(|s| s.1 == "/v1/jasosa/record").count(), 2);
     let _ = std::fs::remove_dir_all(&h);
 }
@@ -386,10 +386,29 @@ fn the_note_is_made_general_by_a_second_look() {
     assert!(out.contains("note: Check the request word by word before searching."), "{}", out);
     assert!(out.contains("keywords: search, request"), "{}", out);
     assert!(!out.contains("Ask which GTK version"), "{}", out);
-    // the first request asks for a rule about how the work went, not about the subject
-    let first = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("You turn a user's correction")).cloned().unwrap().2;
+    // the first request is a message after the whole chat, and asks for a rule about how the work went
+    let first = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("Look at the whole conversation above")).cloned().unwrap().2;
     assert!(first.contains("HOW you worked") && first.contains("Do not name the subject"), "{}", first);
-    // and the second look got the request, the correction and the note
-    let second = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("You review a lesson you wrote")).cloned().unwrap().2;
-    assert!(second.contains("The request:\\nwrite GTK code") && second.contains("The note:\\nAsk which GTK version"), "{}", second);
+    assert!(first.contains(r#""content":"write GTK code""#) && first.contains("Use xx() to draw.") && first.contains("The user says:\\n+fix broaden") == false, "{}", first);
+    assert!(first.contains("The user says:\\nbroaden: you skipped a word"), "{}", first);
+    // the second look is in the chat too, with the note
+    let second = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("Review the lesson you wrote")).cloned().unwrap().2;
+    assert!(second.contains("Use xx() to draw.") && second.contains("Your note:\\nAsk which GTK version"), "{}", second);
+}
+
+#[test]
+fn the_lesson_is_asked_in_the_whole_chat_and_about_the_reply_it_quotes() {
+    let (port, seen) = fake(true, true);
+    let h = home("whole");
+    // two answers; the quote the fake model gives is in the first one's thinking
+    let out = run(port, &h, "write GTK code\nand now qt code\n@learn +fix you started wrong at the first answer\nn\n");
+    assert!(out.contains("Lesson draft"), "{}", out);
+    let g = seen.lock().unwrap();
+    let ask = g.iter().find(|(_, _, b)| b.contains("Look at the whole conversation above")).cloned().unwrap().2;
+    // the chat comes first, as it was sent; then the temporary message; it is not kept in the chat
+    let (p1, p2, p3) = (ask.find("write GTK code").unwrap(), ask.find("and now qt code").unwrap(), ask.find("Look at the whole conversation above").unwrap());
+    assert!(p1 < p2 && p2 < p3, "{}", ask);
+    assert!(ask.contains("[reply 1] The user wants GTK code. I will write it with xx.") && ask.contains("[reply 2]"), "{}", ask);
+    let chat2 = g.iter().filter(|(_, p, b)| p == "/v1/chat/completions" && b.contains("\"stream\":true")).count();
+    assert_eq!(chat2, 2, "no third chat request: the question is not a chat turn");
 }

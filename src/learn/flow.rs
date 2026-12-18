@@ -15,6 +15,16 @@ use std::sync::Arc;
 
 pub const THRESHOLD: f64 = 0.9;
 
+// One reply of the chat a lesson may be about: what it answered, its thinking, and the request it answered.
+// @learn offers the last few; the one the model's quote is in is the one the lesson is checked on.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub question: String,
+    pub thinking: String,
+    pub answer: String,
+    pub req: Json,
+}
+
 // what @learn starts from
 #[derive(Debug, Clone)]
 pub struct Input {
@@ -35,6 +45,9 @@ pub struct Input {
     pub note: Option<(String, Vec<String>)>, // an edited note and its keywords: no rewrite
     pub project: Option<String>,      // the project's name when the chat is in one: the lesson may be its own
     pub scope: Option<bool>,          // the scope picked in the review (kept when the note is edited)
+    pub chat: Option<Json>,           // the whole chat as its next request would be sent: the start of what @learn asks
+    pub targets: Vec<Target>,         // the replies the lesson may be about, oldest first; empty: the one in question/answer
+    pub target: Option<usize>,        // the one picked (kept when the note is edited); None: the quote picks it
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -68,6 +81,7 @@ pub struct Draft {
     pub regress: Outcome<Regress>,
     pub both: bool,
     pub jasosa: Option<String>,
+    pub target: usize,           // which of the input's targets it is about
     pub project: Option<String>, // the project it can be kept for; None: not in a project
     pub scope_project: bool,     // kept for that project only (P1...), else for every project (L1...)
 }
@@ -104,15 +118,65 @@ fn ask_text(inp: &Input, messages: Vec<Json>) -> Result<String, String> {
     Ok(if r.content.trim().is_empty() { r.reasoning } else { r.content })
 }
 
+fn msg(role: &str, content: &str) -> Json {
+    Json::obj(vec![("role", Json::str(role)), ("content", Json::str(content))])
+}
+
+// the chat the question is asked in: the chat itself, else the one request and its answer
+fn chat_of(inp: &Input) -> Json {
+    if let Some(c) = &inp.chat {
+        return c.clone();
+    }
+    let mut ms: Vec<Json> = inp.req.get("messages").and_then(Json::as_arr).unwrap_or(&[]).to_vec();
+    ms.push(msg("assistant", &inp.answer));
+    check::with_messages(&inp.req, ms)
+}
+
+// The temporary message goes after the chat, as a message the user sent; its answer is read and nothing
+// is kept. Same request as the chat's (so the server's cache holds), tools off, thinking as in the chat.
+fn ask_in_chat(inp: &Input, chat: &Json, tail: Vec<Json>) -> Result<String, String> {
+    let mut ms: Vec<Json> = chat.get("messages").and_then(Json::as_arr).unwrap_or(&[]).to_vec();
+    ms.extend(tail);
+    let req = check::words_only(&check::with_messages(chat, ms));
+    let r = server::ask(&inp.ep, &req, None, inp.cancel.clone())?;
+    Ok(if r.content.trim().is_empty() { r.reasoning } else { r.content })
+}
+
+fn targets_of(inp: &Input) -> Vec<Target> {
+    if inp.targets.is_empty() {
+        vec![Target { question: inp.question.clone(), thinking: inp.thinking.clone(), answer: inp.answer.clone(), req: inp.req.clone() }]
+    } else {
+        inp.targets.clone()
+    }
+}
+
 pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
-    // 1. the note
-    let rw = match &inp.note {
-        Some((n, k)) => Rewrite { note: super::clean_note(n)?, keywords: clean_keywords(k), quote: None, project: inp.scope },
+    // 1. the note, asked inside the whole chat; the reply its quote is from is the one checked
+    let targets = targets_of(inp);
+    let last = targets.len() - 1;
+    let (rw, idx) = match &inp.note {
+        Some((n, k)) => (Rewrite { note: super::clean_note(n)?, keywords: clean_keywords(k), quote: None, project: inp.scope }, inp.target.unwrap_or(last).min(last)),
         None => {
             say("writing the note");
-            rewrite::run_in(inp.project.as_deref(), &inp.question, &inp.thinking, &inp.answer, &inp.feedback, |m| ask_text(inp, m))?
+            let chat = chat_of(inp);
+            let thinks: Vec<String> = targets.iter().enumerate().filter(|(_, t)| !t.thinking.trim().is_empty()).map(|(i, t)| format!("[reply {}] {}", i + 1, rewrite::head(t.thinking.trim(), 2500))).collect();
+            let thinks: Vec<String> = thinks.into_iter().rev().take(3).rev().collect();
+            let rw = rewrite::run_in(inp.project.as_deref(), &inp.feedback, &thinks, |tail| ask_in_chat(inp, &chat, tail))?;
+            let places: Vec<(&str, &str)> = targets.iter().map(|t| (t.thinking.as_str(), t.answer.as_str())).collect();
+            let idx = rewrite::pick_target(rw.quote.as_deref(), &places);
+            (rw, idx)
         }
     };
+    let picked = {
+        let t = &targets[idx];
+        let mut i2 = inp.clone();
+        i2.question = t.question.clone();
+        i2.thinking = t.thinking.clone();
+        i2.answer = t.answer.clone();
+        i2.req = t.req.clone();
+        i2
+    };
+    let inp = &picked;
     // the scope: what the review picked, else what the model said; general when it said nothing
     let scope_project = inp.project.is_some() && inp.scope.or(rw.project).unwrap_or(false);
     stopped(&inp.cancel)?;
@@ -129,6 +193,7 @@ pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
         regress: Outcome::Skipped("the record did not pass".into()),
         both: inp.both,
         jasosa: inp.jasosa.clone(),
+        target: idx,
         project: inp.project.clone(),
         scope_project,
     };

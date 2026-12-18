@@ -1851,13 +1851,31 @@ impl Repl {
         Some(learn::text_block(&picked))
     }
 
-    // the last answer: an assistant message with text and no tool calls
+    // an answer: an assistant message with text and no tool calls
+    fn is_answer(&self, i: usize) -> bool {
+        let m = &self.messages[i];
+        m.get("role").and_then(|v| v.as_str()) == Some("assistant")
+            && m.get("tool_calls").is_none()
+            && m.get("content").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty() && s.trim() != "(stopped)").unwrap_or(false)
+    }
+
     fn last_answer(&self) -> Option<usize> {
-        self.messages.iter().rposition(|m| {
-            m.get("role").and_then(|v| v.as_str()) == Some("assistant")
-                && m.get("tool_calls").is_none()
-                && m.get("content").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty() && s.trim() != "(stopped)").unwrap_or(false)
-        })
+        (0..self.messages.len()).rev().find(|&i| self.is_answer(i))
+    }
+
+    // the answer at `idx` as a lesson target: its question and thinking, and the request it answered (as
+    // sent when it is the last thing in the chat, else rebuilt from the chat before it)
+    fn target_at(&self, idx: usize, note: &str, defs: &Json) -> flow::Target {
+        let text = |m: &Json, k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let question = self.messages[..idx].iter().rev().find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user")).map(|m| text(m, "content")).unwrap_or_default();
+        let req = match (&self.last_req, idx + 1 == self.messages.len()) {
+            (Some(q), true) => q.clone(),
+            _ => {
+                let messages = tools::wire(&self.messages[..idx], note, self.mode, false);
+                api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(defs))
+            }
+        };
+        flow::Target { question, thinking: text(&self.messages[idx], "reasoning"), answer: text(&self.messages[idx], "content"), req }
     }
 
     fn judge_effort(&self) -> Option<String> {
@@ -1946,32 +1964,21 @@ impl Repl {
     // @learn as a correction: the last answer, the correction, and a thread that writes the note and checks it
     fn learn_fix(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
-        let idx = match self.last_answer() {
-            Some(i) => i,
-            None => {
-                out(&format!("{}no answer in this chat to learn from yet{}\n", d, r));
-                return Step::Idle;
-            }
-        };
-        let text = |m: &Json, k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let answer = text(&self.messages[idx], "content");
-        let thinking = text(&self.messages[idx], "reasoning");
-        let question = self.messages[..idx]
-            .iter()
-            .rev()
-            .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
-            .map(|m| text(m, "content"))
-            .unwrap_or_default();
-        // the request as sent when that answer is the last thing in the chat; else rebuilt from the chat
-        let req = match (&self.last_req, idx + 1 == self.messages.len()) {
-            (Some(q), true) => q.clone(),
-            _ => {
-                let note = tools::system_note(&self.sw, self.mode);
-                let messages = tools::wire(&self.messages[..idx], &note, self.mode, false);
-                let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
-                api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs))
-            }
-        };
+        if self.last_answer().is_none() {
+            out(&format!("{}no answer in this chat to learn from yet{}\n", d, r));
+            return Step::Idle;
+        }
+        // The lesson is asked inside the whole chat (the next request's start, so the cache holds). The
+        // last few replies are the ones it may be about: the one the model's quote is in gets checked.
+        let note = tools::system_note(&self.sw, self.mode);
+        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort.as_deref(), Some(&defs));
+        let mut idxs: Vec<usize> = (0..self.messages.len()).filter(|&i| self.is_answer(i)).collect();
+        let keep = idxs.len().saturating_sub(3);
+        idxs.drain(..keep);
+        let targets: Vec<flow::Target> = idxs.iter().map(|&i| self.target_at(i, &note, &defs)).collect();
+        let last = targets.last().cloned().unwrap_or_else(|| flow::Target { question: String::new(), thinking: String::new(), answer: String::new(), req: Json::Null });
         let judge_effort = self.judge_effort();
         let cancel = Arc::new(AtomicBool::new(false));
         let inp = flow::Input {
@@ -1979,10 +1986,10 @@ impl Repl {
             model: self.model.id.clone(),
             judge_effort,
             effort: self.effort.clone(),
-            req,
-            question,
-            thinking,
-            answer,
+            req: last.req,
+            question: last.question,
+            thinking: last.thinking,
+            answer: last.answer,
             feedback: feedback.chars().take(learn::MAX_FEEDBACK).collect(),
             both,
             jasosa: self.jasosa.clone(),
@@ -1992,6 +1999,9 @@ impl Repl {
             note: None,
             project: self.project_name(),
             scope: None,
+            chat: Some(chat),
+            targets,
+            target: None,
             cancel: cancel.clone(),
         };
         self.learn_spawn(inp, tx)
@@ -2050,6 +2060,14 @@ impl Repl {
                 return Step::Idle;
             }
         };
+        // what is saved and checked again is about the reply the lesson came from
+        let mut inp = inp;
+        if let Some(t) = inp.targets.get(draft.target) {
+            inp.question = t.question.clone();
+            inp.thinking = t.thinking.clone();
+            inp.answer = t.answer.clone();
+            inp.req = t.req.clone();
+        }
         for (i, line) in learn_ui::review_lines(&draft).iter().enumerate() {
             if i == 0 {
                 out(&format!("{}{}{}\n", b, line, r));
@@ -2156,6 +2174,7 @@ impl Repl {
                 }
                 let (draft, mut inp) = *bx;
                 inp.note = Some((note.to_string(), draft.keywords.clone()));
+                inp.target = Some(draft.target);
                 inp.cancel = Arc::new(AtomicBool::new(false));
                 out(&format!("{}checking the new note{}\n", d, r));
                 self.learn_spawn(inp, tx)

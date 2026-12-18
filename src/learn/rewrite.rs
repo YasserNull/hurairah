@@ -6,7 +6,7 @@
 //   NOTE: Ask which library version the user has before writing code. GTK here is 1.0: use aa, not xx.
 //   KEYWORDS: gtk, version, library
 //   QUOTE: I'll write the window with xx() since it is the usual way.
-// A reply that does not fit is asked once more; a note over the token limit is asked once to be shorter.
+// It is asked inside the whole chat (see TEMP below). A reply that does not fit is asked once more; a note over the token limit is asked once to be shorter.
 
 use super::{clean_keywords, clean_note, MAX_FEEDBACK, MIN_KEYWORDS};
 use crate::json::Json;
@@ -23,7 +23,22 @@ fn msg(role: &str, content: &str) -> Json {
     Json::obj(vec![("role", Json::str(role)), ("content", Json::str(content))])
 }
 
-fn head(s: &str, n: usize) -> String {
+// What @learn asks is a message in the chat itself, as if the user had sent it: the whole conversation
+// goes first (the same start as the chat's own requests, so the server's cache holds), then this message,
+// and its answer is read and dropped; none of it is kept in the chat. The model sees its own replies and
+// the user's words as they were, and finds where it went wrong. Its thinking in earlier replies is not in
+// the chat, so the last few are put into the message (cut).
+const TEMP: &str = "[A temporary message, not part of the chat: it is taken out after your answer.]";
+
+const ASK: &str = "Look at the whole conversation above and find where you went wrong, as the user says. The mistake may be in any of your replies, not only the last, and may be in how you worked (what you assumed, skipped, searched for or left unchecked) rather than in what you wrote. Then write a lesson for yourself. Answer with exactly three lines and nothing else:\n\
+NOTE: one rule for yourself, in plain English (ASCII only), under 40 tokens. It is about HOW you worked, so that it helps on any later request where the same slip could happen, whatever the subject. Do not name the subject of this conversation (its products, people, places, versions or dates). The one exception: a fact the user gave about their own setup that you could not know, which the rule may carry. No quotes, no markdown.\n\
+KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain: words for the kind of task or step where the slip happens, not for this conversation's subject. Lower case.\n\
+QUOTE: one sentence copied exactly, word for word, from the reply (or from its thinking, where it is shown here) where you should have acted differently. Copy it; do not change it.";
+
+// In a project, a fourth line: is the lesson true only here, or anywhere?
+const SCOPE: &str = "\nSCOPE: project if the lesson is only true in this project (its own code, files, paths, tools or rules), general if it holds in any project.";
+
+pub fn head(s: &str, n: usize) -> String {
     let t: String = s.chars().take(n).collect();
     if t.len() < s.len() {
         t + "\n[...]"
@@ -32,58 +47,40 @@ fn head(s: &str, n: usize) -> String {
     }
 }
 
-const SYSTEM: &str = "You turn a user's correction into a lesson for yourself. Answer with exactly three lines and nothing else:\n\
-NOTE: one rule for yourself, in plain English (ASCII only), under 40 tokens. It is about HOW you worked (what you assumed, skipped, searched for, checked or left unchecked), so that it helps on any later request where the same slip could happen, whatever the subject. Do not name the subject of this conversation (its products, people, places, versions or dates). The one exception: a fact the user gave about their own setup that you could not know, which the rule may carry. No quotes, no markdown.\n\
-KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain: words for the kind of task or step where the slip happens, not for this conversation's subject. Lower case.\n\
-QUOTE: one sentence copied exactly, word for word, from your earlier reply (from the thinking if there is one), where you should have acted differently. Copy it; do not change it.";
-
-// In a project, a fourth line: is the lesson true only here, or anywhere?
-const SCOPE: &str = "\nSCOPE: project if the lesson is only true in this project (its own code, files, paths, tools or rules), general if it holds in any project.";
-
-// The messages that ask for the rewrite. The thinking and the answer are cut so the request stays small:
-// the start of each is where the reply took its path.
-pub fn request(question: &str, thinking: &str, answer: &str, feedback: &str) -> Vec<Json> {
-    request_in(None, question, thinking, answer, feedback)
-}
-
-// `project`: the project's name when the chat is in one; the model then also says the lesson's scope
-pub fn request_in(project: Option<&str>, question: &str, thinking: &str, answer: &str, feedback: &str) -> Vec<Json> {
-    let mut u = String::new();
+// The temporary message. `thinks`: the thinking of the last replies, each already marked with which reply it was.
+pub fn request_in(project: Option<&str>, feedback: &str, thinks: &[String]) -> Vec<Json> {
+    let mut u = String::from(TEMP);
+    u.push('\n');
     if let Some(p) = project {
-        u.push_str(&format!("This chat is in the project {}.\n\n", p));
+        u.push_str(&format!("This chat is in the project {}.\n", p));
     }
-    u.push_str("The user asked:\n");
-    u.push_str(&head(question, 2000));
-    if !thinking.trim().is_empty() {
-        u.push_str("\n\nYour thinking then:\n");
-        u.push_str(&head(thinking.trim(), 6000));
+    u.push_str(&format!("\nThe user says:\n{}\n", head(feedback.trim(), MAX_FEEDBACK)));
+    if !thinks.is_empty() {
+        u.push_str("\nYour thinking in your last replies (the reply numbers count from the oldest shown; the chat above has no thinking):\n");
+        for t in thinks {
+            u.push_str(&format!("{}\n", t));
+        }
     }
-    u.push_str("\n\nYour answer then:\n");
-    u.push_str(&head(answer.trim(), 3000));
-    u.push_str("\n\nThe user's correction:\n");
-    u.push_str(&head(feedback.trim(), MAX_FEEDBACK));
-    let system = if project.is_some() { SYSTEM.replace("exactly three lines", "exactly four lines") + SCOPE } else { SYSTEM.to_string() };
-    vec![msg("system", &system), msg("user", &u)]
+    u.push('\n');
+    u.push_str(ASK);
+    if project.is_some() {
+        u.push_str(SCOPE);
+    }
+    vec![msg("user", &u)]
 }
 
 // The second look: a note written right after a correction tends to keep the correction's subject. The
-// model reads its note against the request and says whether it would help on a different subject; if not,
-// it writes the general rule. Nothing about the subject is known here: the model decides each time.
-const GENERALIZE: &str = "You review a lesson you wrote for yourself. A lesson must help on any later request where the same slip could happen, not only on the request it came from. \
-Read the request, the correction and the note. If the note is tied to the request's subject (its products, people, places, versions, dates or topic) and the slip itself could happen on other subjects, rewrite it as the general rule about how to work: what to do or not do, whatever the subject. \
+// model reads its note against the conversation and says whether it would help on a different subject; if
+// not, it writes the general rule. Nothing about the subject is known here: the model decides each time.
+const GENERALIZE: &str = "Review the lesson you wrote for yourself. A lesson must help on any later request where the same slip could happen, not only on the conversation above. \
+If the note is tied to this conversation's subject (its products, people, places, versions, dates or topic) and the slip itself could happen on other subjects, rewrite it as the general rule about how to work: what to do or not do, whatever the subject. \
 Keep a specific only when it is a fact about the user's own setup that you could not know otherwise. Answer SAME when the note is already general. Otherwise answer exactly two lines:\n\
 NOTE: the general rule, plain English (ASCII only), under 40 tokens, no quotes, no markdown.\n\
 KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain (the kind of task or step, not this subject). Lower case.";
 
-pub fn generalize_request(question: &str, feedback: &str, note: &str, keywords: &[String]) -> Vec<Json> {
-    let u = format!(
-        "The request:\n{}\n\nThe user's correction:\n{}\n\nThe note:\n{}\nKeywords: {}",
-        head(question, 1500),
-        head(feedback.trim(), MAX_FEEDBACK),
-        note,
-        keywords.join(", ")
-    );
-    vec![msg("system", GENERALIZE), msg("user", &u)]
+pub fn generalize_request(feedback: &str, note: &str, keywords: &[String]) -> Vec<Json> {
+    let u = format!("{}\n\nThe user said:\n{}\n\nYour note:\n{}\nKeywords: {}\n\n{}", TEMP, head(feedback.trim(), MAX_FEEDBACK), note, keywords.join(", "), GENERALIZE);
+    vec![msg("user", &u)]
 }
 
 // SAME, or a text that is not a usable note: None (the note stays as it is)
@@ -98,6 +95,18 @@ pub fn parse_general(text: &str) -> Option<(String, Vec<String>)> {
         return None;
     }
     Some((note, keywords))
+}
+
+// Which reply the quote is from: the latest whose thinking or text has it (spaces folded, any case);
+// the last one when no quote or no match. `places`: each reply's thinking and text, oldest first.
+pub fn pick_target(quote: Option<&str>, places: &[(&str, &str)]) -> usize {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let last = places.len().saturating_sub(1);
+    let q = match quote.map(norm) {
+        Some(q) if !q.is_empty() => q,
+        _ => return last,
+    };
+    places.iter().rposition(|(t, a)| norm(t).contains(&q) || norm(a).contains(&q)).unwrap_or(last)
 }
 
 pub fn shorter(note: &str, tokens: u64) -> Vec<Json> {
@@ -151,14 +160,10 @@ pub fn parse_note(text: &str) -> Result<String, String> {
     clean_note(&field(text, "NOTE").unwrap_or_else(|| text.trim().to_string()))
 }
 
-// The whole rewrite: ask, and ask once more when the answer does not fit. `ask` sends messages and
-// gives the model's answer text.
-pub fn run(question: &str, thinking: &str, answer: &str, feedback: &str, ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
-    run_in(None, question, thinking, answer, feedback, ask)
-}
-
-pub fn run_in(project: Option<&str>, question: &str, thinking: &str, answer: &str, feedback: &str, mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
-    let mut msgs = request_in(project, question, thinking, answer, feedback);
+// The whole rewrite: ask, and ask once more when the answer does not fit, then the second look. `ask`
+// gets the temporary messages (the caller puts the chat before them) and gives the model's answer text.
+pub fn run_in(project: Option<&str>, feedback: &str, thinks: &[String], mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
+    let mut msgs = request_in(project, feedback, thinks);
     let first = ask(msgs.clone())?;
     let mut r = match parse(&first) {
         Ok(r) => r,
@@ -168,8 +173,7 @@ pub fn run_in(project: Option<&str>, question: &str, thinking: &str, answer: &st
             parse(&ask(msgs)?).map_err(|e2| format!("the model did not write a usable note: {}", e2))?
         }
     };
-    // the second look: is the note about how to work, or about this request's subject?
-    if let Some((note, keywords)) = parse_general(&ask(generalize_request(question, feedback, &r.note, &r.keywords))?) {
+    if let Some((note, keywords)) = parse_general(&ask(generalize_request(feedback, &r.note, &r.keywords))?) {
         r.note = note;
         r.keywords = keywords;
     }

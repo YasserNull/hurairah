@@ -190,6 +190,7 @@ fn draft() -> Draft {
         note: "spawn gives a JoinHandle".into(),
         keywords: vec!["tokio".into(), "spawn".into()],
         quote: None,
+        target: 0,
         place: None,
         exact: false,
         candidate: None,
