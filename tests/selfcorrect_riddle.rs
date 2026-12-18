@@ -240,8 +240,28 @@ impl Session {
     fn ask(&mut self, line: &str) -> Turn {
         let from = self.len();
         self.send(line);
-        let done = self.wait(from, |t| t.lines().any(|l| l.starts_with("read ") && l.contains(" · context ")), 900);
-        thread::sleep(Duration::from_secs(2)); // the note lines and the save of the chat
+        // The turn ends when the output has been quiet for 4 s and the saved chat ends on an assistant message with
+        // no tool call: a search or a command in between starts more requests, each with its own status line.
+        let end = Instant::now() + Duration::from_secs(900);
+        let (mut seen, mut quiet_since) = (self.len(), Instant::now());
+        let mut done = false;
+        while Instant::now() < end {
+            thread::sleep(Duration::from_millis(500));
+            if self.len() != seen {
+                seen = self.len();
+                quiet_since = Instant::now();
+            }
+            let status = self.since(from).lines().any(|l| l.starts_with("read ") && l.contains(" · context "));
+            if status && quiet_since.elapsed() >= Duration::from_secs(4) {
+                let msgs = chat_messages(&self.home);
+                let last = msgs.last();
+                let tools = last.and_then(|m| m.get("tool_calls")).and_then(Json::as_arr).map(|a| !a.is_empty()).unwrap_or(false);
+                if last.map(|m| m.get("role").and_then(Json::as_str) == Some("assistant")).unwrap_or(false) && !tools {
+                    done = true;
+                    break;
+                }
+            }
+        }
         let output = self.since(from);
         self.echo();
         assert!(done, "no answer in 15 minutes:\n{}", output);
@@ -383,6 +403,7 @@ fn a_riddle_mistake_is_fixed_by_learn_without_the_gold_answer() {
     // but its own answers); the chat as saved by hurairah is the transcript
     let mut chat: Vec<Json> = chat_messages(&home)
         .into_iter()
+        .filter(|m| matches!(m.get("role").and_then(Json::as_str), Some("system" | "user" | "assistant")) && !m.get("content").and_then(Json::as_str).unwrap_or("").trim().is_empty())
         .map(|m| msg(m.get("role").and_then(Json::as_str).unwrap_or("user"), m.get("content").and_then(Json::as_str).unwrap_or("")))
         .collect();
     let verdict = if solved { "The judge says your last answer is correct." } else { "The judge says your last answer is still wrong; you do not get the right answer." };
