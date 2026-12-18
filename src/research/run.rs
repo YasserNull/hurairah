@@ -69,6 +69,7 @@ pub struct Config {
     pub max_disk: u64,
     pub max_depth: u64,
     pub notes: bool, // write Notes.md: what was found where, and what the model noticed
+    pub planner: bool, // /todo: the model writes and reviews the to-do list; off: a fixed plan (search, read, answer)
 }
 
 impl Config {
@@ -83,6 +84,7 @@ impl Config {
             max_disk: 2 << 30,
             max_depth: 3,
             notes: true,
+            planner: true,
         }
     }
 }
@@ -568,9 +570,12 @@ impl<'a> Run<'a> {
 
     // the model writes the to-do list; twice failed, the list is: search the question, then answer
     fn plan(&mut self) -> Result<(), Stop> {
-        self.show("planning");
+        if self.cfg.planner {
+            self.show("planning");
+        }
         let mut plan = None;
-        for _ in 0..2 {
+        // /todo off: no model plan, the fixed one below
+        for _ in 0..if self.cfg.planner { 2 } else { 0 } {
             let r = steps::plan(self.brain, &self.cfg.question, &self.cancel);
             if let Some(p) = self.step(r)? {
                 plan = Some(p);
@@ -679,12 +684,18 @@ impl<'a> Run<'a> {
 
     // the model looks at what the step gave and changes the list; returns answer_now
     fn review(&mut self, id: &str, gave: &str) -> Result<bool, Stop> {
-        self.show(&format!("reviewing step {}", id));
+        if self.cfg.planner {
+            self.show(&format!("reviewing step {}", id));
+        }
         let head = self.head();
         let ran = self.now.clone();
-        let r = steps::review(self.brain, &head, &ran, gave, &self.cancel);
-        // without a review the step counts as done, so the list moves on
-        let rv = self.step(r)?.unwrap_or(Review { done: true, ..Review::default() });
+        // without a review (or with /todo off) the step counts as done, so the list moves on
+        let rv = if self.cfg.planner {
+            let r = steps::review(self.brain, &head, &ran, gave, &self.cancel);
+            self.step(r)?.unwrap_or(Review { done: true, ..Review::default() })
+        } else {
+            Review { done: true, ..Review::default() }
+        };
         let i = match self.plan.steps.iter().position(|x| x.id == id) {
             Some(i) => i,
             None => return Ok(rv.answer_now),

@@ -443,3 +443,20 @@ fn notes_off_writes_no_notes_file() {
     assert_eq!(fs::read_to_string(st.path("notes.jsonl")).unwrap().lines().count(), 3);
     let _ = fs::remove_dir_all(r);
 }
+
+#[test]
+fn todo_off_follows_a_fixed_plan() {
+    // /todo off: no plan or review by the model, only search, read and answer
+    let r = root("noplanner");
+    let st = Store::create(&r, "q").unwrap();
+    let (mut b, mut w) = (brain(), web());
+    let mut on = |_e: Event| {};
+    let mut cfg = Config::new("What are the rules of ownership in Rust?", Some(8192));
+    cfg.planner = false;
+    let out = Run::new(cfg, st, &mut b, &mut w, &mut on, Arc::new(AtomicBool::new(false))).run();
+    assert!(!b.steps.iter().any(|s| s == "plan" || s == "review"), "{:?}", b.steps);
+    assert!(b.steps.iter().any(|s| s == "answer"), "{:?}", b.steps);
+    assert!(w.searches >= 1);
+    assert!(!out.answer.is_empty());
+    let _ = fs::remove_dir_all(r);
+}

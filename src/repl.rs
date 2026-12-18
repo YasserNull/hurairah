@@ -1319,6 +1319,7 @@ impl Repl {
         cfg.idle = Duration::from_secs(self.idle_minutes * 60);
         cfg.searx = self.searx.clone();
         cfg.notes = self.notes;
+        cfg.planner = self.sw.todo;
         out(&format!("{}research folder: {}{}\n", d, st.dir.display(), r));
 
         let cancel = Arc::new(AtomicBool::new(false));
