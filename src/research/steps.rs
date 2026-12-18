@@ -60,6 +60,8 @@ impl Brain for Engine {
             let req = api::chat_request(&self.model, &messages, self.effort.as_deref());
             let bytes = req.dump().len();
             let mut text = String::new();
+            let mut think = String::new();
+            let mut finish = None;
             let mut prompt = None;
             let mut cached = None;
             let tap = &mut self.tap;
@@ -69,11 +71,13 @@ impl Brain for Engine {
                 }
                 match d {
                     api::Delta::Content(s) => text.push_str(&s),
-                    api::Delta::Done { stats, .. } => {
+                    api::Delta::Reasoning(s) => think.push_str(&s),
+                    api::Delta::Done { stats, finish: f } => {
+                        finish = f;
                         prompt = stats.prompt;
                         cached = stats.cached;
                     }
-                    api::Delta::Reasoning(_) | api::Delta::Progress { .. } | api::Delta::ToolCall { .. } => {}
+                    api::Delta::Progress { .. } | api::Delta::ToolCall { .. } => {}
                 }
             });
             match r {
@@ -85,7 +89,7 @@ impl Brain for Engine {
                     }
                     last = e;
                 }
-                Ok(()) => match find_json(&text) {
+                Ok(()) => match find_json(&api::reply_text(&text, &think, finish.as_deref())) {
                     Some(v) if fits(&v, schema) => return Ok(Reply { value: v, prompt_tokens: prompt, cached, bytes }),
                     _ => last = format!("not JSON for the schema: {}", text.chars().take(200).collect::<String>()),
                 },

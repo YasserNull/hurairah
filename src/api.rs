@@ -280,6 +280,143 @@ pub enum StreamError {
     Failed(String),
 }
 
+// Thinking that reached the wrong field. Servers split a reply into reasoning_content and content
+// with a parser picked from the chat template; when the parser does not know the model's markers:
+// - the closing marker shows up inside reasoning_content and the answer keeps coming there,
+//   so the answer would be shown as thinking (grey)
+// - or nothing is split and the thinking comes in content, wrapped in <think>...</think>.
+// Split moves the text back where it belongs. A marker can be cut between two pieces, so a tail
+// that could be the start of one is held until the next piece.
+const OPEN: [&str; 4] = ["<think>", "<thinking>", "<seed:think>", "\u{25c1}think\u{25b7}"];
+const CLOSE: [&str; 4] = ["</think>", "</thinking>", "</seed:think>", "\u{25c1}/think\u{25b7}"];
+
+#[derive(Default)]
+pub struct Split {
+    closed: bool,      // a closing marker was seen: what follows is answer
+    held: String,      // thinking held back: it may end with the start of a closing marker
+    start: String,     // the first content, held while it may still begin with an opening marker
+    started: bool,     // content is passing through
+    in_tag: bool,      // content opened with an opening marker: thinking until its closing marker
+    after_close: bool, // just after a closing marker: drop the line breaks that follow it
+}
+
+// the first closing marker in s: where it starts and where it ends
+fn find_close(s: &str) -> Option<(usize, usize)> {
+    CLOSE.iter().filter_map(|m| s.find(m).map(|i| (i, i + m.len()))).min()
+}
+
+// how many bytes at the end of s could be the start of a closing marker
+fn tail_len(s: &str) -> usize {
+    let mut best = 0;
+    for m in CLOSE {
+        for n in 1..m.len() {
+            if m.is_char_boundary(n) && s.ends_with(&m[..n]) {
+                best = best.max(n);
+            }
+        }
+    }
+    best
+}
+
+impl Split {
+    pub fn feed(&mut self, d: Delta) -> Vec<Delta> {
+        let mut out = Vec::new();
+        match d {
+            Delta::Reasoning(t) if self.closed => self.answer(t, &mut out),
+            Delta::Reasoning(t) => {
+                self.held.push_str(&t);
+                self.think(&mut out);
+            }
+            Delta::Content(t) if self.in_tag => {
+                self.held.push_str(&t);
+                self.think(&mut out);
+            }
+            Delta::Content(t) if self.started => self.answer(t, &mut out),
+            Delta::Content(t) => {
+                self.start.push_str(&t);
+                let lead = self.start.trim_start();
+                if let Some(m) = OPEN.iter().find(|m| lead.starts_with(**m)) {
+                    // thinking written in the answer: it goes to reasoning until it closes
+                    let rest = lead[m.len()..].trim_start_matches(['\n', '\r']).to_string();
+                    self.start.clear();
+                    self.in_tag = true;
+                    self.held.push_str(&rest);
+                    self.think(&mut out);
+                } else if lead.is_empty() || OPEN.iter().any(|m| m.starts_with(lead)) {
+                    // it can still turn out to be an opening marker
+                } else {
+                    let t = std::mem::take(&mut self.start);
+                    self.started = true;
+                    self.answer(t, &mut out);
+                }
+            }
+            other => {
+                self.flush(&mut out);
+                out.push(other);
+            }
+        }
+        out
+    }
+
+    // what is still held, as what it was: at the end of the answer or before a tool call
+    pub fn flush(&mut self, out: &mut Vec<Delta>) {
+        if !self.held.is_empty() {
+            let t = std::mem::take(&mut self.held);
+            if self.closed {
+                self.answer(t, out);
+            } else {
+                out.push(Delta::Reasoning(t));
+            }
+        }
+        if !self.start.is_empty() {
+            let t = std::mem::take(&mut self.start);
+            self.started = true;
+            self.answer(t, out);
+        }
+    }
+
+    fn think(&mut self, out: &mut Vec<Delta>) {
+        if let Some((a, b)) = find_close(&self.held) {
+            let before = self.held[..a].to_string();
+            let after = self.held[b..].to_string();
+            self.held.clear();
+            if !before.is_empty() {
+                out.push(Delta::Reasoning(before));
+            }
+            self.closed = true;
+            self.in_tag = false;
+            self.started = true;
+            self.after_close = true;
+            self.answer(after, out);
+            return;
+        }
+        let cut = self.held.len() - tail_len(&self.held);
+        if cut > 0 {
+            let t: String = self.held.drain(..cut).collect();
+            out.push(Delta::Reasoning(t));
+        }
+    }
+
+    fn answer(&mut self, t: String, out: &mut Vec<Delta>) {
+        let t = if self.after_close { t.trim_start_matches(['\n', '\r']).to_string() } else { t };
+        if t.is_empty() {
+            return;
+        }
+        self.after_close = false;
+        out.push(Delta::Content(t));
+    }
+}
+
+// The answer of a reply. Some servers send the whole reply as thinking when the template's markers
+// are not what the model writes, and content stays empty: then the thinking is the answer. Not when
+// the reply was cut by the length limit, where it really stopped in the middle of thinking.
+pub fn reply_text(content: &str, think: &str, finish: Option<&str>) -> String {
+    if content.trim().is_empty() && !think.trim().is_empty() && finish != Some("length") {
+        return think.trim().to_string();
+    }
+    content.to_string()
+}
+
 // Streams one answer, calling `on` for every delta.
 pub fn chat_stream(ep: &Endpoint, req: &Json, cancel: Arc<AtomicBool>, mut on: impl FnMut(Delta)) -> Result<(), StreamError> {
     chat_stream_ctl(ep, req, cancel, |d| {
@@ -309,6 +446,7 @@ pub fn chat_stream_ctl(
         return Err(Failed(error_text(status, &text)));
     }
     let mut finished = false;
+    let mut split = Split::default();
     loop {
         let ev = match http::next_event(&mut r.body) {
             Ok(Some(ev)) => ev,
@@ -319,13 +457,20 @@ pub fn chat_stream_ctl(
         if ev.trim() == "[DONE]" {
             break;
         }
-        for d in parse_chunk(&ev).map_err(Failed)? {
+        for d in parse_chunk(&ev).map_err(Failed)?.into_iter().flat_map(|d| split.feed(d)) {
             if matches!(d, Delta::Done { .. }) {
                 finished = true;
             }
             if !on(d) {
                 return Ok(());
             }
+        }
+    }
+    let mut rest = Vec::new();
+    split.flush(&mut rest);
+    for d in rest {
+        if !on(d) {
+            return Ok(());
         }
     }
     if !finished {

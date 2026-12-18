@@ -720,6 +720,7 @@ fn shown(buf: &str) -> String {
 
 struct Answer {
     content: String,
+    think: String, // all the thinking: the answer when a server sends the whole reply as thinking
     in_reasoning: bool,
     any_output: bool,
     ends_nl: bool, // the last text shown ended with a newline
@@ -1473,6 +1474,7 @@ impl Repl {
         });
         Answer {
             content: String::new(),
+            think: String::new(),
             in_reasoning: false,
             any_output: false,
             ends_nl: true,
@@ -1522,12 +1524,14 @@ impl Repl {
                 a.progress = Some((processed, total, cache));
                 self.draw_live(a);
             }
-            Delta::Reasoning(_) if !self.show_thinking => {
+            Delta::Reasoning(t) if !self.show_thinking => {
+                a.think.push_str(&t);
                 a.think_chunks += 1;
                 a.hidden_thinking = true;
                 self.draw_live(a);
             }
             Delta::Reasoning(t) => {
+                a.think.push_str(&t);
                 a.think_chunks += 1;
                 self.clear_live(a);
                 if !a.in_reasoning {
@@ -1591,9 +1595,14 @@ impl Repl {
                     Some(Delta::Done { finish, stats }) => (finish.clone(), stats.clone()),
                     _ => (None, api::Stats::default()),
                 };
+                let text = api::reply_text(&a.content, &a.think, finish.as_deref());
+                if a.content.trim().is_empty() && !text.is_empty() {
+                    // the server sent the whole reply as thinking: it is the answer, shown as one
+                    out(&format!("{}· the reply came only as thinking, so it is the answer:{}\n{}\n", dim, r, text));
+                }
                 let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
                 out(&format!("{}{}{}\n\n", dim, line, r));
-                self.messages.push(msg("assistant", &a.content));
+                self.messages.push(msg("assistant", &text));
             }
             Err(StreamError::Cancelled) => {
                 let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);

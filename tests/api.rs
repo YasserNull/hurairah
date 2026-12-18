@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
+use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, reply_text, Split, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -213,5 +213,73 @@ fn stream_stops_early() {
     })
     .unwrap();
     assert_eq!(got, vec![Delta::Content("a".into())]);
+    h.join().unwrap();
+}
+
+// joins what a run of pieces turns into: reasoning text, answer text
+fn split_all(pieces: Vec<Delta>) -> (String, String) {
+    let mut s = Split::default();
+    let mut out = vec![];
+    for p in pieces {
+        out.extend(s.feed(p));
+    }
+    s.flush(&mut out);
+    let (mut think, mut text) = (String::new(), String::new());
+    for d in out {
+        match d {
+            Delta::Reasoning(t) => think.push_str(&t),
+            Delta::Content(t) => text.push_str(&t),
+            _ => {}
+        }
+    }
+    (think, text)
+}
+
+#[test]
+fn answer_inside_reasoning_is_moved_out() {
+    // the bug: the server's parser missed the end of thinking, so the answer came as reasoning (shown grey)
+    let r = |s: &str| Delta::Reasoning(s.into());
+    let (think, text) = split_all(vec![r("let me see"), r(" </th"), r("ink>\n\nParis is"), r(" the capital.")]);
+    assert_eq!(think, "let me see ");
+    assert_eq!(text, "Paris is the capital.");
+    // a plain reply is left alone, even with a "<" in it
+    let (think, text) = split_all(vec![r("a < b"), Delta::Content("yes".into())]);
+    assert_eq!((think.as_str(), text.as_str()), ("a < b", "yes"));
+}
+
+#[test]
+fn thinking_inside_content_is_moved_out() {
+    // no reasoning parser on the server: the thinking comes in content between tags
+    let c = |s: &str| Delta::Content(s.into());
+    let (think, text) = split_all(vec![c("<thi"), c("nk>\nhmm"), c("</think>\n"), c("Hello")]);
+    assert_eq!((think.as_str(), text.as_str()), ("hmm", "Hello"));
+    // content that only starts like a tag
+    let (think, text) = split_all(vec![c("<b>bold</b>")]);
+    assert_eq!((think.as_str(), text.as_str()), ("", "<b>bold</b>"));
+    // held text comes out before the end of the answer
+    let mut s = Split::default();
+    assert!(s.feed(c("<th")).is_empty());
+    let out = s.feed(Delta::Done { finish: Some("stop".into()), stats: Stats::default() });
+    assert_eq!(out[0], Delta::Content("<th".into()));
+    assert!(matches!(out[1], Delta::Done { .. }));
+}
+
+#[test]
+fn thinking_only_reply_is_the_answer() {
+    assert_eq!(reply_text("", "The answer is 4.", Some("stop")), "The answer is 4.");
+    assert_eq!(reply_text("4", "thinking", Some("stop")), "4");
+    // cut by the length limit in the middle of thinking: no answer
+    assert_eq!(reply_text("", "still thinking", Some("length")), "");
+}
+
+#[test]
+fn stream_moves_answer_out_of_reasoning() {
+    let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"ok</think>\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Hi there\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}", sse.len(), sse).into_boxed_str());
+    let (ep, h) = fake(reply);
+    let mut got = vec![];
+    chat_stream(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(false)), |d| got.push(d)).unwrap();
+    assert_eq!(got[0], Delta::Reasoning("ok".into()));
+    assert_eq!(got[1], Delta::Content("Hi there".into()));
     h.join().unwrap();
 }
