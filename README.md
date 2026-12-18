@@ -54,6 +54,12 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
+- `/advisor on|off`: off by default. On, after each prompt you write the model first reads it and asks a few
+  questions (up to 5, each with options A, B, C... and a last `Your answer`, which you type) about what the prompt
+  leaves open; then it rewrites your prompt with the answers in it, shows it, and you pick which one is sent (the new
+  one, or yours as you wrote it). Ctrl+C at any step sends nothing. A prompt that is clear enough is sent as it is,
+  and so is one when the advisor fails. The questions and the rewrite are not in the chat: it holds only the prompt
+  that was sent. Commands (`/...`) and `@learn` are not advised.
 - `/jasosa on|off`: the `@jasosa` tool, on by default. Grey in the menu (and it says why) when the engine takes
   no note records (BadPolyStrata with jasosa); there the tool is not offered at all.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its

@@ -1,0 +1,236 @@
+// /advisor in the REPL: the questions (a picker like the / menu: A, B, C... and a last "Your answer" that
+// takes a typed line), the rewrite, and the choice between the new prompt and the one as typed.
+
+use super::*;
+use crate::advisor::{self, Question};
+
+pub(super) struct AdvisePending {
+    pub original: String,
+    pub qs: Vec<Question>,
+    pub idx: usize,
+    pub answers: Vec<(String, String)>,
+    pub typing: bool,           // "Your answer" was picked: the line being typed is it
+    pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
+}
+
+impl AdvisePending {
+    // the rows of the question being asked: the options as A, B, C... and the last, "Your answer"
+    fn rows(&self) -> Vec<(String, String)> {
+        let q = &self.qs[self.idx];
+        let mut v: Vec<(String, String)> = q.options.iter().enumerate().map(|(i, o)| (((b'A' + i as u8) as char).to_string(), o.clone())).collect();
+        v.push((advisor::YOURS.to_string(), "write it yourself".to_string()));
+        v
+    }
+}
+
+pub(super) const SEND_CHOICES: [(&str, &str); 2] = [("Yes", "send the new prompt"), ("No", "send mine as I wrote it")];
+
+fn as_refs(v: &[(String, String)]) -> Vec<(&str, &str)> {
+    v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+}
+
+impl Repl {
+    // the last exchange of the chat, for the questions
+    fn last_exchange(&self) -> Option<(String, String)> {
+        let content = |m: &Json| m.get("content").and_then(Json::as_str).unwrap_or("").to_string();
+        let role = |m: &Json| m.get("role").and_then(Json::as_str).unwrap_or("").to_string();
+        let ai = self.messages.iter().rposition(|m| role(m) == "assistant" && !content(m).trim().is_empty())?;
+        let ui = self.messages[..ai].iter().rposition(|m| role(m) == "user")?;
+        Some((content(&self.messages[ui]), content(&self.messages[ai])))
+    }
+
+    // one request of the advisor's own, on its own thread; the model's text comes back through `done`
+    fn advise_thread(&self, msgs: Vec<Json>, done: impl FnOnce(Result<String, String>) + Send + 'static) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = api::chat_request(&self.model.id, &msgs, self.judge_effort().as_deref());
+        let (ep, c2) = (self.ep.clone(), cancel.clone());
+        thread::spawn(move || done(learn::server::ask(&ep, &req, None, c2).map(|v| if v.content.trim().is_empty() { v.reasoning } else { v.content })));
+        Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
+    }
+
+    pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
+        out(&format!("{}advisor · reading your prompt{}\n", self.c(DIM), self.c(RESET)));
+        let before = self.last_exchange();
+        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
+        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], typing: false, fixed: None };
+        let tx = tx.clone();
+        self.advise_thread(msgs, move |r| {
+            let mut p = p;
+            let res = r.map(|t| advisor::parse_questions(&t));
+            if let Ok(q) = &res {
+                p.qs = q.clone();
+            }
+            let _ = tx.send(Ev::AdviseQs(Box::new(p), res.map(|_| ())));
+        })
+    }
+
+    // the questions came: ask the first, or send the prompt as it is
+    pub(super) fn advise_qs(&mut self, l: Learning, p: AdvisePending, res: Result<(), String>, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        match res {
+            Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                Step::Idle
+            }
+            Err(e) => {
+                out(&format!("{}advisor failed ({}): sent as it is{}\n", d, cut(&e, 100), r));
+                self.submit_now(&p.original, tx)
+            }
+            Ok(()) if p.qs.is_empty() => {
+                out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
+                self.submit_now(&p.original, tx)
+            }
+            Ok(()) => self.advise_ask(p),
+        }
+    }
+
+    // shows the question at p.idx
+    fn advise_ask(&mut self, mut p: AdvisePending) -> Step {
+        let (b, r) = (self.c(BOLD), self.c(RESET));
+        p.typing = false;
+        let q = p.qs[p.idx].text.clone();
+        let head = format!("{}{} ({}/{}){}", b, q, p.idx + 1, p.qs.len(), r);
+        let rows = p.rows();
+        if self.tty {
+            self.show_choice(&head, &as_refs(&rows));
+        } else {
+            out(&format!("{}\n", head));
+            for (n, w) in &rows {
+                out(&format!("  {} {}\n", n, w));
+            }
+        }
+        Step::AdviseAsk(Box::new(p))
+    }
+
+    // an answer, picked or typed: the next question, or the rewrite
+    fn advise_answered(&mut self, mut p: AdvisePending, answer: String, tx: &Sender<Ev>) -> Step {
+        let q = p.qs[p.idx].text.clone();
+        p.answers.push((q, answer));
+        p.idx += 1;
+        if p.idx < p.qs.len() {
+            return self.advise_ask(p);
+        }
+        out(&format!("{}advisor · writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
+        let msgs = advisor::rewrite_request(&p.original, &p.answers);
+        let tx = tx.clone();
+        self.advise_thread(msgs, move |r| {
+            let _ = tx.send(Ev::AdviseText(Box::new(p), r));
+        })
+    }
+
+    // the rewrite came: shown, and the user picks which prompt goes
+    pub(super) fn advise_text(&mut self, l: Learning, mut p: AdvisePending, res: Result<String, String>, tx: &Sender<Ev>) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        match res {
+            Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                Step::Idle
+            }
+            Err(e) => {
+                out(&format!("{}advisor failed ({}): sent as you wrote it{}\n", d, cut(&e, 100), r));
+                self.submit_now(&p.original, tx)
+            }
+            Ok(t) => match advisor::clean_prompt(&t) {
+                None => {
+                    out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));
+                    self.submit_now(&p.original, tx)
+                }
+                Some(fixed) => {
+                    out(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
+                    if self.tty {
+                        self.show_choice(&format!("{}send the new prompt?{}", b, r), &SEND_CHOICES);
+                    } else {
+                        out("send the new prompt? [Y/n] ");
+                    }
+                    p.fixed = Some(fixed);
+                    Step::AdviseReview(Box::new(p))
+                }
+            },
+        }
+    }
+
+    // a typed line (a pipe, or "Your answer"), for either step
+    pub(super) fn advise_line(&mut self, s: Step, line: &str, tx: &Sender<Ev>) -> Step {
+        match s {
+            Step::AdviseAsk(p) => {
+                let a = advisor::answer_of(&p.qs[p.idx], line);
+                if a.trim().is_empty() {
+                    return Step::AdviseAsk(p);
+                }
+                self.advise_answered(*p, a, tx)
+            }
+            Step::AdviseReview(p) => {
+                let send_new = matches!(line.trim().to_lowercase().as_str(), "" | "y" | "yes");
+                let text = if send_new { p.fixed.clone().unwrap_or_else(|| p.original.clone()) } else { p.original.clone() };
+                self.submit_now(&text, tx)
+            }
+            other => other,
+        }
+    }
+
+    // a key while a question or the choice waits (not while "Your answer" is typed)
+    pub(super) fn advise_key(&mut self, k: Key, s: Step, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        match s {
+            Step::AdviseAsk(mut p) => {
+                let rows = p.rows();
+                let opts = as_refs(&rows);
+                let k = match self.move_choice(k, &opts) {
+                    Some(k) => k,
+                    None => return Step::AdviseAsk(p),
+                };
+                match k {
+                    Key::CtrlC => {
+                        self.end_choice(&opts, opts.len() - 1);
+                        out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                        Step::Idle
+                    }
+                    Key::Char(c) => {
+                        // a letter picks its option; the last row's letter is Y (Your answer)
+                        let i = if c.eq_ignore_ascii_case(&'y') { Some(opts.len() - 1) } else { (c.to_ascii_uppercase() as usize).checked_sub('A' as usize).filter(|i| *i < p.qs[p.idx].options.len()) };
+                        match i {
+                            Some(i) if i + 1 == opts.len() => {
+                                self.end_choice(&opts, i);
+                                p.typing = true;
+                                Step::AdviseAsk(p)
+                            }
+                            Some(i) => {
+                                let a = p.qs[p.idx].options[i].clone();
+                                // the row that stays shows the option's text, not only its letter
+                                let kept: Vec<(String, String)> = rows.iter().map(|(n, w)| (format!("{} {}", n, w), String::new())).collect();
+                                self.end_choice(&as_refs(&kept), i);
+                                self.advise_answered(*p, a, tx)
+                            }
+                            None => Step::AdviseAsk(p),
+                        }
+                    }
+                    _ => Step::AdviseAsk(p),
+                }
+            }
+            Step::AdviseReview(p) => {
+                let k = match self.move_choice(k, &SEND_CHOICES) {
+                    Some(k) => k,
+                    None => return Step::AdviseReview(p),
+                };
+                match k {
+                    Key::Char('y') | Key::Char('Y') => {
+                        self.end_choice(&SEND_CHOICES, 0);
+                        let t = p.fixed.clone().unwrap_or_else(|| p.original.clone());
+                        self.submit_now(&t, tx)
+                    }
+                    Key::Char('n') | Key::Char('N') => {
+                        self.end_choice(&SEND_CHOICES, 1);
+                        self.submit_now(&p.original, tx)
+                    }
+                    Key::CtrlC => {
+                        self.end_choice(&SEND_CHOICES, 1);
+                        out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                        Step::Idle
+                    }
+                    _ => Step::AdviseReview(p),
+                }
+            }
+            other => other,
+        }
+    }
+}

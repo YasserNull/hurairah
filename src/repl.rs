@@ -16,6 +16,8 @@ use crate::project::{self, Project};
 
 mod init_ui;
 mod topic_ui;
+mod advisor_ui;
+use advisor_ui::AdvisePending;
 use init_ui::{InitDone, InitPending, ProbeDone};
 use topic_ui::{TopicDone, TopicRun};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
@@ -616,6 +618,8 @@ enum Ev {
     TopicSay(String),                  // a topic being learned: what it is doing now
     TopicAsk(String, bool, Sender<bool>), // a topic's question to the user (with its default); the answer goes back
     TopicEnd(Box<TopicDone>),
+    AdviseQs(Box<AdvisePending>, Result<(), String>), // /advisor: the questions are in the pending
+    AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
 }
 
 // @learn running on its own thread
@@ -1383,7 +1387,7 @@ impl Repl {
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
             let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
-            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_))) {
+            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_))) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
@@ -1572,6 +1576,26 @@ impl Repl {
                                 }
                                 continue;
                             }
+                            // the advisor's question (a picker) or its choice; "Your answer" falls through to the editor
+                            if matches!(&busy, Step::AdviseReview(_)) || matches!(&busy, Step::AdviseAsk(p) if !p.typing) {
+                                let b = std::mem::replace(&mut busy, Step::Idle);
+                                match self.advise_key(k, b, &tx) {
+                                    Step::Idle => next = Some(Step::Idle),
+                                    Step::AdviseAsk(p) if p.typing => {
+                                        ed = ed.fresh();
+                                        screen = Screen::default();
+                                        screen.draw(&ed, &[]);
+                                        busy = Step::AdviseAsk(p);
+                                    }
+                                    s => {
+                                        if matches!(s, Step::Answering(_)) {
+                                            self.started();
+                                        }
+                                        busy = s;
+                                    }
+                                }
+                                continue;
+                            }
                             if let Step::Confirm(call) = &busy {
                                 let call = call.clone();
                                 if let Some(s) = self.confirm_key(k, call, &tx) {
@@ -1588,6 +1612,12 @@ impl Repl {
                                 Edit::Changed => {
                                     let items = self.items(&ed.buf);
                                     screen.draw(&ed, &items);
+                                }
+                                Edit::Interrupt if matches!(busy, Step::AdviseAsk(_)) => {
+                                    screen.clear_menu(&ed);
+                                    out(&format!("\n{}advisor stopped, nothing sent{}\n\n", DIM, RESET));
+                                    ed = ed.fresh();
+                                    next = Some(Step::Idle);
                                 }
                                 Edit::Interrupt if matches!(busy, Step::InitAsk(_)) => {
                                     screen.clear_menu(&ed);
@@ -1624,10 +1654,16 @@ impl Repl {
                                     tmp.sel = 0;
                                     screen.clear_menu(&tmp);
                                     out("\n");
-                                    if let Step::EditNote(_) | Step::InitAsk(_) | Step::ProbeReview(_) = &busy {
+                                    if let Step::EditNote(_) | Step::InitAsk(_) | Step::ProbeReview(_) | Step::AdviseAsk(_) = &busy {
                                         let b = std::mem::replace(&mut busy, Step::Idle);
                                         match self.on_line(b, &line, &tx) {
                                             Step::Idle => next = Some(Step::Idle),
+                                            // the next question is a picker: no line to type
+                                            Step::AdviseAsk(p) => busy = Step::AdviseAsk(p),
+                                            s @ Step::Answering(_) => {
+                                                busy = s;
+                                                self.started();
+                                            }
                                             s @ (Step::InitAsk(_) | Step::ProbeReview(_)) => {
                                                 ed = ed.fresh();
                                                 screen = Screen::default();
@@ -1739,6 +1775,16 @@ impl Repl {
                         next = Some(self.kind_done(l, *p, res, &tx));
                     }
                 }
+                Ev::AdviseQs(p, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.advise_qs(l, *p, res, &tx));
+                    }
+                }
+                Ev::AdviseText(p, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.advise_text(l, *p, res, &tx));
+                    }
+                }
                 Ev::LearnEnd(inp, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.learn_done(l, *inp, res));
@@ -1792,6 +1838,14 @@ impl Repl {
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
             return self.learn_start(feedback, both, tx);
         }
+        if self.sw.advisor && !line.trim().is_empty() {
+            return self.advise_start(line, tx);
+        }
+        self.submit_now(line, tx)
+    }
+
+    // the prompt as it goes to the model (the advisor, if on, has had its say)
+    fn submit_now(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         // @search, @command, @research are hints: the message stays as written, with a note after it
         let text = match tools::mention_note(line, &self.sw) {
             Some(n) => format!("{}\n\n{}", line, n),
@@ -2243,6 +2297,7 @@ impl Repl {
             Step::InitCheck(p) => self.init_check_line(p, line, tx),
             Step::ProbeReview(d) => self.probe_line(d, line),
             Step::LearnKind(p) => self.kind_line(*p, line, tx),
+            s @ (Step::AdviseAsk(_) | Step::AdviseReview(_)) => self.advise_line(s, line, tx),
             Step::TopicAgain(t) => self.topic_again_line(*t, line, tx),
             Step::TopicRemove(t) => self.topic_remove_line(*t, line),
             Step::Topic(mut t) => {
@@ -3239,6 +3294,8 @@ enum Step {
     Topic(TopicRun),               // a topic being learned on its own thread (maybe waiting for a yes)
     TopicAgain(Box<crate::research::topic::Topic>),  // the topic was learned before: go on? [Y/n]
     TopicRemove(Box<crate::research::topic::Topic>), // /learn remove T1: sure? [y/N]
+    AdviseAsk(Box<AdvisePending>),    // /advisor: a question waiting for its option, or for the typed answer
+    AdviseReview(Box<AdvisePending>), // /advisor: the new prompt, waiting for yes or no
     Quit,
 }
 
