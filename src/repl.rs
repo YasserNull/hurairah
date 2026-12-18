@@ -701,6 +701,7 @@ pub struct Repl {
     created: u64,
     chats: Option<Vec<session::Session>>, // saved chats other than this one, read when /resume needs them
     mode: Mode,               // how the model calls tools: native tool calls, or CALL lines in the text
+    pick: usize,              // the row picked in an approval list (Yes, No, Always)
     commands_ok: bool,        // "a" at the question: commands run without asking for the rest of this chat
     call_n: usize,            // tool calls in this chat, for their ids
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
@@ -991,6 +992,7 @@ impl Repl {
             chats: None,
             mode: Mode::Native,
             commands_ok: false,
+            pick: 0,
             call_n: 0,
             queue: VecDeque::new(),
             turn_calls: 0,
@@ -1427,14 +1429,18 @@ impl Repl {
                                 continue;
                             }
                             if let Step::InitCheck(_) = &busy {
+                                let k = match self.move_choice(k, &CHECK_CHOICES) {
+                                    Some(k) => k,
+                                    None => continue,
+                                };
                                 let ans = match k {
-                                    Key::Cr | Key::Lf | Key::Char('y') | Key::Char('Y') => "y",
+                                    Key::Char('y') | Key::Char('Y') => "y",
                                     Key::Char('a') | Key::Char('A') => "a",
                                     Key::Char('n') | Key::Char('N') => "n",
                                     Key::CtrlC => "stop",
                                     _ => continue,
                                 };
-                                out("\n");
+                                self.end_choice(&CHECK_CHOICES, match ans { "y" => 0, "a" => 2, _ => 1 });
                                 if let Step::InitCheck(p) = std::mem::replace(&mut busy, Step::Idle) {
                                     match self.init_check_line(p, ans, &tx) {
                                         Step::Idle => next = Some(Step::Idle),
@@ -2705,7 +2711,7 @@ impl Repl {
 
     // the next call of the last answer; with none left, the model answers again with the results
     fn next_call(&mut self, tx: &Sender<Ev>) -> Step {
-        let (d, r) = (self.c(DIM), self.c(RESET));
+        let r = self.c(RESET);
         loop {
             let call = match self.queue.pop_front() {
                 Some(c) => c,
@@ -2763,7 +2769,7 @@ impl Repl {
                             self.add_result(&call, "the user could not be asked, so this did not run. They can allow commands with /command auto.");
                             continue;
                         }
-                        out(&format!("{}run?{} {}  {}[enter yes · n no · a yes for this chat]{}", self.c(BOLD), r, cmd, d, r));
+                        self.show_choice(&format!("{}run?{} {}", self.c(BOLD), r, cmd), &RUN_CHOICES);
                         return Step::Confirm(call);
                     }
                     return self.start_command(call, cmd, tx);
@@ -2876,26 +2882,68 @@ impl Repl {
 
     // a key while the command waits for a yes: Enter runs it, n declines, a runs this and the rest of
     // the chat's commands, Ctrl+C declines and stops the answer
+    // an approval question as a list like the / menu (on a terminal; a pipe gets the text question)
+    pub(super) fn show_choice(&mut self, question: &str, opts: &[(&str, &str)]) {
+        self.pick = 0;
+        out(&format!("{}\n", question));
+        self.draw_choice(opts, false);
+    }
+
+    fn draw_choice(&self, opts: &[(&str, &str)], redraw: bool) {
+        let mut s = String::new();
+        if redraw {
+            s.push_str(&format!("\x1b[{}A", opts.len() - 1));
+        }
+        s.push_str("\r\x1b[J");
+        let rows = choice_rows(opts, self.pick, self.cols.max(20));
+        let lines: Vec<String> = rows.iter().map(|(l, sel)| format!("{}{}{}", if *sel { self.c(INV) } else { "" }, l, self.c(RESET))).collect();
+        s.push_str(&lines.join("\r\n"));
+        out(&s);
+    }
+
+    // Up and Down move the pick; anything else is a key for the caller (Enter as the picked row's letter)
+    pub(super) fn move_choice(&mut self, k: Key, opts: &[(&str, &str)]) -> Option<Key> {
+        let letters: Vec<char> = opts.iter().map(|(n, _)| n.chars().next().unwrap_or('y').to_ascii_lowercase()).collect();
+        let (sel, key) = choice_key(k, self.pick, opts.len(), &letters);
+        self.pick = sel;
+        match key {
+            None => {
+                self.draw_choice(opts, true);
+                None
+            }
+            Some(k) => Some(k),
+        }
+    }
+
+    // the rows go, the answer stays as one line
+    pub(super) fn end_choice(&mut self, opts: &[(&str, &str)], took: usize) {
+        out(&format!("\x1b[{}A\r\x1b[J{}  {}{}\n", opts.len() - 1, self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
+    }
+
     fn confirm_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
         let cmd = call.arg("cmd").unwrap_or_default();
+        let k = match self.move_choice(k, &RUN_CHOICES) {
+            Some(k) => k,
+            None => return None,
+        };
         match k {
-            Key::Cr | Key::Lf => {
-                out("\n");
+            Key::Char('y') | Key::Char('Y') => {
+                self.end_choice(&RUN_CHOICES, 0);
                 Some(self.start_command(call, cmd, tx))
             }
             Key::Char('a') | Key::Char('A') => {
-                out("\n");
+                self.end_choice(&RUN_CHOICES, 2);
                 self.commands_ok = true;
                 Some(self.start_command(call, cmd, tx))
             }
             Key::Char('n') | Key::Char('N') => {
-                out("\n");
+                self.end_choice(&RUN_CHOICES, 1);
                 self.tool_line(&format!("Did not run {} · you declined", cut(&cmd, 60)));
                 self.add_result(&call, "the user declined to run this");
                 Some(self.next_call(tx))
             }
             Key::CtrlC => {
-                out("\n");
+                self.end_choice(&RUN_CHOICES, 1);
                 self.tool_line(&format!("Did not run {} · stopped", cut(&cmd, 60)));
                 self.add_result(&call, "the user stopped this");
                 for c in std::mem::take(&mut self.queue) {
@@ -2963,6 +3011,33 @@ fn spawn_input(tx: Sender<Ev>, tty: bool) {
         }
         let _ = tx.send(Ev::InputClosed);
     });
+}
+
+// The rows of an approval question, drawn like the / menu: a name and what it does. Enter takes the
+// highlighted one; the first letter takes one at once.
+pub const RUN_CHOICES: [(&str, &str); 3] = [("Yes", "run it"), ("No", "do not run it"), ("Always", "yes for the rest of this chat")];
+pub const CHECK_CHOICES: [(&str, &str); 3] = [("Yes", "run this check"), ("No", "skip it"), ("All", "yes for all the checks")];
+
+// the text of each row and whether it is the picked one; "›" marks it where there is no colour
+pub fn choice_rows(opts: &[(&str, &str)], sel: usize, cols: usize) -> Vec<(String, bool)> {
+    opts.iter()
+        .enumerate()
+        .map(|(i, (name, what))| {
+            let line: String = format!("{} {:<8} {}", if i == sel { "›" } else { " " }, name, what).chars().take(cols.saturating_sub(1)).collect();
+            (line, i == sel)
+        })
+        .collect()
+}
+
+// Up and Down (and Tab) move the pick and redraw the rows: None. Enter becomes the key of the picked row
+// (y, n or a); any other key comes back as it is.
+pub fn choice_key(k: Key, sel: usize, n: usize, letters: &[char]) -> (usize, Option<Key>) {
+    match k {
+        Key::Up => ((sel + n - 1) % n, None),
+        Key::Down | Key::Tab => ((sel + 1) % n, None),
+        Key::Cr | Key::Lf => (sel, Some(Key::Char(letters[sel.min(n - 1)]))),
+        k => (sel, Some(k)),
+    }
 }
 
 // Redraws the input line and the menu under it. Remembers how far the cursor is below the

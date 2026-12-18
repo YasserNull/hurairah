@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{notes_desc, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, switch_desc, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{choice_key, choice_rows, RUN_CHOICES, CHECK_CHOICES, notes_desc, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, switch_desc, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::settings::{CommandMode, Switches};
 use hurairah::term::Key;
 
@@ -416,4 +416,24 @@ fn the_banner_line_says_what_the_project_gave() {
     p.agents = Some(("AGENTS.md".into(), "a".repeat(400)));
     p.notes = "n".repeat(40);
     assert_eq!(project_line(&p), "project /code/x · AGENTS.md ~100 tokens · notes ~10 tokens");
+}
+
+#[test]
+fn approval_questions_are_lists_like_the_menu() {
+    let rows = choice_rows(&RUN_CHOICES, 0, 80);
+    assert_eq!(rows[0], ("› Yes      run it".to_string(), true));
+    assert_eq!(rows[1], ("  No       do not run it".to_string(), false));
+    assert_eq!(rows[2].0, "  Always   yes for the rest of this chat");
+    assert_eq!(choice_rows(&CHECK_CHOICES, 2, 80)[2].0, "› All      yes for all the checks");
+    // a narrow screen cuts the line, never wraps it
+    assert!(choice_rows(&RUN_CHOICES, 0, 12).iter().all(|(l, _)| l.chars().count() <= 11));
+    let l = ['y', 'n', 'a'];
+    // Up and Down wrap round and give no key; Enter is the picked row's letter; letters pass through
+    assert_eq!(choice_key(Key::Down, 2, 3, &l), (0, None));
+    assert_eq!(choice_key(Key::Up, 0, 3, &l), (2, None));
+    assert_eq!(choice_key(Key::Tab, 0, 3, &l), (1, None));
+    assert_eq!(choice_key(Key::Cr, 1, 3, &l), (1, Some(Key::Char('n'))));
+    assert_eq!(choice_key(Key::Lf, 2, 3, &l), (2, Some(Key::Char('a'))));
+    assert_eq!(choice_key(Key::Char('n'), 0, 3, &l), (0, Some(Key::Char('n'))));
+    assert_eq!(choice_key(Key::CtrlC, 0, 3, &l), (0, Some(Key::CtrlC)));
 }

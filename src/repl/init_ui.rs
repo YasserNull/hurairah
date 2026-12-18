@@ -216,9 +216,10 @@ impl Repl {
         let c = p.checks[p.ci].clone();
         if self.asks() && !p.run_all && !self.commands_ok {
             let why = if c.why.is_empty() { String::new() } else { format!(" · {}", c.why) };
-            out(&format!("{}check?{} {}  {}({}{}) [enter yes · n no · a yes for all]{}", b, r, c.cmd, d, c.kind, why, r));
-            if !self.tty {
-                out("\n");
+            if self.tty {
+                self.show_choice(&format!("{}check?{} {}  {}({}{}){}", b, r, c.cmd, d, c.kind, why, r), &CHECK_CHOICES);
+            } else {
+                out(&format!("{}check?{} {}  {}({}{}) [enter yes · n no · a yes for all]{}\n", b, r, c.cmd, d, c.kind, why, r));
             }
             return Step::InitCheck(p);
         }

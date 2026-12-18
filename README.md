@@ -70,7 +70,8 @@ The model has four tools and calls them itself when a request needs them; you do
 - `search`: one web search; reads the best parts of the top two pages. Line: `· Searched "rust 1.97"`.
 - `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;
   the model gets the exit code and the first and last 4 KB of the output. Line: `· Ran ls -la · exit 0 · 0.1s`.
-  Before each one it asks `run? ls -la  [enter yes · n no · a yes for this chat]`; `/command auto` stops asking,
+  Before each one it asks `run? ls -la` as a list like the `/` menu (Yes, No, Always: Up/Down and Enter, or `y`, `n`,
+  `a`; Always is for the rest of the chat); `/command auto` or `/approval on` stops asking,
   `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the
   question, so a command only runs with `/command auto`.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.
