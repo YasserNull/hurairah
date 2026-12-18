@@ -7,6 +7,7 @@ You are now working as a planner on this request. Do not start building yet. Pro
 5. Order the work: a sequence of small steps, each with a check that shows it works (a test, a run, a screenshot, a value). Put the first step that can be finished alone first, and a working version early.
 6. List the risks: what could break, what is not known yet, and what would change the plan.
 7. End with the plan as a checklist (for Todo.md): one item per step, in order, with its check.
+8. Under each step of the checklist write one line: `effort: none`, `effort: low`, `effort: medium`, `effort: high` or `effort: xhigh`, for how much thinking that step needs (a lookup or an edit: low; a design or a hard bug: high). The application uses the last such line for the work that follows.
 
 Example of the parts for a small browser game, to show the level of detail: the game loop, drawing, the player's input, the physics of the player, the obstacles and their spawning, collision, the score, restart, saving the best score. Research: the canvas drawing API and its loop timing, the input events, the storage API if a score is saved. Build order: draw a still frame, move it with the loop, add input, add one obstacle, collision, then the rest.
 

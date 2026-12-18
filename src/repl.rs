@@ -93,6 +93,16 @@ const MENTIONS: [(&str, &str); 5] = [
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
 // None when the last word is not an @ word (or the line ends with a space).
+// the level a plan line names: "effort: low" (a bullet or a heading may come before it), lower case
+pub fn effort_line(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|l| {
+        let t = l.trim().trim_start_matches(['-', '*', '#', ' ']).trim_start_matches("**");
+        let rest = t.strip_prefix("effort:").or_else(|| t.strip_prefix("Effort:"))?;
+        let word: String = rest.trim().trim_start_matches("**").chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        (!word.is_empty()).then(|| word.to_lowercase())
+    })
+}
+
 pub fn mention_menu(buf: &str) -> Option<Vec<Item>> {
     if buf.ends_with(char::is_whitespace) {
         return None;
@@ -134,15 +144,19 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     if !buf.starts_with('/') {
         return mention_menu(buf).unwrap_or_default();
     }
-    // the argument of /effort (and its old name /think): the levels
+    // the argument of /effort (and its old name /think): the levels, and auto (the plan sets them)
     for name in ["/effort", "/think"] {
         if let Some(arg) = buf.strip_prefix(name).and_then(|a| a.strip_prefix(' ')) {
             let arg = arg.trim_start();
-            return efforts
-                .iter()
+            let mut levels: Vec<&str> = efforts.iter().map(String::as_str).collect();
+            if !levels.is_empty() {
+                levels.push("auto");
+            }
+            return levels
+                .into_iter()
                 .filter(|e| e.starts_with(arg))
                 .map(|e| {
-                    let desc = if Some(e.as_str()) == effort { "current" } else { "" };
+                    let desc = if effort == Some(e) { "current" } else if e == "auto" { "the plan's effort: lines set it per step" } else { "" };
                     item(&format!("{} {}", name, e), desc, true)
                 })
                 .collect();
@@ -411,6 +425,14 @@ pub fn research_arg(rest: &str) -> ResearchArg {
 
 // ---------- the line editor (pure, tested) ----------
 
+// the / menu shows this many items at a time; Left and Right turn the page when it has more
+pub const MENU_PAGE: usize = 6;
+
+// a menu with more than a page, for a line that starts a command
+fn paged(items: &[Item], buf: &str) -> bool {
+    buf.starts_with('/') && items.len() > MENU_PAGE
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Edit {
     Nothing,
@@ -530,6 +552,20 @@ impl Editor {
                 self.back = 0;
                 self.sel = 0;
                 Edit::Changed
+            }
+            // the menu, when it has more than a page: Left and Right turn the page (the cursor is for the line)
+            Key::Left | Key::Right if paged(items, &self.buf) => {
+                let cur = selected(items, self.sel).unwrap_or(0) / MENU_PAGE;
+                let last = items.len().div_ceil(MENU_PAGE) - 1;
+                let to = if k == Key::Left { cur.checked_sub(1) } else { Some(cur + 1).filter(|p| *p <= last) };
+                match to {
+                    Some(p) => {
+                        let from = p * MENU_PAGE;
+                        self.sel = (from..(from + MENU_PAGE).min(items.len())).find(|&i| items[i].enabled).unwrap_or(from);
+                        Edit::Changed
+                    }
+                    None => Edit::Nothing,
+                }
             }
             Key::Left => {
                 let n = self.buf.chars().count();
@@ -1921,11 +1957,18 @@ impl Repl {
                     out(&format!(
                         "{}effort: {} (levels: {}){}\n",
                         d,
-                        self.effort.as_deref().unwrap_or("server default"),
+                        match (self.effort.as_deref(), self.effort_now()) {
+                            (Some("auto"), now) => format!("auto (now: {})", now.as_deref().unwrap_or("server default")),
+                            (set, _) => set.unwrap_or("server default").to_string(),
+                        },
                         self.model.efforts.join(", "),
                         r
                     ));
                 }
+            }
+            Command::Effort(Some(level)) if level == "auto" && !self.model.efforts.is_empty() => {
+                out(&format!("{}effort: auto (the plan's effort: lines set it per step){}\n", d, r));
+                self.effort = Some(level);
             }
             Command::Effort(Some(level)) => {
                 if self.model.efforts.contains(&level) {
@@ -2098,10 +2141,29 @@ impl Repl {
             (Some(q), true) => q.clone(),
             _ => {
                 let messages = tools::wire(&self.messages[..idx], note, self.mode, false);
-                api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(defs))
+                api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(defs))
             }
         };
         flow::Target { question, thinking: text(&self.messages[idx], "reasoning"), answer: text(&self.messages[idx], "content"), req }
+    }
+
+    // The thinking level for the next request. Auto: the latest `effort:` line in this turn's answers (the
+    // planner writes one under each step: "effort: low"), if it is a level the model has; else the server's.
+    fn effort_now(&self) -> Option<String> {
+        if self.effort.as_deref() != Some("auto") {
+            return self.effort.clone();
+        }
+        let start = self.messages.iter().rposition(|m| m.get("role").and_then(Json::as_str) == Some("user")).unwrap_or(0);
+        for m in self.messages[start..].iter().rev() {
+            if m.get("role").and_then(Json::as_str) != Some("assistant") {
+                continue;
+            }
+            let text = m.get("content").and_then(Json::as_str).unwrap_or("");
+            if let Some(level) = effort_line(text) {
+                return self.model.efforts.iter().any(|e| *e == level).then_some(level);
+            }
+        }
+        None
     }
 
     fn judge_effort(&self) -> Option<String> {
@@ -2199,7 +2261,7 @@ impl Repl {
         let note = tools::system_note(&self.sw, self.mode);
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
-        let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort.as_deref(), Some(&defs));
+        let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort_now().as_deref(), Some(&defs));
         let idxs: Vec<usize> = (0..self.messages.len()).filter(|&i| self.is_answer(i)).collect();
         let targets: Vec<flow::Target> = idxs.iter().map(|&i| self.target_at(i, &note, &defs)).collect();
         let last = targets.last().cloned().unwrap_or_else(|| flow::Target { question: String::new(), thinking: String::new(), answer: String::new(), req: Json::Null });
@@ -2209,7 +2271,7 @@ impl Repl {
             ep: self.ep.clone(),
             model: self.model.id.clone(),
             judge_effort,
-            effort: self.effort.clone(),
+            effort: self.effort_now(),
             req: last.req,
             question: last.question,
             thinking: last.thinking,
@@ -2552,7 +2614,7 @@ impl Repl {
         let tap: crate::research::steps::Tap = Box::new(move |step: &str, d: &Delta| {
             let _ = tap_tx.send(Ev::ResearchModel(step.to_string(), d.clone()));
         });
-        let engine = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort.clone(), tap: Some(tap) };
+        let engine = Engine { ep: self.ep.clone(), model: self.model.id.clone(), effort: self.effort_now(), tap: Some(tap) };
         let brain = crate::research::steps::WithNotes { inner: engine, notes: self.notes_block() };
         let (c, tx) = (cancel.clone(), tx.clone());
         thread::spawn(move || {
@@ -2715,7 +2777,7 @@ impl Repl {
         // past the limit of calls for one message, no tools: the model answers with what it has
         let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
-        let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
+        let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
         let ids = self.note_ids();
         if !ids.is_empty() {
             // the saved note records of this model go into the thinking where their step comes up
@@ -3159,7 +3221,7 @@ impl Repl {
             ep: self.ep.clone(),
             model: self.model.id.clone(),
             jasosa: self.jasosa.clone().unwrap_or_default(),
-            effort: self.effort.clone(),
+            effort: self.effort_now(),
             judge_effort: self.judge_effort(),
             cancel: cancel.clone(),
         };
@@ -3462,8 +3524,12 @@ impl Screen {
             }
             s.push_str(&format!("{}\r\n{}\x1b[K{}", RESET, BAND, RESET));
         }
+        // the menu shows one page of MENU_PAGE items: the page of the selected item
         let sel = selected(items, ed.sel);
-        for (i, it) in items.iter().enumerate() {
+        let start = sel.unwrap_or(0) / MENU_PAGE * MENU_PAGE;
+        let page = &items[start.min(items.len())..(start + MENU_PAGE).min(items.len())];
+        for (k, it) in page.iter().enumerate() {
+            let i = start + k;
             let line: String = format!("  {:<10} {}", it.text, it.desc).chars().take(cols.saturating_sub(1)).collect();
             let look = if !it.enabled {
                 GREY
@@ -3474,8 +3540,14 @@ impl Screen {
             };
             s.push_str(&format!("\r\n{}{}{}", look, line, RESET));
         }
+        let pages = items.len().div_ceil(MENU_PAGE);
+        let footer = pages > 1;
+        if footer {
+            let text = format!("  page {}/{} · ← → turns the page", start / MENU_PAGE + 1, pages);
+            s.push_str(&format!("\r\n{}{}{}", DIM, text.chars().take(cols.saturating_sub(1)).collect::<String>(), RESET));
+        }
         // back up from the end of the text (or the band's row and the menu under it) to the cursor's row
-        let lift = items.len() + if band { 1 } else { 0 } + end - row;
+        let lift = page.len() + footer as usize + if band { 1 } else { 0 } + end - row;
         if lift > 0 {
             s.push_str(&format!("\x1b[{}A", lift));
         }

@@ -32,7 +32,7 @@ fn menu_lists_commands() {
 #[test]
 fn menu_lists_levels() {
     let m = menu("/effort ", &levels(), Some("high"), true);
-    assert_eq!(texts(&m), vec!["/effort none", "/effort low", "/effort medium", "/effort high"]);
+    assert_eq!(texts(&m), vec!["/effort none", "/effort low", "/effort medium", "/effort high", "/effort auto"]);
     assert_eq!(m[3].desc, "current");
     assert_eq!(texts(&menu("/effort m", &levels(), None, true)), vec!["/effort medium"]);
     assert!(menu("/effort ", &[], None, true).is_empty());
@@ -529,4 +529,43 @@ fn raw_is_a_switch_and_its_menu_line_says_what_it_does() {
     assert_eq!(Switches::default().raw, false);
     assert!(Switches::parse("raw on\n").raw);
     assert!(Switches::parse("raw on\n").text().contains("raw on"));
+}
+
+#[test]
+fn effort_auto_is_read_from_the_plan_lines() {
+    use hurairah::repl::effort_line;
+    assert_eq!(effort_line("step one\n- effort: low\nstep two\n- **effort: High**"), Some("high".to_string()));
+    assert_eq!(effort_line("no line here"), None);
+    assert_eq!(effort_line("effort:"), None);
+    // the menu offers auto next to the levels, and says what it does
+    let lv = vec!["low".to_string(), "high".to_string()];
+    let m = menu("/effort ", &lv, None, true);
+    let names = texts(&m);
+    assert_eq!(names, vec!["/effort low", "/effort high", "/effort auto"]);
+    assert_eq!(texts(&menu("/effort a", &lv, None, true)), vec!["/effort auto"]);
+    // no levels: no auto
+    assert!(texts(&menu("/effort a", &[], None, true)).is_empty());
+}
+
+#[test]
+fn the_slash_menu_turns_pages_with_left_and_right() {
+    use hurairah::repl::MENU_PAGE;
+    let m = menu("/", &levels(), None, true);
+    assert!(m.len() > MENU_PAGE);
+    let mut ed = Editor::default();
+    ed.buf = "/".into();
+    assert_eq!(selected(&m, ed.sel), Some(0));
+    assert_eq!(ed.key(Key::Right, &m), Edit::Changed);
+    let s = selected(&m, ed.sel).unwrap();
+    assert_eq!(s / MENU_PAGE, 1, "the second page");
+    assert_eq!(ed.key(Key::Left, &m), Edit::Changed);
+    assert_eq!(selected(&m, ed.sel), Some(0));
+    // no page before the first: the cursor is for the line, and the line is just "/"
+    assert_eq!(ed.key(Key::Left, &m), Edit::Nothing);
+    // a short menu (a filtered one) keeps Left and Right for the cursor
+    let short = menu("/ex", &levels(), None, true);
+    let mut ed = Editor::default();
+    ed.buf = "/ex".into();
+    assert_eq!(ed.key(Key::Left, &short), Edit::Changed);
+    assert_eq!(ed.back, 1);
 }

@@ -43,8 +43,11 @@ Up/Down go back and forth through the lines you sent (kept between runs in `~/.h
 is open, Up/Down move in it instead.
 
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
+The list shows 6 at a time: Left and Right turn the page when it has more (on a line that is shorter, Left and Right move the cursor).
 
-- `/effort <level>`: the thinking level (`/think` still works). Grey when the server lists no levels for the model; until you pick one, the server's default is used.
+- `/effort <level>|auto`: the thinking level (`/think` still works). `auto` (where the model has levels): each
+  `effort: <level>` line the planner writes in its answer sets the level for the requests after it, in this turn;
+  without such a line the server's default is used. Grey when the server lists no levels for the model; until you pick one, the server's default is used.
 - `/thinking`: show or hide the thinking (`/thinking on|off` sets it). Hidden, a line counts it while it runs (`· thinking · ~120 tokens · 4.1s`) and `· thought for 4.1s (~120 tokens)` stays above the answer.
 - `/auto-scroll`: on by default. Off (`/auto-scroll off`), what an answer or a research prints is held until it
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
