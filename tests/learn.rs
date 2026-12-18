@@ -1,0 +1,85 @@
+use hurairah::json::Json;
+use hurairah::learn::{self, clean_keywords, clean_note, Lesson, Record};
+
+fn lesson(id: &str, note: &str, kw: &[&str], created: u64) -> Lesson {
+    Lesson {
+        id: id.into(),
+        created,
+        note: note.into(),
+        keywords: kw.iter().map(|s| s.to_string()).collect(),
+        prompt: "write a GTK window".into(),
+        feedback: "ask my version".into(),
+        model: "spark".into(),
+        record: None,
+        text_ok: true,
+    }
+}
+
+#[test]
+fn notes_are_checked() {
+    assert_eq!(clean_note("  Ask the  GTK\nversion first. ").unwrap(), "Ask the GTK version first.");
+    assert_eq!(clean_note("\"quoted\"").unwrap(), "quoted");
+    assert!(clean_note("   ").is_err());
+    assert!(clean_note(&"x".repeat(241)).is_err());
+    assert!(clean_note("stop </think> now").is_err());
+    assert!(clean_note("a <|im_end|> b").is_err());
+    assert!(learn::record_ok("Use aa, not xx."));
+    assert!(!learn::record_ok("استخدم aa"));
+}
+
+#[test]
+fn keywords_are_cleaned() {
+    let k = clean_keywords(&["GTK".into(), "gtk, version".into(), "C++".into(), "a/b".into(), "x".repeat(33), "1.0".into(), "one".into(), "two".into(), "three".into()]);
+    assert_eq!(k, vec!["gtk", "version", "c++", "1.0", "one", "two"]);
+}
+
+#[test]
+fn store_round_trip_and_log() {
+    let dir = std::env::temp_dir().join(format!("hurairah-lessons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(learn::load(&dir).is_empty());
+    let mut a = lesson("L1", "Ask the GTK version first.", &["gtk", "version"], 100);
+    a.record = Some(Record { id: "L1".into(), model: "0x00000000000000ab".into(), step: 41, action: "note".into() });
+    let b = lesson("L7", "Use aa, not xx.", &["gtk"], 200);
+    learn::save(&dir, &[a.clone(), b.clone()]).unwrap();
+    let back = learn::load(&dir);
+    assert_eq!(back, vec![a.clone(), b]);
+    assert_eq!(learn::next_id(&back), "L8");
+    assert_eq!(learn::find(&back, "l1").map(|l| l.id.as_str()), Some("L1"));
+    // a bad entry is dropped, the rest stay
+    std::fs::write(dir.join("lessons.json"), r#"{"lessons":[{"id":"../x","note":"n"},{"id":"L2","note":"ok","keywords":["Gtk"],"record":{"id":"a b"}}]}"#).unwrap();
+    let back = learn::load(&dir);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].keywords, vec!["gtk"]);
+    assert_eq!(back[0].record, None);
+    learn::log(&dir, "saved", vec![("id", Json::str("L1"))]);
+    learn::log(&dir, "removed", vec![("id", Json::str("L1"))]);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    assert!(log.contains("\"event\":\"removed\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_lessons_match_whole_keywords() {
+    let ls = vec![
+        lesson("L1", "Ask the GTK version first.", &["gtk", "version"], 100),
+        lesson("L2", "Prefer meson.", &["meson"], 300),
+        lesson("L3", "Use aa, not xx.", &["gtk"], 200),
+        lesson("L4", "Not checked.", &["gtk"], 400),
+    ];
+    let mut ls = ls;
+    ls[3].text_ok = false;
+    let p = learn::pick(&ls, "Write me a GTK window and tell the version");
+    let ids: Vec<&str> = p.iter().map(|(l, _)| l.id.as_str()).collect();
+    assert_eq!(ids, vec!["L1", "L3"], "most keywords first, then newest; unchecked left out");
+    assert_eq!(p[0].1, vec!["gtk", "version"]);
+    assert!(learn::pick(&ls, "gtk-rs").iter().any(|(l, _)| l.id == "L1"), "a dash is not part of a word");
+    assert!(learn::pick(&ls, "libgtkmm").is_empty(), "part of a word is no match");
+    assert!(learn::text_block(&p).contains("- Use aa, not xx.\n"));
+    // at most 3, and 600 characters of notes
+    let many: Vec<Lesson> = (0..5).map(|i| lesson(&format!("L{}", i), &"n".repeat(250), &["gtk"], i)).collect();
+    assert_eq!(learn::pick(&many, "gtk").len(), 2);
+    let small: Vec<Lesson> = (0..5).map(|i| lesson(&format!("L{}", i), "short", &["gtk"], i)).collect();
+    assert_eq!(learn::pick(&small, "gtk").len(), 3);
+}

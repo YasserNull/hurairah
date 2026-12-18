@@ -10,3 +10,4 @@ pub mod settings;
 pub mod tools;
 pub mod repl;
 pub mod research;
+pub mod learn;
