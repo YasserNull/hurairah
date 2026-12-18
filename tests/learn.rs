@@ -114,3 +114,40 @@ fn rewrite_lines() {
     let e = rewrite::run("q", "", "a", "f", |_| Ok("no".into())).unwrap_err();
     assert!(e.contains("usable note"), "{}", e);
 }
+
+fn trace_of(pieces: &[&str]) -> hurairah::learn::server::Trace {
+    let steps: Vec<String> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!(r#"{{"step":{},"part":"x","offset":0,"text":{}}}"#, i, Json::str(p).dump()))
+        .collect();
+    let end = pieces.iter().position(|p| *p == "</think>");
+    let te = end.map(|e| e.to_string()).unwrap_or("null".into());
+    let v = hurairah::json::parse(&format!(r#"{{"trace":"t1","exact":true,"think_end":{},"steps":[{}]}}"#, te, steps.join(","))).unwrap();
+    hurairah::learn::server::parse_trace(&v).unwrap()
+}
+
+#[test]
+fn quote_to_step() {
+    use hurairah::learn::locate::{locate, How};
+    let pieces = ["The", " user", " wants", " GTK", ".", " I'll", " use", "  xx()", " for", " the", " window", ".", "\n", "</think>", "Use", " xx()", " here", "."];
+    let tr = trace_of(&pieces);
+    assert_eq!(tr.steps[3].offset, 14, "offsets are bytes of the joined text");
+    // as written, spaces folded, any case: the step where the sentence starts
+    let p = locate(&tr, Some("i'll USE xx() for the\nwindow.")).unwrap();
+    assert_eq!((p.step, p.how), (5, How::Quote));
+    assert!(p.at.starts_with(" I'll use") && p.before.ends_with("GTK."), "{:?}", p);
+    // a quote with a few words changed: the run that shares 80% of its words
+    let p = locate(&tr, Some("I'll use xx() for the main window.")).unwrap();
+    assert_eq!((p.step, p.how), (5, How::Overlap));
+    // in the answer, or not found: the end of the thinking
+    assert_eq!(locate(&tr, Some("Use xx() here.")).unwrap().how, How::ThinkEnd);
+    let p = locate(&tr, Some("something else entirely was said")).unwrap();
+    assert_eq!((p.step, p.how), (13, How::ThinkEnd));
+    assert_eq!(locate(&tr, None).unwrap().step, 13);
+    // no thinking: no record
+    assert_eq!(locate(&trace_of(&["Use", " xx()"]), Some("Use xx()")), None);
+    // other letters do not upset the offsets
+    let tr = trace_of(&["مرحبا", " ok", " we", " call", " aa", " now", "</think>", "x"]);
+    assert_eq!(locate(&tr, Some("we call aa now")).unwrap().step, 2);
+}

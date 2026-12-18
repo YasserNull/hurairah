@@ -60,7 +60,7 @@ fn text(v: &Json, k: &str) -> String {
 pub struct Step {
     pub step: u64,
     pub think: bool,  // the token is in the thinking (up to and with </think>)
-    pub offset: usize, // where its text starts in the whole reply text
+    pub offset: usize, // where its text starts in the whole reply text, in bytes
     pub text: String,
 }
 
@@ -83,14 +83,14 @@ pub fn parse_trace(v: &Json) -> Result<Trace, String> {
     if crate::learn::check_id(&id).is_err() {
         return Err("the server's trace has no name".into());
     }
+    // offsets are counted here, in bytes of the joined text (the server counts characters)
     let mut steps = Vec::new();
+    let mut offset = 0;
     for (i, s) in v.get("steps").and_then(Json::as_arr).unwrap_or(&[]).iter().enumerate() {
-        steps.push(Step {
-            step: num(s, "step").unwrap_or(i as u64),
-            think: text(s, "part") == "think",
-            offset: num(s, "offset").unwrap_or(0) as usize,
-            text: text(s, "text"),
-        });
+        let t = text(s, "text");
+        let n = t.len();
+        steps.push(Step { step: num(s, "step").unwrap_or(i as u64), think: text(s, "part") == "think", offset, text: t });
+        offset += n;
     }
     if steps.is_empty() {
         return Err("the trace has no steps".into());
