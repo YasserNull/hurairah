@@ -1,5 +1,5 @@
 use hurairah::api::{Delta, Stats};
-use hurairah::repl::{notes_desc, mention, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, switch_desc, Command, Edit, Editor, Item, ResearchArg};
+use hurairah::repl::{notes_desc, mention_menu, todo_line, menu_with, resume_menu, selected, command, live_line, menu, stats_line, status_line, Clock, ModelLive, research_arg, switch_desc, Command, Edit, Editor, Item, ResearchArg};
 use hurairah::settings::{CommandMode, Switches};
 use hurairah::term::Key;
 
@@ -310,8 +310,9 @@ fn auto_scroll_command() {
 
 #[test]
 fn at_menu_lists_mentions() {
-    // "@" at the start of a word shows what can be mentioned; for now only research
-    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@research"]);
+    // "@" at the start of a word shows the tools that can be named
+    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@search", "@command", "@research"]);
+    assert_eq!(texts(&menu("@s", &levels(), None, true)), vec!["@search"]);
     let m = menu("Hello , @re", &levels(), None, true);
     assert_eq!(texts(&m), vec!["@research"]);
     assert_eq!(m[0].before, "Hello , ");
@@ -342,26 +343,13 @@ fn taking_a_mention_keeps_the_words_before_it() {
     }
     let m = menu(&ed.buf, &lv, None, true);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Changed);
-    assert_eq!(ed.buf, "@research ");
+    assert_eq!(ed.buf, "@search ");
     for c in "what is llm?".chars() {
         ed.key(Key::Char(c), &[]);
     }
     let m = menu(&ed.buf, &lv, None, true);
     assert!(m.is_empty());
-    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("@research what is llm?".into()));
-}
-
-#[test]
-fn a_message_with_research_in_it() {
-    assert_eq!(mention("Hello , @research what is llm?"), Some("Hello , what is llm?".into()));
-    assert_eq!(mention("@research what is llm?"), Some("what is llm?".into()));
-    assert_eq!(mention("what is llm? @research"), Some("what is llm?".into()));
-    assert_eq!(mention("@research: rust ownership"), Some("rust ownership".into()));
-    assert_eq!(mention("@research"), Some("".into())); // nothing to research: the help shows
-    assert_eq!(mention("hello"), None);
-    assert_eq!(mention("mail a@research.org"), None);
-    assert_eq!(mention("@researcher here"), None);
-    assert_eq!(mention("/research @research x"), None); // a command stays a command
+    assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("@search what is llm?".into()));
 }
 
 #[test]

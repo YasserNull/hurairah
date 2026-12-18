@@ -12,6 +12,7 @@ use crate::research::run::{Config, Event, Outcome, RealWeb, Run};
 use crate::research::steps::Engine;
 use crate::research::store::{self, now_secs, Store};
 use crate::session;
+use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -66,7 +67,11 @@ pub fn todo_line(l: &str, color: bool) -> String {
     }
 }
 
-const MENTIONS: [(&str, &str); 1] = [("@research", "deep web research on this message")];
+const MENTIONS: [(&str, &str); 3] = [
+    ("@search", "search the web for this"),
+    ("@command", "run a shell command for this"),
+    ("@research", "deep web research on this"),
+];
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
 // None when the last word is not an @ word (or the line ends with a space).
@@ -86,25 +91,6 @@ pub fn mention_menu(buf: &str) -> Option<Vec<Item>> {
             .map(|(m, d)| Item { before: buf[..start].to_string(), ..item(m, d, false) })
             .collect(),
     )
-}
-
-// "Hello , @research what is llm?" is a research on the message with the mention taken out.
-// None when the line is a command or has no @research word; Some("") when nothing else is left.
-pub fn mention(line: &str) -> Option<String> {
-    if line.trim_start().starts_with('/') {
-        return None;
-    }
-    let mut found = false;
-    let mut rest: Vec<&str> = Vec::new();
-    for w in line.split_whitespace() {
-        // a mark right after it, like "@research:", still counts
-        if w.trim_end_matches([':', ',', '.', ';']) == "@research" {
-            found = true;
-        } else {
-            rest.push(w);
-        }
-    }
-    found.then(|| rest.join(" "))
 }
 
 // the item the selection is on: `sel`, or the next one that can be taken; None when none can
@@ -458,6 +444,15 @@ enum Ev {
     Research(Event),
     ResearchModel(String, Delta), // a piece of a research's model step, with the step's name
     ResearchEnd(Result<Outcome, String>),
+    ToolEnd(Call, String, String), // a tool that ran on its own thread: the call, what the model gets, the line shown
+}
+
+// a tool running on its own thread (search, command)
+struct ToolRun {
+    call: Call,
+    what: String, // "running date", for the line that redraws
+    started: Instant,
+    cancel: Arc<AtomicBool>,
 }
 
 struct Researching {
@@ -468,6 +463,7 @@ struct Researching {
     think: String,  // thinking text not shown yet: it is shown a whole line at a time, above the status
     text: String,   // the same for what the model writes
     named: bool,    // this step's lines already started with the step's name
+    tool: Option<Call>, // started by the model's research tool: the report goes back to the model
 }
 
 // whole lines out of `buf`; a line longer than `width` is cut at a space so it shows before its end comes
@@ -629,6 +625,13 @@ pub struct Repl {
     chat: Option<PathBuf>,                // the file this chat is saved in; None until it has a question
     created: u64,
     chats: Option<Vec<session::Session>>, // saved chats other than this one, read when /resume needs them
+    mode: Mode,               // how the model calls tools: native tool calls, or CALL lines in the text
+    commands_ok: bool,        // "a" at the question: commands run without asking for the rest of this chat
+    call_n: usize,            // tool calls in this chat, for their ids
+    queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
+    turn_calls: usize,        // tool calls for the user's last message
+    todo: Vec<todo::Item>,    // the model's to-do list for this chat
+    prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -720,6 +723,9 @@ fn shown(buf: &str) -> String {
 
 struct Answer {
     content: String,
+    calls: Calls,      // the tool calls in this answer, put together from their pieces
+    text_calls: bool,  // a call came as text (CALL line, or markup the server left unparsed)
+    sent_tools: bool,  // the request had a tools list
     think: String, // all the thinking: the answer when a server sends the whole reply as thinking
     in_reasoning: bool,
     any_output: bool,
@@ -828,7 +834,32 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
-        let mut r = Repl { ep, model, build, effort: None, show_thinking: true, auto_scroll: true, notes: true, sw: Switches::load(&settings::file()), told_hold: false, cols: 80, messages: vec![], tty: term::is_tty(), searx: None, idle_minutes: 60, chat: None, created: 0, chats: None };
+        let mut r = Repl {
+            ep,
+            model,
+            build,
+            effort: None,
+            show_thinking: true,
+            auto_scroll: true,
+            notes: true,
+            sw: Switches::load(&settings::file()),
+            told_hold: false,
+            cols: 80,
+            messages: vec![],
+            tty: term::is_tty(),
+            searx: None,
+            idle_minutes: 60,
+            chat: None,
+            created: 0,
+            chats: None,
+            mode: Mode::Native,
+            commands_ok: false,
+            call_n: 0,
+            queue: VecDeque::new(),
+            turn_calls: 0,
+            todo: vec![],
+            prompt_used: 0,
+        };
         r.reset();
         r
     }
@@ -840,8 +871,19 @@ impl Repl {
         self
     }
 
+    // the chat template from /props picks how the model calls tools
+    pub fn tool_template(mut self, template: Option<&str>) -> Repl {
+        self.mode = tools::mode_for(template);
+        self
+    }
+
     // a new chat; the one before stays saved for /resume
     fn reset(&mut self) {
+        self.commands_ok = false;
+        self.queue.clear();
+        self.turn_calls = 0;
+        self.todo.clear();
+        self.prompt_used = 0;
         self.chat = None;
         self.created = now_secs();
         self.chats = None;
@@ -896,6 +938,11 @@ impl Repl {
                 i.desc = notes_desc(self.notes);
             } else if let Some(d) = switch_desc(&i.text, &self.sw) {
                 i.desc = d;
+            } else if let Some(name) = i.text.strip_prefix('@') {
+                if !tools::is_on(&self.sw, name) {
+                    i.enabled = false;
+                    i.desc = format!("off: /{} on turns it on", name);
+                }
             }
         }
         v
@@ -1009,21 +1056,18 @@ impl Repl {
         let mut dec = Decoder::default();
         let mut pending: VecDeque<String> = VecDeque::new(); // piped lines waiting for the answer to end
         let mut input_closed = false;
-        let mut answer: Option<Answer> = None;
-        let mut research: Option<Researching> = None;
+        let mut busy = Step::Idle; // what is running: an answer, a research, a tool, or a question to the user
         let mut screen = Screen::default();
         if self.tty {
             screen.draw(&ed, &[]);
         }
         loop {
             // piped mode: take the next line once idle
-            if answer.is_none() && research.is_none() && !self.tty {
+            if matches!(busy, Step::Idle) && !self.tty {
                 if let Some(line) = pending.pop_front() {
                     match self.submit(&line, &tx) {
                         Step::Quit => return,
-                        Step::Answering(a) => answer = Some(a),
-                        Step::Researching(r) => research = Some(r),
-                        Step::Idle => {}
+                        s => busy = s,
                     }
                     continue;
                 }
@@ -1035,45 +1079,68 @@ impl Repl {
             let ev = match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(ev) => ev,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(a) = &mut answer {
-                        self.draw_live(a);
-                    }
-                    if let Some(r) = &mut research {
-                        if r.model.step_at.is_some() {
+                    match &mut busy {
+                        Step::Answering(a) => self.draw_live(a),
+                        Step::Researching(r) if r.model.step_at.is_some() => {
                             let s = r.status.clone();
                             self.research_status(r, &s);
                         }
+                        Step::Tool(t) => self.tool_status(t),
+                        _ => {}
                     }
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
+            // what comes next once an answer, research or tool has ended
+            let mut next: Option<Step> = None;
             match ev {
                 Ev::Line(l) => pending.push_back(l),
                 Ev::InputClosed => {
                     input_closed = true;
-                    if self.tty && answer.is_none() && research.is_none() {
+                    if self.tty && matches!(busy, Step::Idle) {
                         return;
                     }
                 }
                 Ev::Bytes(bytes) => {
                     for b in bytes {
                         for k in dec.push(b) {
-                            if let Some(a) = &answer {
-                                if k == Key::CtrlC {
-                                    a.cancel.store(true, Ordering::Relaxed);
-                                } else if holding() {
-                                    hold_flush(false); // a key shows what is held so far
+                            match &mut busy {
+                                Step::Answering(a) => {
+                                    if k == Key::CtrlC {
+                                        a.cancel.store(true, Ordering::Relaxed);
+                                    } else if holding() {
+                                        hold_flush(false); // a key shows what is held so far
+                                    }
+                                    continue; // typing during an answer is dropped
                                 }
-                                continue; // typing during an answer is dropped
+                                Step::Researching(r) => {
+                                    if k == Key::CtrlC && !r.cancel.swap(true, Ordering::Relaxed) {
+                                        let s = format!("{} · stopping…", r.status);
+                                        self.research_status(r, &s);
+                                        hold_flush(false); // so "stopping" shows with auto-scroll off too
+                                    } else if k != Key::CtrlC && holding() {
+                                        hold_flush(false);
+                                    }
+                                    continue;
+                                }
+                                Step::Tool(t) => {
+                                    if k == Key::CtrlC {
+                                        t.cancel.store(true, Ordering::Relaxed);
+                                    } else if holding() {
+                                        hold_flush(false);
+                                    }
+                                    continue;
+                                }
+                                _ => {}
                             }
-                            if let Some(r) = &mut research {
-                                if k == Key::CtrlC && !r.cancel.swap(true, Ordering::Relaxed) {
-                                    let s = format!("{} · stopping…", r.status);
-                                    self.research_status(r, &s);
-                                    hold_flush(false); // so "stopping" shows with auto-scroll off too
-                                } else if k != Key::CtrlC && holding() {
-                                    hold_flush(false);
+                            if let Step::Confirm(call) = &busy {
+                                let call = call.clone();
+                                if let Some(s) = self.confirm_key(k, call, &tx) {
+                                    if matches!(s, Step::Idle) {
+                                        next = Some(Step::Idle);
+                                    }
+                                    busy = s;
                                 }
                                 continue;
                             }
@@ -1098,17 +1165,13 @@ impl Repl {
                                     out("\n");
                                     match self.submit(&line, &tx) {
                                         Step::Quit => return,
-                                        Step::Answering(a) => {
-                                            answer = Some(a);
-                                            self.started();
-                                        }
-                                        Step::Researching(r) => {
-                                            research = Some(r);
-                                            self.started();
-                                        }
                                         Step::Idle => {
                                             screen = Screen::default();
                                             screen.draw(&ed, &[]);
+                                        }
+                                        s => {
+                                            busy = s;
+                                            self.started();
                                         }
                                     }
                                 }
@@ -1117,12 +1180,12 @@ impl Repl {
                     }
                 }
                 Ev::Delta(d) => {
-                    if let Some(a) = &mut answer {
+                    if let Step::Answering(a) = &mut busy {
                         self.show_delta(a, d);
                     }
                 }
                 Ev::Research(e) => {
-                    if let Some(r) = &mut research {
+                    if let Step::Researching(r) = &mut busy {
                         match e {
                             Event::Status(s) => self.research_status(r, &s),
                             Event::Log(l) => self.research_log(r, &l),
@@ -1138,28 +1201,32 @@ impl Repl {
                     }
                 }
                 Ev::ResearchModel(step, d) => {
-                    if let Some(r) = &mut research {
+                    if let Step::Researching(r) = &mut busy {
                         self.research_model(r, &step, d);
                     }
                 }
                 Ev::ResearchEnd(res) => {
-                    hold_flush(true);
-                    if let Some(r) = research.take() {
-                        self.research_done(r, res);
-                    }
-                    if self.tty {
-                        if input_closed {
-                            return;
-                        }
-                        screen = Screen::default();
-                        screen.draw(&ed, &[]);
+                    if let Step::Researching(r) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.research_done(r, res, &tx));
                     }
                 }
                 Ev::StreamEnd(res) => {
-                    hold_flush(true);
-                    if let Some(a) = answer.take() {
-                        self.finish(a, res);
+                    if let Step::Answering(a) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.finish(a, res, &tx));
                     }
+                }
+                Ev::ToolEnd(call, text, line) => {
+                    if let Step::Tool(t) = std::mem::replace(&mut busy, Step::Idle) {
+                        if t.call.id == call.id {
+                            next = Some(self.tool_done(&call, &text, &line, &tx));
+                        }
+                    }
+                }
+            }
+            if let Some(s) = next {
+                busy = s;
+                if matches!(busy, Step::Idle) {
+                    hold_flush(true);
                     if self.tty {
                         if input_closed {
                             return;
@@ -1186,17 +1253,17 @@ impl Repl {
 
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         if let Some(c) = command(line) {
-            self.run_command(c, tx)
-        } else if let Some(q) = mention(line) {
-            if q.is_empty() {
-                out(&format!("{}@research needs a question after it: \"@research what is llm?\"{}\n", self.c(DIM), self.c(RESET)));
-                return Step::Idle;
-            }
-            self.research(q, tx)
-        } else {
-            self.messages.push(msg("user", line));
-            Step::Answering(self.ask(tx.clone()))
+            return self.run_command(c, tx);
         }
+        // @search, @command, @research are hints: the message stays as written, with a note after it
+        let text = match tools::mention_note(line, &self.sw) {
+            Some(n) => format!("{}\n\n{}", line, n),
+            None => line.to_string(),
+        };
+        self.messages.push(msg("user", &text));
+        self.queue.clear();
+        self.turn_calls = 0;
+        Step::Answering(self.ask(tx.clone()))
     }
 
     fn run_command(&mut self, c: Command, _tx: &Sender<Ev>) -> Step {
@@ -1344,7 +1411,7 @@ impl Repl {
                 p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "the research crashed".into())
             })));
         });
-        Step::Researching(Researching { question, cancel, status: String::new(), model: ModelLive::default(), think: String::new(), text: String::new(), named: false })
+        Step::Researching(Researching { question, cancel, status: String::new(), model: ModelLive::default(), think: String::new(), text: String::new(), named: false, tool: None })
     }
 
     // the one line that redraws; on a pipe only the lines that stay are printed
@@ -1417,7 +1484,7 @@ impl Repl {
         self.research_log(rs, &l);
     }
 
-    fn research_done(&mut self, rs: Researching, res: Result<Outcome, String>) {
+    fn research_done(&mut self, mut rs: Researching, res: Result<Outcome, String>, tx: &Sender<Ev>) -> Step {
         let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
         if self.tty {
             out("\r\x1b[2K");
@@ -1425,11 +1492,28 @@ impl Repl {
         if rs.model.steps > 0 {
             out(&format!("{}{}{}\n", d, rs.model.totals(), r));
         }
+        // started by the model: the report goes back to it, and it writes the answer
+        if let Some(call) = rs.tool.take() {
+            let q = cut(&rs.question, 60);
+            let text = match &res {
+                Ok(o) if o.found => format!("Found, and checked against the sources:\n{}\n\nSources:\n{}\n\nReport: {}", o.answer.trim(), o.sources.join("\n"), o.report.display()),
+                Ok(o) => format!("Not found yet ({}). Best answer so far, not checked: {}\n\nReport: {}", o.reason, o.answer.trim(), o.report.display()),
+                Err(e) => format!("the research failed: {}", e),
+            };
+            let line = match &res {
+                Ok(o) if o.found => format!("Researched \"{}\" · found, {} sources · {}", q, o.sources.len(), o.report.display()),
+                Ok(o) => format!("Researched \"{}\" · not found yet: {}", q, o.reason),
+                Err(e) => format!("Researched \"{}\" · failed: {}", q, e),
+            };
+            self.tool_line(&line);
+            self.add_result(&call, &text);
+            return self.next_call(tx);
+        }
         let o = match res {
             Ok(o) => o,
             Err(e) => {
                 out(&format!("{}research error: {}{}\n\n", red, e, r));
-                return;
+                return Step::Idle;
             }
         };
         let question = if rs.question.is_empty() { o.report.display().to_string() } else { rs.question.clone() };
@@ -1459,23 +1543,49 @@ impl Repl {
             self.messages.push(msg("assistant", &text));
             self.save();
         }
+        Step::Idle
     }
 
     fn ask(&self, tx: Sender<Ev>) -> Answer {
         let cancel = Arc::new(AtomicBool::new(false));
-        let req = api::chat_request(&self.model.id, &self.messages, self.effort.as_deref());
-        let ep = self.ep.clone();
+        // the system prompt says which tools are on; near the end of the context older results are cut
+        let note = tools::system_note(&self.sw, self.mode);
+        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let messages = tools::wire(&self.messages, &note, self.mode, full);
+        // past the limit of calls for one message, no tools: the model answers with what it has
+        let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
+        let req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
+        let (ep, mode) = (self.ep.clone(), self.mode);
         let c = cancel.clone();
         thread::spawn(move || {
             let t2 = tx.clone();
-            let res = api::chat_stream(&ep, &req, c, move |d| {
-                let _ = t2.send(Ev::Delta(d));
+            let mut calls = TextCalls::new(mode);
+            let mut stopped = false;
+            let res = api::chat_stream_ctl(&ep, &req, c, |d| {
+                for d in calls.feed(d) {
+                    let _ = t2.send(Ev::Delta(d));
+                }
+                // a call written as text is complete: the model waits for its result, so stop here
+                stopped = calls.stop;
+                !calls.stop
             });
+            let mut rest = Vec::new();
+            calls.flush(&mut rest);
+            for d in rest {
+                let _ = t2.send(Ev::Delta(d));
+            }
+            if stopped {
+                let _ = t2.send(Ev::Delta(Delta::Done { finish: Some("tool_calls".into()), stats: api::Stats::default() }));
+            }
             let _ = tx.send(Ev::StreamEnd(res));
         });
         Answer {
             content: String::new(),
             think: String::new(),
+            calls: Calls::default(),
+            text_calls: false,
+            sent_tools,
             in_reasoning: false,
             any_output: false,
             ends_nl: true,
@@ -1562,7 +1672,10 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Done { .. } => a.done = Some(d),
-            Delta::ToolCall { .. } => {}
+            Delta::ToolCall { index, id, name, args } => {
+                a.text_calls |= index >= 1000;
+                a.calls.add(index, id, name, &args);
+            }
         }
     }
 
@@ -1577,7 +1690,7 @@ impl Repl {
         }
     }
 
-    fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>) {
+    fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>, tx: &Sender<Ev>) -> Step {
         let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         self.clear_live(&mut a);
         if a.hidden_thinking {
@@ -1590,40 +1703,278 @@ impl Repl {
         if a.any_output && !a.ends_nl {
             out("\n");
         }
+        let calls = std::mem::take(&mut a.calls).done(&mut self.call_n);
         match res {
             Ok(()) => {
                 let (finish, stats) = match &a.done {
                     Some(Delta::Done { finish, stats }) => (finish.clone(), stats.clone()),
                     _ => (None, api::Stats::default()),
                 };
+                if let Some(p) = stats.prompt {
+                    self.prompt_used = p + stats.tokens.unwrap_or(0);
+                }
                 let text = api::reply_text(&a.content, &a.think, finish.as_deref());
-                if a.content.trim().is_empty() && !text.is_empty() {
+                if calls.is_empty() && a.content.trim().is_empty() && !text.is_empty() {
                     // the server sent the whole reply as thinking: it is the answer, shown as one
                     out(&format!("{}· the reply came only as thinking, so it is the answer:{}\n{}\n", dim, r, text));
                 }
-                let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
-                out(&format!("{}{}{}\n\n", dim, line, r));
-                self.messages.push(msg("assistant", &text));
-            }
-            Err(StreamError::Cancelled) => {
-                let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);
-                out(&format!("{}[stopped] {}{}\n\n", dim, line, r));
-                if a.content.is_empty() {
-                    self.messages.pop(); // the question had no answer: drop it so turns stay paired
-                } else {
-                    self.messages.push(msg("assistant", &a.content));
+                // an answer that only asked for tools gets no stats line: the tool line follows
+                if calls.is_empty() || a.any_output {
+                    let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
+                    out(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
                 }
+                if calls.is_empty() {
+                    self.messages.push(msg("assistant", &text));
+                    self.save();
+                    return Step::Idle;
+                }
+                if a.text_calls && self.mode == Mode::Native {
+                    // the server left the model's calls in the text: from now on the model writes them as text
+                    self.mode = Mode::Text;
+                    out(&format!("{}· the server did not parse this model's tool calls, so it writes them as text from now on{}\n", dim, r));
+                }
+                self.messages.push(tools::assistant(&a.content, &calls));
+                self.queue.extend(calls);
+                self.save();
+                self.next_call(tx)
             }
-            Err(StreamError::Failed(e)) => {
-                out(&format!("{}error: {}{}\n\n", red, e, r));
-                if a.content.is_empty() {
+            Err(StreamError::Failed(e)) if a.sent_tools && a.content.is_empty() && self.mode == Mode::Native && refuses_tools(&e) => {
+                // llama-server without --jinja takes no tools in the request: the model writes calls as text
+                self.mode = Mode::Text;
+                out(&format!("{}· the server takes no tools in the request ({}); the model writes tool calls as text instead{}\n", dim, cut(&e, 120), r));
+                Step::Answering(self.ask(tx.clone()))
+            }
+            Err(e) => {
+                match e {
+                    StreamError::Cancelled => {
+                        let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);
+                        out(&format!("{}[stopped] {}{}\n\n", dim, line, r));
+                    }
+                    StreamError::Failed(e) => out(&format!("{}error: {}{}\n\n", red, e, r)),
+                }
+                self.queue.clear();
+                if !a.content.is_empty() {
+                    self.messages.push(msg("assistant", &a.content));
+                } else if self.messages.last().map(|m| m.get("role").and_then(|x| x.as_str()) == Some("user")).unwrap_or(false) {
+                    // the question had no answer: drop it so turns stay paired
                     self.messages.pop();
                 } else {
-                    self.messages.push(msg("assistant", &a.content));
+                    // tool results came before: an answer closes them
+                    self.messages.push(msg("assistant", "(stopped)"));
+                }
+                self.save();
+                Step::Idle
+            }
+        }
+    }
+
+    // ---- tools ----
+
+    // the next call of the last answer; with none left, the model answers again with the results
+    fn next_call(&mut self, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        loop {
+            let call = match self.queue.pop_front() {
+                Some(c) => c,
+                None => return Step::Answering(self.ask(tx.clone())),
+            };
+            self.turn_calls += 1;
+            let name = call.name.clone();
+            if self.turn_calls > tools::MAX_CALLS {
+                self.tool_line(&format!("{} not run · {} tool calls for one message is the most", name, tools::MAX_CALLS));
+                self.add_result(&call, &format!("not run: {} tool calls for one message is the most. Answer now with what you have.", tools::MAX_CALLS));
+                continue;
+            }
+            if !tools::NAMES.contains(&name.as_str()) {
+                self.tool_line(&format!("unknown tool \"{}\"", cut(&name, 40)));
+                self.add_result(&call, &format!("there is no tool named \"{}\". The tools are: {}.", name, tools::NAMES.join(", ")));
+                continue;
+            }
+            if !tools::is_on(&self.sw, &name) {
+                self.tool_line(&format!("{} is off (/{} on turns it on)", name, name));
+                self.add_result(&call, &format!("the {} tool is off. Tell the user it is off and that /{} on turns it on.", name, name));
+                continue;
+            }
+            if call.json().is_none() {
+                self.tool_line(&format!("{} · the arguments were not valid JSON", name));
+                self.add_result(&call, "the arguments were not valid JSON. Call again with a JSON object.");
+                continue;
+            }
+            match name.as_str() {
+                "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
+                    Ok(items) => {
+                        for l in todo::lines(&items) {
+                            out(&format!("{}\n", todo_line(&l, self.tty)));
+                        }
+                        let res = todo::result(&items);
+                        self.todo = items;
+                        self.add_result(&call, &res);
+                    }
+                    Err(e) => {
+                        self.tool_line(&format!("todo · {}", e));
+                        self.add_result(&call, &e);
+                    }
+                },
+                "command" => {
+                    let cmd = match call.arg("cmd") {
+                        Some(c) if !c.trim().is_empty() => c,
+                        _ => {
+                            self.tool_line("command · no command given");
+                            self.add_result(&call, "no command: give {\"cmd\": \"...\"}");
+                            continue;
+                        }
+                    };
+                    if self.sw.command == CommandMode::Ask && !self.commands_ok {
+                        if !self.tty {
+                            self.tool_line(&format!("Did not run {} · no terminal to ask in (/command auto runs commands without asking)", cut(&cmd, 60)));
+                            self.add_result(&call, "the user could not be asked, so this did not run. They can allow commands with /command auto.");
+                            continue;
+                        }
+                        out(&format!("{}run?{} {}  {}[enter yes · n no · a yes for this chat]{}", self.c(BOLD), r, cmd, d, r));
+                        return Step::Confirm(call);
+                    }
+                    return self.start_command(call, cmd, tx);
+                }
+                "search" => {
+                    let q = match call.arg("query") {
+                        Some(q) if !q.trim().is_empty() => q,
+                        _ => {
+                            self.tool_line("search · no query given");
+                            self.add_result(&call, "no query: give {\"query\": \"...\"}");
+                            continue;
+                        }
+                    };
+                    if !crate::research::proc::have("curl") {
+                        self.tool_line("search needs curl (apt install curl, or pkg install curl on Termux)");
+                        self.add_result(&call, "search could not run: curl is not installed. Tell the user.");
+                        continue;
+                    }
+                    return self.start_search(call, q, tx);
+                }
+                _ => {
+                    let q = match call.arg("question") {
+                        Some(q) if !q.trim().is_empty() => q,
+                        _ => {
+                            self.tool_line("research · no question given");
+                            self.add_result(&call, "no question: give {\"question\": \"...\"}");
+                            continue;
+                        }
+                    };
+                    match self.research(q, tx) {
+                        Step::Researching(mut rs) => {
+                            rs.tool = Some(call);
+                            return Step::Researching(rs);
+                        }
+                        _ => {
+                            self.add_result(&call, "the research could not start (see the error above).");
+                            continue;
+                        }
+                    }
                 }
             }
         }
-        self.save();
+    }
+
+    fn tool_line(&self, l: &str) {
+        out(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
+    }
+
+    fn add_result(&mut self, call: &Call, text: &str) {
+        self.messages.push(tools::result(call, text));
+    }
+
+    // the line that redraws while a tool runs
+    fn tool_status(&self, t: &ToolRun) {
+        if !self.tty || holding() {
+            return;
+        }
+        let l = format!("· {} · {:.1}s (ctrl+c stops it)", t.what, t.started.elapsed().as_secs_f64());
+        let l: String = l.chars().take(self.cols.saturating_sub(1)).collect();
+        out_status(&format!("\r\x1b[2K{}{}{}", DIM, l, RESET));
+    }
+
+    fn start_command(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2) = (cancel.clone(), tx.clone(), call.clone());
+        let what = format!("running {}", cut(&cmd, 60));
+        thread::spawn(move || {
+            let (text, line) = match tools::command::run(&cmd, Duration::from_secs(60), &c) {
+                Ok(ran) => (ran.text(), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
+                Err(e) => (format!("could not run: {}", e), format!("Ran {} · failed: {}", cut(&cmd, 60), e)),
+            };
+            let _ = tx.send(Ev::ToolEnd(call2, text, line));
+        });
+        let t = ToolRun { call, what, started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Step::Tool(t)
+    }
+
+    fn start_search(&mut self, call: Call, q: String, tx: &Sender<Ev>) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2, searx) = (cancel.clone(), tx.clone(), call.clone(), self.searx.clone());
+        let what = format!("searching \"{}\"", cut(&q, 60));
+        thread::spawn(move || {
+            let tmp = std::env::temp_dir().join(format!("hurairah-search-{}-{}", std::process::id(), call2.id));
+            let mut web = RealWeb::default();
+            let (text, line) = match tools::search::run(&mut web, &q, searx.as_deref(), &tmp, &c) {
+                Ok(f) => {
+                    let pages = if f.read == 1 { "1 page".to_string() } else { format!("{} pages", f.read) };
+                    (f.text, format!("Searched \"{}\" · {} results, read {}", cut(&q, 60), f.hits, pages))
+                }
+                Err(e) if c.load(Ordering::Relaxed) => (format!("search stopped by the user: {}", e), format!("Searched \"{}\" · stopped", cut(&q, 60))),
+                Err(e) => (format!("search failed: {}", e), format!("Searched \"{}\" · failed: {}", cut(&q, 60), e)),
+            };
+            let _ = std::fs::remove_dir_all(&tmp);
+            let _ = tx.send(Ev::ToolEnd(call2, text, line));
+        });
+        let t = ToolRun { call, what, started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Step::Tool(t)
+    }
+
+    fn tool_done(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Step {
+        if self.tty {
+            out("\r\x1b[2K");
+        }
+        self.tool_line(line);
+        self.add_result(call, text);
+        self.next_call(tx)
+    }
+
+    // a key while the command waits for a yes: Enter runs it, n declines, a runs this and the rest of
+    // the chat's commands, Ctrl+C declines and stops the answer
+    fn confirm_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
+        let cmd = call.arg("cmd").unwrap_or_default();
+        match k {
+            Key::Cr | Key::Lf => {
+                out("\n");
+                Some(self.start_command(call, cmd, tx))
+            }
+            Key::Char('a') | Key::Char('A') => {
+                out("\n");
+                self.commands_ok = true;
+                Some(self.start_command(call, cmd, tx))
+            }
+            Key::Char('n') | Key::Char('N') => {
+                out("\n");
+                self.tool_line(&format!("Did not run {} · you declined", cut(&cmd, 60)));
+                self.add_result(&call, "the user declined to run this");
+                Some(self.next_call(tx))
+            }
+            Key::CtrlC => {
+                out("\n");
+                self.tool_line(&format!("Did not run {} · stopped", cut(&cmd, 60)));
+                self.add_result(&call, "the user stopped this");
+                for c in std::mem::take(&mut self.queue) {
+                    self.add_result(&c, "not run: the user stopped");
+                }
+                self.messages.push(msg("assistant", "(stopped)"));
+                self.save();
+                out("\n");
+                Some(Step::Idle)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1631,6 +1982,8 @@ enum Step {
     Idle,
     Answering(Answer),
     Researching(Researching),
+    Tool(ToolRun),
+    Confirm(Call), // waiting for the user's yes to run a command
     Quit,
 }
 
@@ -1718,4 +2071,11 @@ impl Screen {
     fn clear_menu(&mut self, ed: &Editor) {
         self.draw(ed, &[]);
     }
+}
+
+// the server refused a request because of the tools in it (llama-server without --jinja, or a
+// template with no tool support): the chat goes on in text mode
+fn refuses_tools(e: &str) -> bool {
+    let e = e.to_lowercase();
+    e.contains("jinja") || e.contains("tool")
 }
