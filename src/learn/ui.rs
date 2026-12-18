@@ -91,6 +91,13 @@ pub fn review_lines(d: &Draft) -> Vec<String> {
     let toks = d.note_tokens.map(|n| format!(" ({} tokens)", n)).unwrap_or_default();
     v.push(format!("  note: {}{}", d.note, toks));
     v.push(format!("  keywords: {}", d.keywords.join(", ")));
+    if let Some(p) = &d.project {
+        if d.scope_project {
+            v.push(format!("  kept for: this project only ({}), as P… · p keeps it for every project", p));
+        } else {
+            v.push(format!("  kept for: every project, as L… · p keeps it for {} only", p));
+        }
+    }
     if let Some(p) = &d.place {
         let how = match p.how {
             How::Quote => "where the model's quote starts",
@@ -131,7 +138,8 @@ pub fn save_question(d: &Draft) -> Option<(String, bool)> {
         (false, false) => return None,
     };
     let yes = d.regress_clean();
-    let keys = if yes { "[Y yes · e edit the note · n no]" } else { "[y yes · e edit the note · N no]" };
+    let p = if d.project.is_some() { " · p scope" } else { "" };
+    let keys = if yes { format!("[Y yes · e edit the note{} · n no]", p) } else { format!("[y yes · e edit the note{} · N no]", p) };
     Some((format!("Save {}? {}", what, keys), yes))
 }
 

@@ -33,6 +33,8 @@ pub struct Input {
     pub text_on: bool,                // /learn text
     pub saved: Vec<Lesson>,           // the saved lessons: their questions join the regression set
     pub note: Option<(String, Vec<String>)>, // an edited note and its keywords: no rewrite
+    pub project: Option<String>,      // the project's name when the chat is in one: the lesson may be its own
+    pub scope: Option<bool>,          // the scope picked in the review (kept when the note is edited)
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -66,6 +68,8 @@ pub struct Draft {
     pub regress: Outcome<Regress>,
     pub both: bool,
     pub jasosa: Option<String>,
+    pub project: Option<String>, // the project it can be kept for; None: not in a project
+    pub scope_project: bool,     // kept for that project only (P1...), else for every project (L1...)
 }
 
 impl Draft {
@@ -103,12 +107,14 @@ fn ask_text(inp: &Input, messages: Vec<Json>) -> Result<String, String> {
 pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
     // 1. the note
     let rw = match &inp.note {
-        Some((n, k)) => Rewrite { note: super::clean_note(n)?, keywords: clean_keywords(k), quote: None },
+        Some((n, k)) => Rewrite { note: super::clean_note(n)?, keywords: clean_keywords(k), quote: None, project: inp.scope },
         None => {
             say("writing the note");
-            rewrite::run(&inp.question, &inp.thinking, &inp.answer, &inp.feedback, |m| ask_text(inp, m))?
+            rewrite::run_in(inp.project.as_deref(), &inp.question, &inp.thinking, &inp.answer, &inp.feedback, |m| ask_text(inp, m))?
         }
     };
+    // the scope: what the review picked, else what the model said; general when it said nothing
+    let scope_project = inp.project.is_some() && inp.scope.or(rw.project).unwrap_or(false);
     stopped(&inp.cancel)?;
     let mut d = Draft {
         note: rw.note.clone(),
@@ -123,6 +129,8 @@ pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
         regress: Outcome::Skipped("the record did not pass".into()),
         both: inp.both,
         jasosa: inp.jasosa.clone(),
+        project: inp.project.clone(),
+        scope_project,
     };
     let ctx = Ctx { ep: &inp.ep, model: &inp.model, judge_effort: inp.judge_effort.as_deref(), cancel: inp.cancel.clone() };
 

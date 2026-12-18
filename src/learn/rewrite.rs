@@ -16,6 +16,7 @@ pub struct Rewrite {
     pub note: String,
     pub keywords: Vec<String>,
     pub quote: Option<String>,
+    pub project: Option<bool>, // SCOPE: true for "project", false for "general"; None: not asked or not said
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -36,10 +37,21 @@ NOTE: one instruction to yourself, in your own words, in plain English (ASCII on
 KEYWORDS: 2 to 6 single words, comma separated, that a future question on this subject would contain (for example a library or tool name). Lower case.\n\
 QUOTE: one sentence copied exactly, word for word, from your earlier reply (from the thinking if there is one), where you should have acted differently. Copy it; do not change it.";
 
+// In a project, a fourth line: is the lesson true only here, or anywhere?
+const SCOPE: &str = "\nSCOPE: project if the lesson is only true in this project (its own code, files, paths, tools or rules), general if it holds in any project.";
+
 // The messages that ask for the rewrite. The thinking and the answer are cut so the request stays small:
 // the start of each is where the reply took its path.
 pub fn request(question: &str, thinking: &str, answer: &str, feedback: &str) -> Vec<Json> {
+    request_in(None, question, thinking, answer, feedback)
+}
+
+// `project`: the project's name when the chat is in one; the model then also says the lesson's scope
+pub fn request_in(project: Option<&str>, question: &str, thinking: &str, answer: &str, feedback: &str) -> Vec<Json> {
     let mut u = String::new();
+    if let Some(p) = project {
+        u.push_str(&format!("This chat is in the project {}.\n\n", p));
+    }
     u.push_str("The user asked:\n");
     u.push_str(&head(question, 2000));
     if !thinking.trim().is_empty() {
@@ -50,7 +62,8 @@ pub fn request(question: &str, thinking: &str, answer: &str, feedback: &str) -> 
     u.push_str(&head(answer.trim(), 3000));
     u.push_str("\n\nThe user's correction:\n");
     u.push_str(&head(feedback.trim(), MAX_FEEDBACK));
-    vec![msg("system", SYSTEM), msg("user", &u)]
+    let system = if project.is_some() { SYSTEM.replace("exactly three lines", "exactly four lines") + SCOPE } else { SYSTEM.to_string() };
+    vec![msg("system", &system), msg("user", &u)]
 }
 
 pub fn shorter(note: &str, tokens: u64) -> Vec<Json> {
@@ -87,7 +100,17 @@ pub fn parse(text: &str) -> Result<Rewrite, String> {
         return Err(format!("{} keywords; at least {}", keywords.len(), MIN_KEYWORDS));
     }
     let quote = field(text, "QUOTE").map(|q| q.trim_matches(|c: char| c == '"' || c == '\u{201c}' || c == '\u{201d}' || c == '`').trim().to_string()).filter(|q| !q.is_empty());
-    Ok(Rewrite { note, keywords, quote })
+    let project = field(text, "SCOPE").and_then(|v| {
+        let v = v.to_lowercase();
+        if v.starts_with("project") {
+            Some(true)
+        } else if v.starts_with("general") || v.starts_with("global") || v.starts_with("any") {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    Ok(Rewrite { note, keywords, quote, project })
 }
 
 pub fn parse_note(text: &str) -> Result<String, String> {
@@ -96,14 +119,18 @@ pub fn parse_note(text: &str) -> Result<String, String> {
 
 // The whole rewrite: ask, and ask once more when the answer does not fit. `ask` sends messages and
 // gives the model's answer text.
-pub fn run(question: &str, thinking: &str, answer: &str, feedback: &str, mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
-    let mut msgs = request(question, thinking, answer, feedback);
+pub fn run(question: &str, thinking: &str, answer: &str, feedback: &str, ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
+    run_in(None, question, thinking, answer, feedback, ask)
+}
+
+pub fn run_in(project: Option<&str>, question: &str, thinking: &str, answer: &str, feedback: &str, mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
+    let mut msgs = request_in(project, question, thinking, answer, feedback);
     let first = ask(msgs.clone())?;
     match parse(&first) {
         Ok(r) => Ok(r),
         Err(e) => {
             msgs.push(msg("assistant", &first));
-            msgs.push(msg("user", &format!("That did not fit ({}). Answer again with exactly the three lines NOTE:, KEYWORDS: and QUOTE:.", e)));
+            msgs.push(msg("user", &format!("That did not fit ({}). Answer again with exactly the {}.", e, if project.is_some() { "four lines NOTE:, KEYWORDS:, QUOTE: and SCOPE:" } else { "three lines NOTE:, KEYWORDS: and QUOTE:" })));
             parse(&ask(msgs)?).map_err(|e2| format!("the model did not write a usable note: {}", e2))
         }
     }

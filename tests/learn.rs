@@ -186,3 +186,41 @@ fn checks_turn_tools_off() {
     let without = parse(r#"{"model":"m","messages":[],"tools":[]}"#).unwrap();
     assert!(words_only(&without).get("tool_choice").is_none());
 }
+
+#[test]
+fn project_lessons_have_their_own_names() {
+    use hurairah::learn::{is_project_id, next_id_with, record_ids, record_name};
+    assert!(is_project_id("P1") && is_project_id("p12"));
+    assert!(!is_project_id("L1") && !is_project_id("P") && !is_project_id("Px"));
+    assert_eq!(record_name(Some("a1b2c3d4"), "P3"), "a1b2c3d4-P3");
+    assert_eq!(record_name(Some("a1b2c3d4"), "L3"), "L3"); // a general lesson keeps its name
+    assert_eq!(record_name(None, "P3"), "P3");
+    assert!(learn::check_id(&record_name(Some("a1b2c3d4"), "P999")).is_ok()); // the server's names: at most 32
+    let mut l = learn::Lesson { id: "P1".into(), created: 0, note: "n".into(), keywords: vec![], prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true };
+    assert_eq!(next_id_with(&[l.clone()], 'P'), "P2");
+    assert_eq!(next_id_with(&[l.clone()], 'L'), "L1");
+    l.record = Some(Record { id: "a1b2c3d4-P1".into(), model: "ab".into(), step: 1, action: "note".into() });
+    let mut g = l.clone();
+    g.id = "L1".into();
+    g.record = Some(Record { id: "L1".into(), model: "cd".into(), step: 1, action: "note".into() });
+    assert_eq!(record_ids(&[g.clone(), l.clone()], "ab"), vec!["a1b2c3d4-P1".to_string()]); // only the loaded model's
+    assert_eq!(record_ids(&[g, l], "cd"), vec!["L1".to_string()]);
+    let root = std::path::Path::new("/code/x");
+    assert_eq!(learn::dir_of("P1", Some(root)), root.join(".hurairah").join("lessons"));
+    assert_eq!(learn::dir_of("L1", Some(root)), learn::dir());
+}
+
+#[test]
+fn in_a_project_the_rewrite_asks_for_the_scope() {
+    use hurairah::learn::rewrite;
+    let m = rewrite::request_in(Some("app"), "q", "", "a", "f");
+    let all = format!("{:?}", m);
+    assert!(all.contains("exactly four lines") && all.contains("SCOPE: project if") && all.contains("in the project app"), "{}", all);
+    let plain = format!("{:?}", rewrite::request("q", "", "a", "f"));
+    assert!(plain.contains("exactly three lines") && !plain.contains("SCOPE"), "{}", plain);
+    let r = rewrite::parse("NOTE: n\nKEYWORDS: a, b\nSCOPE: project\n").unwrap();
+    assert_eq!(r.project, Some(true));
+    assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a, b\nSCOPE: General.").unwrap().project, Some(false));
+    assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a, b\nSCOPE: maybe").unwrap().project, None);
+    assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a, b").unwrap().project, None);
+}

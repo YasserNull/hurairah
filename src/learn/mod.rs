@@ -1,6 +1,8 @@
 // Lessons: what the user taught the model with @learn, kept so it is not told twice.
 //   $HURAIRAH_HOME/lessons/lessons.json   {"lessons": [...]}, one entry per lesson (below)
 //   $HURAIRAH_HOME/lessons/log.jsonl      one line per event: made, checked, saved, removed, used
+//   <project>/.hurairah/lessons/           the same two files for lessons true only in one project:
+//                                          their ids are P1, P2... and they are used only there
 //
 // A lesson has two layers, each switchable in the settings file:
 // - text: the note goes before the user's message when one of its keywords is in it
@@ -60,6 +62,42 @@ pub struct Lesson {
 
 pub fn dir() -> PathBuf {
     session::home().join("lessons")
+}
+
+// a project's own lessons, beside its AGENTS.md notes
+pub fn project_dir(root: &Path) -> PathBuf {
+    crate::project::dir(root).join("lessons")
+}
+
+// the dir a lesson is kept in: P ids are the project's
+pub fn dir_of(id: &str, root: Option<&Path>) -> PathBuf {
+    match root {
+        Some(r) if is_project_id(id) => project_dir(r),
+        _ => dir(),
+    }
+}
+
+pub fn is_project_id(id: &str) -> bool {
+    id.strip_prefix(['P', 'p']).map(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).unwrap_or(false)
+}
+
+// The lesson's name on the server. The server keeps one folder of records for each model, so a
+// project lesson's name carries the project's id: P1 of one project is never P1 of another.
+// "a1b2c3d4-P1" fits the server's names (letters, digits, - and _, at most 32).
+pub fn record_name(project_id: Option<&str>, lesson_id: &str) -> String {
+    match project_id {
+        Some(p) if !p.is_empty() && is_project_id(lesson_id) => format!("{}-{}", p, lesson_id),
+        _ => lesson_id.to_string(),
+    }
+}
+
+// The note records a chat request names: those made for the loaded model, from the lessons it may
+// use (every project's general ones and this project's own). An explicit list, not "all", so the
+// records of other projects stay out.
+pub fn record_ids(lessons: &[Lesson], jasosa: &str) -> Vec<String> {
+    let mut v: Vec<String> = lessons.iter().filter_map(|l| l.record.as_ref()).filter(|r| r.model == jasosa).map(|r| r.id.clone()).collect();
+    v.dedup();
+    v
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -202,8 +240,13 @@ pub fn save(dir: &Path, lessons: &[Lesson]) -> io::Result<()> {
 }
 
 pub fn next_id(lessons: &[Lesson]) -> String {
-    let n = lessons.iter().filter_map(|l| l.id.strip_prefix('L')?.parse::<u64>().ok()).max().unwrap_or(0);
-    format!("L{}", n + 1)
+    next_id_with(lessons, 'L')
+}
+
+// L for lessons kept for every project, P for one project's
+pub fn next_id_with(lessons: &[Lesson], prefix: char) -> String {
+    let n = lessons.iter().filter_map(|l| l.id.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
+    format!("{}{}", prefix, n + 1)
 }
 
 pub fn find<'a>(lessons: &'a [Lesson], id: &str) -> Option<&'a Lesson> {

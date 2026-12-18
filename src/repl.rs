@@ -1319,6 +1319,7 @@ impl Repl {
                                     Key::Char('y') | Key::Char('Y') => "y",
                                     Key::Char('n') | Key::Char('N') | Key::CtrlC => "n",
                                     Key::Char('e') | Key::Char('E') => "e",
+                                    Key::Char('p') | Key::Char('P') if matches!(&busy, Step::Review(_)) => "p",
                                     _ => continue,
                                 };
                                 out("\n");
@@ -1651,11 +1652,31 @@ impl Repl {
 
     // Note records are sent with each chat request once one is saved for the loaded model. The engine
     // then answers at temperature 0 (its records need repeatable runs); /learn notes off stops it.
-    fn notes_live(&self) -> bool {
+    // Only the records of this chat's lessons are named: every project's general ones and this project's
+    // own. Empty: nothing is sent, and the engine answers as it would without them.
+    fn note_ids(&self) -> Vec<String> {
         match &self.jasosa {
-            Some(j) if self.sw.learn && self.sw.learn_notes => learn::load(&learn::dir()).iter().any(|l| l.record.as_ref().map(|r| &r.model == j).unwrap_or(false)),
-            _ => false,
+            Some(j) if self.sw.learn && self.sw.learn_notes => learn::record_ids(&self.lessons_all(), j),
+            _ => vec![],
         }
+    }
+
+    fn project_root(&self) -> Option<PathBuf> {
+        self.project.as_ref().map(|p| p.root.clone())
+    }
+
+    // the project's name for the lesson review: its folder's name
+    fn project_name(&self) -> Option<String> {
+        self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.root.display().to_string()))
+    }
+
+    // the lessons this chat may use: the general ones, then this project's (P1...)
+    fn lessons_all(&self) -> Vec<learn::Lesson> {
+        let mut v = learn::load(&learn::dir());
+        if let Some(root) = self.project_root() {
+            v.extend(learn::load(&learn::project_dir(&root)).into_iter().filter(|l| learn::is_project_id(&l.id)));
+        }
+        v
     }
 
     // the text lessons whose keywords are in the message, said on screen and logged; None: no lesson
@@ -1663,15 +1684,15 @@ impl Repl {
         if !self.sw.learn || !self.sw.learn_text {
             return None;
         }
-        let dir = learn::dir();
-        let lessons = learn::load(&dir);
+        let lessons = self.lessons_all();
         let picked = learn::pick(&lessons, line);
         if picked.is_empty() {
             return None;
         }
+        let root = self.project_root();
         for (l, words) in &picked {
             out(&format!("{}· Lesson {} used ({}){}\n", self.c(DIM), l.id, words.join(", "), self.c(RESET)));
-            learn::log(&dir, "used", vec![("id", Json::str(&l.id)), ("layer", Json::str("text")), ("keywords", Json::str(&words.join(",")))]);
+            learn::log(&learn::dir_of(&l.id, root.as_deref()), "used", vec![("id", Json::str(&l.id)), ("layer", Json::str("text")), ("keywords", Json::str(&words.join(",")))]);
         }
         Some(learn::text_block(&picked))
     }
@@ -1735,8 +1756,10 @@ impl Repl {
             jasosa: self.jasosa.clone(),
             notes_on: self.sw.learn_notes,
             text_on: self.sw.learn_text,
-            saved: learn::load(&learn::dir()),
+            saved: self.lessons_all(),
             note: None,
+            project: self.project_name(),
+            scope: None,
             cancel: cancel.clone(),
         };
         self.learn_spawn(inp, tx)
@@ -1855,6 +1878,20 @@ impl Repl {
                         out(&format!("{}type the new note and press Enter (an empty line goes back){}\n", d, r));
                         Step::EditNote(bx)
                     }
+                    "p" if bx.0.project.is_some() => {
+                        let mut bx = bx;
+                        bx.0.scope_project = !bx.0.scope_project;
+                        bx.1.scope = Some(bx.0.scope_project);
+                        let what = if bx.0.scope_project { format!("this project only ({})", bx.0.project.clone().unwrap_or_default()) } else { "every project".to_string() };
+                        out(&format!("{}kept for: {}{}\n", d, what, r));
+                        if let Some((q, _)) = learn_ui::save_question(&bx.0) {
+                            out(&format!("{}{}{} ", b, q, r));
+                            if !self.tty {
+                                out("\n");
+                            }
+                        }
+                        Step::Review(bx)
+                    }
                     _ => {
                         if let Some((q, _)) = learn_ui::save_question(&bx.0) {
                             out(&format!("{}{}{} ", b, q, r));
@@ -1890,20 +1927,33 @@ impl Repl {
     // saves the layers that passed: the record on the server, the lesson in lessons.json
     fn learn_save(&mut self, draft: &flow::Draft, inp: &flow::Input) -> Step {
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
-        let dir = learn::dir();
+        // a project lesson goes to <project>/.hurairah/lessons as P1..., named on the server with the
+        // project's id so it never meets another project's P1
+        let here = if draft.scope_project { self.project_root() } else { None };
+        let (dir, pid) = match &here {
+            Some(root) => match project::ensure(root) {
+                Ok(pid) => (learn::project_dir(root), Some(pid)),
+                Err(e) => {
+                    out(&format!("{}could not make {}: {}{}\n\n", red, project::dir(root).display(), e, r));
+                    return Step::Idle;
+                }
+            },
+            None => (learn::dir(), None),
+        };
         let mut lessons = learn::load(&dir);
         if lessons.len() >= learn::MAX_LESSONS {
             out(&format!("{}there are {} lessons already, the most kept; /learn remove one first{}\n\n", red, lessons.len(), r));
             return Step::Idle;
         }
-        let id = learn::next_id(&lessons);
+        let id = learn::next_id_with(&lessons, if pid.is_some() { 'P' } else { 'L' });
+        let rec_id = learn::record_name(pid.as_deref(), &id);
         let mut record = None;
         let mut text_ok = draft.text_ok();
         if draft.record_ok() {
             let (cand, model) = (draft.candidate.clone().unwrap_or_default(), draft.jasosa.clone().unwrap_or_default());
             let step = draft.place.as_ref().map(|p| p.step).unwrap_or(0);
-            match learn::server::save(&inp.ep, &cand, &id) {
-                Ok(()) => record = Some(learn::Record { id: id.clone(), model, step, action: if draft.both { "both".into() } else { "note".into() } }),
+            match learn::server::save(&inp.ep, &cand, &rec_id) {
+                Ok(()) => record = Some(learn::Record { id: rec_id.clone(), model, step, action: if draft.both { "both".into() } else { "note".into() } }),
                 Err(e) => {
                     out(&format!("{}the server did not save the note record: {}{}\n", red, e, r));
                     if !text_ok {
@@ -1942,7 +1992,8 @@ impl Repl {
             "saved",
             vec![("id", Json::str(&id)), ("note", Json::str(&draft.note)), ("layers", Json::str(layers)), ("step", record.as_ref().map(|x| Json::Num(x.step as f64)).unwrap_or(Json::Null))],
         );
-        out(&format!("{}Saved {} ({}): {}{}\n\n", d, id, layers, draft.note, r));
+        let whose = if pid.is_some() { ", this project only" } else { "" };
+        out(&format!("{}Saved {} ({}{}): {}{}\n\n", d, id, layers, whose, draft.note, r));
         Step::Idle
     }
 
@@ -1951,7 +2002,7 @@ impl Repl {
         let onoff = |b: bool| if b { "on" } else { "off" };
         match a {
             LearnArg::Status | LearnArg::List => {
-                let lessons = learn::load(&learn::dir());
+                let lessons = self.lessons_all();
                 if a == LearnArg::Status {
                     let server = if self.jasosa.is_some() { "this server takes note records" } else { "this server takes no note records, so lessons are text only" };
                     out(&format!(
@@ -1991,7 +2042,12 @@ impl Repl {
                 self.save_switches();
             }
             LearnArg::Remove(id) => {
-                let dir = learn::dir();
+                let root = self.project_root();
+                if learn::is_project_id(&id) && root.is_none() {
+                    out(&format!("{}{} is a project's lesson; run hurairah in that project to remove it{}\n", d, id, r));
+                    return;
+                }
+                let dir = learn::dir_of(&id, root.as_deref());
                 let mut lessons = learn::load(&dir);
                 let l = match learn::find(&lessons, &id) {
                     Some(l) => l.clone(),
@@ -2225,10 +2281,12 @@ impl Repl {
         let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
         let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
-        if self.notes_live() {
+        let ids = self.note_ids();
+        if !ids.is_empty() {
             // the saved note records of this model go into the thinking where their step comes up
             if let Json::Obj(kv) = &mut req {
-                kv.push(("strata_jasosa".to_string(), Json::obj(vec![("lessons", Json::str("all")), ("notes", Json::str(learn::check::NOTES))])));
+                let list = Json::Arr(ids.iter().map(|i| Json::str(i)).collect());
+                kv.push(("strata_jasosa".to_string(), Json::obj(vec![("lessons", list), ("notes", Json::str(learn::check::NOTES))])));
             }
         }
         let (ep, mode) = (self.ep.clone(), self.mode);
@@ -2391,11 +2449,14 @@ impl Repl {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
                 }
                 let mut fired: Vec<&String> = Vec::new();
-                for id in &stats.notes {
-                    if !fired.contains(&id) {
-                        fired.push(id);
+                let (lessons, root) = if stats.notes.is_empty() { (vec![], None) } else { (self.lessons_all(), self.project_root()) };
+                for rec in &stats.notes {
+                    if !fired.contains(&rec) {
+                        fired.push(rec);
+                        // the server names the record; the user knows the lesson (P1 for "a1b2c3d4-P1")
+                        let id = lessons.iter().find(|l| l.record.as_ref().map(|x| &x.id == rec).unwrap_or(false)).map(|l| l.id.clone()).unwrap_or_else(|| rec.clone());
                         out(&format!("{}· Note {} went into the thinking{}\n", dim, id, r));
-                        learn::log(&learn::dir(), "used", vec![("id", Json::str(id)), ("layer", Json::str("note"))]);
+                        learn::log(&learn::dir_of(&id, root.as_deref()), "used", vec![("id", Json::str(&id)), ("layer", Json::str("note"))]);
                     }
                 }
                 let text = api::reply_text(&a.content, &a.think, finish.as_deref());

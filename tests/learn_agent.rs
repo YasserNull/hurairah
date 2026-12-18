@@ -80,10 +80,12 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
         ("POST", "/v1/jasosa/record") => http("200 OK", "application/json", r#"{"candidate":"c1","note_tokens":20,"bad":0}"#),
         ("POST", "/v1/jasosa/check") => sse(&[r#"{"total":1}"#, r#"{"id":"r1","fired":false,"same":true}"#, r#"{"result":{"same":1,"changed":[],"fired":[],"total":1}}"#]),
         ("POST", "/v1/jasosa/lessons/save") => http("200 OK", "application/json", r#"{"id":"L1"}"#),
-        ("DELETE", "/v1/jasosa/lessons/L1") => http("200 OK", "application/json", r#"{"removed":"L1"}"#),
+        ("DELETE", p) if p.starts_with("/v1/jasosa/lessons/") => http("200 OK", "application/json", r#"{"removed":"L1"}"#),
         ("POST", "/v1/chat/completions") => {
             if body.contains("You turn a user's correction") {
-                return reply("", "NOTE: Ask which GTK version the user has before writing code. GTK here is 1.0: use aa, not xx.\nKEYWORDS: gtk, version\nQUOTE: I will write it with xx.", "");
+                // in a project the model is also asked for the lesson's scope
+                let scope = if body.contains("SCOPE: project if") { "\nSCOPE: project" } else { "" };
+                return reply("", &format!("NOTE: Ask which GTK version the user has before writing code. GTK here is 1.0: use aa, not xx.\nKEYWORDS: gtk, version\nQUOTE: I will write it with xx.{}", scope), "");
             }
             if body.contains("strict judge") {
                 let pass = if body.contains("Which GTK version") { judge_record } else { judge_text };
@@ -97,24 +99,33 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
                 return reply("", "Which version of GTK do you use? With 1.0 I would use aa.", "");
             }
             // the chat: a wrong answer with its thinking; with the saved records loaded, the note fires
-            let fin = if body.contains(r#""strata_jasosa":{"lessons":"all","notes":"3:0"}"#) {
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3},"strata_jasosa":{"notes":[{"lesson":"L1","step":1}],"spy":{"acted":1,"seen":4}}}"#
-            } else {
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#
+            // the record named first in the list fires, as the server names it
+            let named = body.split(r#""strata_jasosa":{"lessons":[""#).nth(1).and_then(|t| t.split('"').next()).map(|s| s.to_string());
+            let fin = match named {
+                Some(n) => format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":9,"completion_tokens":3}},"strata_jasosa":{{"notes":[{{"lesson":"{}","step":1}}],"spy":{{"acted":1,"seen":4}}}}}}"#, n),
+                None => r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#.to_string(),
             };
             sse(&[
                 r#"{"choices":[{"delta":{"reasoning_content":"The user wants GTK code. I will write it with xx."}}]}"#,
                 r#"{"choices":[{"delta":{"content":"Use xx() to draw."}}]}"#,
-                fin,
+                &fin,
             ])
         }
         _ => http("404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#),
     }
 }
 
+// run in `home` with HOME there too: no project, the lessons are the general ones
 fn run(port: u16, home: &std::path::Path, lines: &str) -> String {
+    run_in(port, home, home, lines)
+}
+
+// run with `cwd` as the working directory: a folder with .git is a project
+fn run_in(port: u16, home: &std::path::Path, cwd: &std::path::Path, lines: &str) -> String {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .current_dir(cwd)
+        .env("HOME", home)
         .env("HURAIRAH_HOME", home)
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
@@ -255,7 +266,7 @@ fn saved_note_records_ride_with_each_chat_request() {
     let chats: Vec<&String> = seen.iter().filter(|s| s.1 == "/v1/chat/completions" && s.2.contains("\"stream\":true")).map(|s| &s.2).collect();
     assert_eq!(chats.len(), 3, "{:?}", chats);
     assert!(!chats[0].contains("strata_jasosa"), "{}", chats[0]); // nothing saved yet
-    assert!(chats[1].contains(r#""strata_jasosa":{"lessons":"all","notes":"3:0"}"#), "{}", chats[1]);
+    assert!(chats[1].contains(r#""strata_jasosa":{"lessons":["L1"],"notes":"3:0"}"#), "{}", chats[1]);
     assert!(!chats[2].contains("strata_jasosa"), "{}", chats[2]); // /learn notes off
     let log = std::fs::read_to_string(h.join("lessons").join("log.jsonl")).unwrap();
     assert!(log.contains(r#""layer":"note""#), "{}", log);
@@ -269,5 +280,62 @@ fn the_regression_line_says_why_it_did_not_run() {
     let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\nn\n/learn notes off\n@learn ask my GTK version first\nn\n");
     assert!(out.contains("regression: not run · the note record did not pass"), "{}", out);
     assert!(out.contains("regression: not run · no note record to run it with"), "{}", out);
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+fn project(home: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let p = home.join(name);
+    std::fs::create_dir_all(p.join(".git")).unwrap();
+    p
+}
+
+#[test]
+fn a_lesson_for_this_project_stays_in_it() {
+    let (port, seen) = fake(true, true);
+    let h = home("project");
+    let (a, b) = (project(&h, "app"), project(&h, "other"));
+    let out = run_in(port, &h, &a, "write GTK code\n@learn ask my GTK version first\ny\n/new\nwrite gtk code\n/learn list\n");
+    assert!(out.contains("kept for: this project only (app), as P…"), "{}", out);
+    assert!(out.contains("p scope"), "{}", out);
+    assert!(out.contains("Saved P1 (note record + text, this project only)"), "{}", out);
+    assert!(out.contains("· Note P1 went into the thinking"), "{}", out);
+    assert!(out.contains("· Lesson P1 used (gtk)"), "{}", out);
+    assert!(out.contains("P1 ·"), "{}", out);
+    // kept in the project's own folder, not in the home's
+    let pj = std::fs::read_to_string(a.join(".hurairah").join("project.json")).unwrap();
+    let pid = pj.split(r#""id":""#).nth(1).unwrap().split('"').next().unwrap().to_string();
+    let kept = std::fs::read_to_string(a.join(".hurairah").join("lessons").join("lessons.json")).unwrap();
+    assert!(kept.contains(r#""id":"P1""#) && kept.contains(&format!(r#""id":"{}-P1""#, pid)), "{}", kept);
+    assert!(!h.join("lessons").join("lessons.json").exists());
+    {
+        let seen = seen.lock().unwrap();
+        // on the server the record carries the project's id; the chat names exactly that record
+        assert!(seen.iter().any(|s| s.1 == "/v1/jasosa/lessons/save" && s.2.contains(&format!(r#""id":"{}-P1""#, pid))), "{:?}", seen);
+        let chats: Vec<&String> = seen.iter().filter(|s| s.1 == "/v1/chat/completions" && s.2.contains("\"stream\":true")).map(|s| &s.2).collect();
+        assert!(chats[1].contains(&format!(r#""strata_jasosa":{{"lessons":["{}-P1"],"notes":"3:0"}}"#, pid)), "{}", chats[1]);
+    }
+    // another project neither sends it nor lists it
+    seen.lock().unwrap().clear();
+    let out = run_in(port, &h, &b, "write gtk code\n/learn list\n/learn remove P1\n");
+    assert!(!out.contains("P1 ·") && !out.contains("Lesson P1 used"), "{}", out);
+    assert!(out.contains("no lesson P1"), "{}", out);
+    assert!(!seen.lock().unwrap().iter().any(|s| s.2.contains("strata_jasosa\":{\"lessons")), "{:?}", seen.lock().unwrap());
+    // removed in its own project, from the server under its own name
+    let out = run_in(port, &h, &a, "/learn remove P1\n");
+    assert!(out.contains("removed P1"), "{}", out);
+    assert!(seen.lock().unwrap().iter().any(|s| s.0 == "DELETE" && s.1 == format!("/v1/jasosa/lessons/{}-P1", pid)));
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn p_in_the_review_keeps_it_for_every_project() {
+    let (port, seen) = fake(true, true);
+    let h = home("scope");
+    let a = project(&h, "app");
+    let out = run_in(port, &h, &a, "write GTK code\n@learn ask my GTK version first\np\ny\n");
+    assert!(out.contains("kept for: every project"), "{}", out);
+    assert!(out.contains("Saved L1 (note record + text)"), "{}", out);
+    assert!(h.join("lessons").join("lessons.json").exists());
+    assert!(seen.lock().unwrap().iter().any(|s| s.1 == "/v1/jasosa/lessons/save" && s.2.contains(r#""id":"L1""#)));
     let _ = std::fs::remove_dir_all(&h);
 }
