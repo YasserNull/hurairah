@@ -1,0 +1,219 @@
+// @learn and /learn through the whole program, against a fake BadPolyStrata: a wrong answer, the
+// correction, the review, and the save (or not). Lines are piped in, so there is no terminal.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+fn http(status: &str, ctype: &str, body: &str) -> String {
+    format!("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, ctype, body.len(), body)
+}
+
+fn sse(events: &[&str]) -> String {
+    let mut b = String::new();
+    for e in events {
+        b.push_str(&format!("data: {}\n\n", e));
+    }
+    b.push_str("data: [DONE]\n\n");
+    http("200 OK", "text/event-stream", &b)
+}
+
+fn reply(reasoning: &str, content: &str, extra: &str) -> String {
+    let j = |s: &str| hurairah::json::Json::str(s).dump();
+    let body = format!(r#"{{"choices":[{{"message":{{"role":"assistant","reasoning_content":{},"content":{}}}}}]{}}}"#, j(reasoning), j(content), extra);
+    http("200 OK", "application/json", &body)
+}
+
+// judge: whether the judge passes the record's answer; text: whether it passes the text lesson's
+fn fake(judge_record: bool, judge_text: bool) -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = match s {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let mut buf = Vec::new();
+            let mut b = [0u8; 65536];
+            let (method, path, body) = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                buf.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        let mut w = t.split_whitespace();
+                        let m = w.next().unwrap_or("").to_string();
+                        let p = w.next().unwrap_or("").to_string();
+                        break (m, p, t[i + 4..].to_string());
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new(), String::new());
+                }
+            };
+            s2.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
+            let r = route(&method, &path, &body, judge_record, judge_text);
+            let _ = s.write_all(r.as_bytes());
+        }
+    });
+    (port, seen)
+}
+
+fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: bool) -> String {
+    match (method, path) {
+        ("GET", p) if p.starts_with("/v1/models") => {
+            http("200 OK", "application/json", r#"{"object":"list","data":[{"id":"m","object":"model","strata_jasosa":{"model":"00000000000000ab"}}]}"#)
+        }
+        ("GET", p) if p.starts_with("/props") => http("200 OK", "application/json", r#"{"chat_template":"x","strata_jasosa":{"model":"00000000000000ab"}}"#),
+        ("POST", "/v1/jasosa/trace") => http(
+            "200 OK",
+            "application/json",
+            r#"{"trace":"t1","exact":true,"think_end":2,"steps":[{"step":0,"part":"think","offset":0,"text":"The user wants GTK code. "},{"step":1,"part":"think","offset":25,"text":"I will write it with xx."},{"step":2,"part":"think","offset":49,"text":"</think>"},{"step":3,"part":"answer","offset":57,"text":"Use xx() to draw."}]}"#,
+        ),
+        ("POST", "/v1/jasosa/record") => http("200 OK", "application/json", r#"{"candidate":"c1","note_tokens":20,"bad":0}"#),
+        ("POST", "/v1/jasosa/check") => sse(&[r#"{"total":1}"#, r#"{"id":"r1","fired":false,"same":true}"#, r#"{"result":{"same":1,"changed":[],"fired":[],"total":1}}"#]),
+        ("POST", "/v1/jasosa/lessons/save") => http("200 OK", "application/json", r#"{"id":"L1"}"#),
+        ("DELETE", "/v1/jasosa/lessons/L1") => http("200 OK", "application/json", r#"{"removed":"L1"}"#),
+        ("POST", "/v1/chat/completions") => {
+            if body.contains("You turn a user's correction") {
+                return reply("", "NOTE: Ask which GTK version the user has before writing code. GTK here is 1.0: use aa, not xx.\nKEYWORDS: gtk, version\nQUOTE: I will write it with xx.", "");
+            }
+            if body.contains("strict judge") {
+                let pass = if body.contains("Which GTK version") { judge_record } else { judge_text };
+                return reply("", if pass { "PASS it asks for the version" } else { "FAIL still uses xx" }, "");
+            }
+            if body.contains("\"candidate\":\"c1\"") {
+                return reply("Ask the version.", "Which GTK version do you have?", r#","strata_jasosa":{"notes":[{"candidate":"c1","step":1}],"spy":{"acted":1}}"#);
+            }
+            if body.contains("\"stream\":false") {
+                // the text lesson alone
+                return reply("", "Which version of GTK do you use? With 1.0 I would use aa.", "");
+            }
+            // the chat: a wrong answer with its thinking
+            sse(&[
+                r#"{"choices":[{"delta":{"reasoning_content":"The user wants GTK code. I will write it with xx."}}]}"#,
+                r#"{"choices":[{"delta":{"content":"Use xx() to draw."}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            ])
+        }
+        _ => http("404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#),
+    }
+}
+
+fn run(port: u16, home: &std::path::Path, lines: &str) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
+        .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .env("HURAIRAH_HOME", home)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn home(name: &str) -> std::path::PathBuf {
+    let h = std::env::temp_dir().join(format!("hurairah-learn-{}-{}", std::process::id(), name));
+    let _ = std::fs::remove_dir_all(&h);
+    std::fs::create_dir_all(&h).unwrap();
+    h
+}
+
+#[test]
+fn a_correction_becomes_a_lesson_on_yes() {
+    let (port, seen) = fake(true, true);
+    let h = home("yes");
+    let out = run(port, &h, "write GTK code to draw\n@learn you should have asked my GTK version first; I have 1.0, use aa not xx\ny\n/learn list\n");
+    assert!(out.contains("Use xx() to draw."), "{}", out);
+    assert!(out.contains("Lesson draft"), "{}", out);
+    assert!(out.contains("note: Ask which GTK version"), "{}", out);
+    assert!(out.contains("step: 1"), "{}", out); // the quoted sentence of the thinking
+    assert!(out.contains("note record: PASS"), "{}", out);
+    assert!(out.contains("regression: 1/1 answers the same"), "{}", out);
+    assert!(out.contains("text lesson: PASS"), "{}", out);
+    assert!(out.contains("Saved L1 (note record + text)"), "{}", out);
+    assert!(out.contains("L1 ·") && out.contains("gtk, version"), "{}", out);
+    let seen = seen.lock().unwrap();
+    // the trace got the reply as it was, thinking and answer, and the request it answered
+    let tr = seen.iter().find(|s| s.1 == "/v1/jasosa/trace").expect("trace");
+    assert!(tr.2.contains("I will write it with xx.") && tr.2.contains("Use xx() to draw.") && tr.2.contains("write GTK code"), "{}", tr.2);
+    let rec = seen.iter().find(|s| s.1 == "/v1/jasosa/record").expect("record");
+    assert!(rec.2.contains(r#""step":1"#) && rec.2.contains(r#""action":"note""#), "{}", rec.2);
+    assert!(seen.iter().any(|s| s.1 == "/v1/jasosa/lessons/save" && s.2.contains(r#""id":"L1""#)));
+    // the thinking was never sent back to the model as part of the chat
+    let chats: Vec<_> = seen.iter().filter(|s| s.1 == "/v1/chat/completions").collect();
+    assert!(!chats[0].2.contains("\"reasoning\""), "{}", chats[0].2);
+    let saved = std::fs::read_to_string(h.join("lessons").join("lessons.json")).unwrap();
+    assert!(saved.contains("\"L1\"") && saved.contains("00000000000000ab"), "{}", saved);
+    let log = std::fs::read_to_string(h.join("lessons").join("log.jsonl")).unwrap();
+    assert!(log.contains("\"saved\""), "{}", log);
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn nothing_is_saved_on_no_or_when_no_check_passes() {
+    let (port, seen) = fake(true, true);
+    let h = home("no");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\nn\n");
+    assert!(out.contains("nothing saved (you said no)"), "{}", out);
+    assert!(!h.join("lessons").join("lessons.json").exists());
+    assert!(!seen.lock().unwrap().iter().any(|s| s.1 == "/v1/jasosa/lessons/save"));
+    let _ = std::fs::remove_dir_all(&h);
+
+    let (port, seen) = fake(false, false);
+    let h = home("fail");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\ny\n");
+    assert!(out.contains("note record: FAIL") && out.contains("text lesson: FAIL"), "{}", out);
+    assert!(out.contains("nothing saved (no check passed)"), "{}", out);
+    assert!(!out.contains("Save "), "{}", out);
+    assert!(!seen.lock().unwrap().iter().any(|s| s.1 == "/v1/jasosa/check" || s.1 == "/v1/jasosa/lessons/save"));
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn an_edited_note_is_checked_again() {
+    let (port, seen) = fake(true, true);
+    let h = home("edit");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\ne\nAsk the GTK version first. Here GTK is 1.0: use aa.\ny\n");
+    assert!(out.contains("checking the new note"), "{}", out);
+    assert!(out.contains("Saved L1") && out.contains("Ask the GTK version first. Here GTK is 1.0: use aa."), "{}", out);
+    let seen = seen.lock().unwrap();
+    // the edit is not rewritten by the model: one rewrite, two records
+    assert_eq!(seen.iter().filter(|s| s.2.contains("You turn a user's correction")).count(), 1);
+    assert_eq!(seen.iter().filter(|s| s.1 == "/v1/jasosa/record").count(), 2);
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn learn_off_and_remove() {
+    let (port, seen) = fake(true, true);
+    let h = home("off");
+    let out = run(port, &h, "/learn off\nwrite GTK code\n@learn ask my version\n/learn on\n@learn ask my version\ny\n/learn remove L1\n/learn list\n");
+    assert!(out.contains("@learn is off: /learn on turns it on"), "{}", out);
+    assert!(out.contains("Saved L1"), "{}", out);
+    assert!(out.contains("removed L1"), "{}", out);
+    assert!(out.contains("no saved lessons"), "{}", out);
+    assert!(seen.lock().unwrap().iter().any(|s| s.0 == "DELETE" && s.1 == "/v1/jasosa/lessons/L1"));
+    let log = std::fs::read_to_string(h.join("lessons").join("log.jsonl")).unwrap();
+    assert!(log.contains("\"removed\""), "{}", log);
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn nothing_to_learn_from_yet() {
+    let (port, _) = fake(true, true);
+    let h = home("empty");
+    let out = run(port, &h, "@learn you were wrong\n");
+    assert!(out.contains("no answer in this chat to learn from yet"), "{}", out);
+    let _ = std::fs::remove_dir_all(&h);
+}

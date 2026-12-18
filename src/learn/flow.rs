@@ -1,0 +1,207 @@
+// @learn from start to the review: rewrite the correction into a note, find where the reply went wrong,
+// make the note record, and check each layer. Nothing is saved here; the REPL shows the draft and saves
+// only on the user's yes, and only the layers that passed.
+
+use super::check::{self, Ctx, Layer, Regress};
+use super::locate::{self, Place};
+use super::rewrite::{self, Rewrite};
+use super::server;
+use super::{clean_keywords, record_ok, text_block, Lesson, MAX_NOTE_TOKENS};
+use crate::api;
+use crate::http::Endpoint;
+use crate::json::Json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub const THRESHOLD: f64 = 0.9;
+
+// what @learn starts from
+#[derive(Debug, Clone)]
+pub struct Input {
+    pub ep: Endpoint,
+    pub model: String,
+    pub judge_effort: Option<String>, // "none" where the model takes it
+    pub effort: Option<String>,       // the chat's thinking level, for the regression set
+    pub req: Json,                    // the request of the reply, as sent
+    pub question: String,
+    pub thinking: String,
+    pub answer: String,
+    pub feedback: String,
+    pub both: bool,                   // @learn +penalty: the record also penalizes the token
+    pub jasosa: Option<String>,       // the server's model id for note records; None: no records here
+    pub notes_on: bool,               // /learn notes
+    pub text_on: bool,                // /learn text
+    pub saved: Vec<Lesson>,           // the saved lessons: their questions join the regression set
+    pub note: Option<(String, Vec<String>)>, // an edited note and its keywords: no rewrite
+    pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome<T> {
+    Done(T),
+    Skipped(String), // why this layer was not tried
+    Failed(String),  // it was tried and broke (not the same as a judged FAIL)
+}
+
+impl<T> Outcome<T> {
+    pub fn done(&self) -> Option<&T> {
+        match self {
+            Outcome::Done(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub note: String,
+    pub keywords: Vec<String>,
+    pub quote: Option<String>,
+    pub place: Option<Place>,
+    pub exact: bool,               // the trace had the reply's own tokens
+    pub candidate: Option<String>, // the record on the server, not saved yet
+    pub note_tokens: Option<u64>,
+    pub record: Outcome<Layer>,
+    pub text: Outcome<Layer>,
+    pub regress: Outcome<Regress>,
+    pub both: bool,
+    pub jasosa: Option<String>,
+}
+
+impl Draft {
+    pub fn record_ok(&self) -> bool {
+        self.record.done().map(|l| l.pass).unwrap_or(false) && self.candidate.is_some()
+    }
+    pub fn text_ok(&self) -> bool {
+        self.text.done().map(|l| l.pass).unwrap_or(false)
+    }
+    // a regression answer changed (or the check did not run to the end): saving is not the default
+    pub fn regress_clean(&self) -> bool {
+        match &self.regress {
+            Outcome::Done(r) => r.changed.is_empty(),
+            Outcome::Skipped(_) => true,
+            Outcome::Failed(_) => false,
+        }
+    }
+}
+
+fn stopped(c: &Arc<AtomicBool>) -> Result<(), String> {
+    if c.load(Ordering::Relaxed) {
+        Err("stopped".into())
+    } else {
+        Ok(())
+    }
+}
+
+// the model's answer to a short request of our own (thinking off where it can be)
+fn ask_text(inp: &Input, messages: Vec<Json>) -> Result<String, String> {
+    let req = api::chat_request(&inp.model, &messages, inp.judge_effort.as_deref());
+    let r = server::ask(&inp.ep, &req, None, inp.cancel.clone())?;
+    Ok(if r.content.trim().is_empty() { r.reasoning } else { r.content })
+}
+
+pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
+    // 1. the note
+    let rw = match &inp.note {
+        Some((n, k)) => Rewrite { note: super::clean_note(n)?, keywords: clean_keywords(k), quote: None },
+        None => {
+            say("writing the note");
+            rewrite::run(&inp.question, &inp.thinking, &inp.answer, &inp.feedback, |m| ask_text(inp, m))?
+        }
+    };
+    stopped(&inp.cancel)?;
+    let mut d = Draft {
+        note: rw.note.clone(),
+        keywords: rw.keywords.clone(),
+        quote: rw.quote.clone(),
+        place: None,
+        exact: false,
+        candidate: None,
+        note_tokens: None,
+        record: Outcome::Skipped(String::new()),
+        text: Outcome::Skipped(String::new()),
+        regress: Outcome::Skipped("the record did not pass".into()),
+        both: inp.both,
+        jasosa: inp.jasosa.clone(),
+    };
+    let ctx = Ctx { ep: &inp.ep, model: &inp.model, judge_effort: inp.judge_effort.as_deref(), cancel: inp.cancel.clone() };
+
+    // 2. the note record: only on a server that takes them, for a reply that thought
+    d.record = if !inp.notes_on {
+        Outcome::Skipped("/learn notes is off".into())
+    } else if inp.jasosa.is_none() {
+        Outcome::Skipped("this server takes no note records".into())
+    } else if inp.thinking.trim().is_empty() {
+        Outcome::Skipped("the reply had no thinking to put a note in".into())
+    } else {
+        match record_layer(inp, &ctx, &mut d, &mut say) {
+            Ok(o) => o,
+            Err(e) if e == "stopped" => return Err(e),
+            Err(e) => Outcome::Failed(e),
+        }
+    };
+    stopped(&inp.cancel)?;
+
+    // 3. the regression set, only for a record that passed
+    if d.record_ok() {
+        let cand = d.candidate.clone().unwrap_or_default();
+        let prompts: Vec<(String, String)> = inp.saved.iter().filter(|l| !l.prompt.trim().is_empty()).map(|l| (l.id.clone(), l.prompt.clone())).collect();
+        say("checking the regression set");
+        d.regress = match check::regress(&ctx, &cand, &prompts, inp.effort.as_deref(), |n, t| say(&format!("checking the regression set {}/{}", n, t))) {
+            Ok(r) => Outcome::Done(r),
+            Err(e) if e == "stopped" => return Err(e),
+            Err(e) => Outcome::Failed(e),
+        };
+    }
+    stopped(&inp.cancel)?;
+
+    // 4. the text lesson, alone
+    d.text = if !inp.text_on {
+        Outcome::Skipped("/learn text is off".into())
+    } else {
+        say("checking the text lesson");
+        let l = Lesson { id: "L0".into(), created: 0, note: d.note.clone(), keywords: d.keywords.clone(), prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true };
+        match check::text(&ctx, &inp.req, &text_block(&[(&l, vec![])]), &inp.question, &inp.feedback) {
+            Ok(l) => Outcome::Done(l),
+            Err(e) if e == "stopped" => return Err(e),
+            Err(e) => Outcome::Failed(e),
+        }
+    };
+    Ok(d)
+}
+
+fn record_layer(inp: &Input, ctx: &Ctx, d: &mut Draft, say: &mut impl FnMut(&str)) -> Result<Outcome<Layer>, String> {
+    if !record_ok(&d.note) {
+        return Ok(Outcome::Skipped("a note record takes plain ASCII text only".into()));
+    }
+    say("tracing the reply");
+    let tr = server::trace(&inp.ep, &inp.req, &inp.thinking, &inp.answer, inp.cancel.clone())?;
+    d.exact = tr.exact;
+    let place = match locate::locate(&tr, d.quote.as_deref()) {
+        Some(p) => p,
+        None => return Ok(Outcome::Skipped("the trace has no thinking to put a note in".into())),
+    };
+    d.place = Some(place.clone());
+    stopped(&inp.cancel)?;
+    say(&format!("making the note record at step {}", place.step));
+    let mut cand = server::record(&inp.ep, &tr.id, place.step, &d.note, inp.both, THRESHOLD)?;
+    // too long for the model to read in one go: asked once to be shorter
+    if cand.note_tokens.map(|n| n > MAX_NOTE_TOKENS).unwrap_or(false) {
+        say("the note is long; asking for a shorter one");
+        let n = rewrite::parse_note(&ask_text(inp, rewrite::shorter(&d.note, cand.note_tokens.unwrap_or(0)))?)?;
+        if !record_ok(&n) {
+            return Ok(Outcome::Skipped("the shorter note is not plain ASCII".into()));
+        }
+        d.note = n;
+        cand = server::record(&inp.ep, &tr.id, place.step, &d.note, inp.both, THRESHOLD)?;
+        if cand.note_tokens.map(|n| n > MAX_NOTE_TOKENS).unwrap_or(false) {
+            d.note_tokens = cand.note_tokens;
+            return Ok(Outcome::Skipped(format!("the note is {} tokens even shortened; at most {}", cand.note_tokens.unwrap_or(0), MAX_NOTE_TOKENS)));
+        }
+    }
+    d.note_tokens = cand.note_tokens;
+    d.candidate = Some(cand.id.clone());
+    stopped(&inp.cancel)?;
+    say("checking the note record");
+    Ok(Outcome::Done(check::record(ctx, &inp.req, &cand.id, &inp.question, &inp.feedback)?))
+}

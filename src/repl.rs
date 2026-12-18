@@ -14,6 +14,7 @@ use crate::research::store::{self, now_secs, Store};
 use crate::session;
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
+use crate::learn::{self, flow, ui::{self as learn_ui, LearnArg}};
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
@@ -67,10 +68,11 @@ pub fn todo_line(l: &str, color: bool) -> String {
     }
 }
 
-const MENTIONS: [(&str, &str); 3] = [
+const MENTIONS: [(&str, &str); 4] = [
     ("@search", "search the web for this"),
     ("@command", "run a shell command for this"),
     ("@research", "deep web research on this"),
+    ("@learn", "teach the model from its last answer: write what it got wrong"),
 ];
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
@@ -154,6 +156,23 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
             .map(|(w, d)| item(&format!("/notes {}", w), d, true))
             .collect();
     }
+    if let Some(arg) = buf.strip_prefix("/learn ") {
+        let arg = arg.trim_start();
+        return [
+            ("list", "the saved lessons"),
+            ("remove ", "remove a lesson: its note record and its text"),
+            ("on", "turn @learn and saved lessons on"),
+            ("off", "turn them off"),
+            ("text on", "saved lessons go before a message that has their keywords"),
+            ("text off", "no text lessons"),
+            ("notes on", "saved note records go into the model's thinking (BadPolyStrata)"),
+            ("notes off", "no note records"),
+        ]
+        .iter()
+        .filter(|(w, _)| w.starts_with(arg))
+        .map(|(w, d)| item(&format!("/learn {}", w), d, !w.ends_with(' ')))
+        .collect();
+    }
     if buf.contains(char::is_whitespace) {
         return vec![];
     }
@@ -175,6 +194,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/todo", "toggle the to-do list", true));
     // the Repl puts whether notes are on in this line (notes_desc)
     all.push(item("/notes", "toggle notes (Notes.md during research)", true));
+    all.push(item("/learn", "lessons from your corrections: list, remove, on/off", false));
     all.push(item("/resume", "go back to a saved chat", false));
     all.push(item("/clear", "clear the screen and start a new chat", true));
     all.push(item("/new", "new chat (the screen stays)", true));
@@ -193,6 +213,13 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/learn" => {
+            return Some(if sw.learn {
+                format!("lessons are on (text {}, notes {}); list, remove, on/off", if sw.learn_text { "on" } else { "off" }, if sw.learn_notes { "on" } else { "off" })
+            } else {
+                "lessons are off; /learn on turns them on".into()
+            })
+        }
         "/command" => {
             return Some(match sw.command {
                 CommandMode::Off => "running commands is off, enter turns it on (asks before each)".into(),
@@ -227,6 +254,7 @@ pub enum Command {
     Search(Option<bool>),     // None: toggle
     Cmd(Option<CommandMode>), // None: toggle between off and ask
     Todo(Option<bool>),       // None: toggle
+    Learn(LearnArg),
     Research(ResearchArg),
     Resume(Option<String>), // None: list the saved chats
     Clear,
@@ -282,6 +310,7 @@ pub fn command(line: &str) -> Option<Command> {
             },
         },
         "/research" => Command::Research(research_arg(rest)),
+        "/learn" => Command::Learn(learn_ui::learn_arg(rest)),
         "/resume" => Command::Resume(arg),
         "/clear" => Command::Clear,
         "/new" => Command::New,
@@ -445,6 +474,15 @@ enum Ev {
     ResearchModel(String, Delta), // a piece of a research's model step, with the step's name
     ResearchEnd(Result<Outcome, String>),
     ToolEnd(Call, String, String), // a tool that ran on its own thread: the call, what the model gets, the line shown
+    LearnSay(String),              // @learn: what it is doing now
+    LearnEnd(Box<flow::Input>, Result<flow::Draft, String>),
+}
+
+// @learn running on its own thread
+struct Learning {
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+    phase: String, // the last line without its count, so "3/11" redraws in place
 }
 
 // a tool running on its own thread (search, command)
@@ -633,6 +671,7 @@ pub struct Repl {
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
+    jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -881,6 +920,7 @@ impl Repl {
             todo: vec![],
             prompt_used: 0,
             last_req: None,
+            jasosa: None,
         };
         r.reset();
         r
@@ -890,6 +930,12 @@ impl Repl {
     pub fn research_options(mut self, searx: Option<String>, minutes: Option<u64>) -> Repl {
         self.searx = searx;
         self.idle_minutes = minutes.unwrap_or(60).max(1);
+        self
+    }
+
+    // /props says whether the server takes note records (BadPolyStrata jasosa)
+    pub fn jasosa(mut self, model: Option<String>) -> Repl {
+        self.jasosa = model;
         self
     }
 
@@ -961,6 +1007,11 @@ impl Repl {
                 i.desc = notes_desc(self.notes);
             } else if let Some(d) = switch_desc(&i.text, &self.sw) {
                 i.desc = d;
+            } else if i.text == "@learn" {
+                if !self.sw.learn {
+                    i.enabled = false;
+                    i.desc = "off: /learn on turns it on".into();
+                }
             } else if let Some(name) = i.text.strip_prefix('@') {
                 if !tools::is_on(&self.sw, name) {
                     i.enabled = false;
@@ -1098,6 +1149,21 @@ impl Repl {
                     return;
                 }
             }
+            // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
+            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_)) {
+                if let Some(line) = pending.pop_front() {
+                    let b = std::mem::replace(&mut busy, Step::Idle);
+                    busy = self.learn_line(b, &line, &tx);
+                    continue;
+                }
+                if input_closed {
+                    // nobody left to answer: nothing is saved
+                    if let Step::Review(b) | Step::EditNote(b) = std::mem::replace(&mut busy, Step::Idle) {
+                        self.learn_discard(&b.0, "no answer came");
+                    }
+                    return;
+                }
+            }
             // a quarter-second tick keeps the live line's clock moving while nothing arrives
             let ev = match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(ev) => ev,
@@ -1155,7 +1221,35 @@ impl Repl {
                                     }
                                     continue;
                                 }
+                                Step::Learning(l) => {
+                                    if k == Key::CtrlC && !l.cancel.swap(true, Ordering::Relaxed) {
+                                        out(&format!("\r\x1b[2K{}· stopping…{}", DIM, RESET));
+                                    }
+                                    continue;
+                                }
                                 _ => {}
+                            }
+                            if let Step::Review(_) = &busy {
+                                let ans = match k {
+                                    Key::Cr | Key::Lf => "",
+                                    Key::Char('y') | Key::Char('Y') => "y",
+                                    Key::Char('n') | Key::Char('N') | Key::CtrlC => "n",
+                                    Key::Char('e') | Key::Char('E') => "e",
+                                    _ => continue,
+                                };
+                                out("\n");
+                                let b = std::mem::replace(&mut busy, Step::Idle);
+                                match self.learn_line(b, ans, &tx) {
+                                    Step::EditNote(b) => {
+                                        ed = Editor { buf: b.0.note.clone(), ..Default::default() };
+                                        screen = Screen::default();
+                                        screen.draw(&ed, &[]);
+                                        busy = Step::EditNote(b);
+                                    }
+                                    Step::Idle => next = Some(Step::Idle),
+                                    s => busy = s,
+                                }
+                                continue;
                             }
                             if let Step::Confirm(call) = &busy {
                                 let call = call.clone();
@@ -1174,6 +1268,13 @@ impl Repl {
                                     let items = self.items(&ed.buf);
                                     screen.draw(&ed, &items);
                                 }
+                                Edit::Interrupt if matches!(busy, Step::EditNote(_)) => {
+                                    screen.clear_menu(&ed);
+                                    out("\n");
+                                    ed = Editor::default();
+                                    let b = std::mem::replace(&mut busy, Step::Idle);
+                                    busy = self.learn_line(b, "", &tx);
+                                }
                                 Edit::Interrupt => {
                                     screen.clear_menu(&ed);
                                     out(&format!("\n{}(ctrl+d or /exit quits){}\n", DIM, RESET));
@@ -1186,6 +1287,14 @@ impl Repl {
                                     tmp.sel = 0;
                                     screen.draw(&tmp, &[]);
                                     out("\n");
+                                    if let Step::EditNote(_) = &busy {
+                                        let b = std::mem::replace(&mut busy, Step::Idle);
+                                        match self.learn_line(b, &line, &tx) {
+                                            Step::Idle => next = Some(Step::Idle),
+                                            s => busy = s,
+                                        }
+                                        continue;
+                                    }
                                     match self.submit(&line, &tx) {
                                         Step::Quit => return,
                                         Step::Idle => {
@@ -1238,6 +1347,16 @@ impl Repl {
                         next = Some(self.finish(a, res, &tx));
                     }
                 }
+                Ev::LearnSay(say) => {
+                    if let Step::Learning(l) = &mut busy {
+                        self.learn_say(l, &say);
+                    }
+                }
+                Ev::LearnEnd(inp, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.learn_done(l, *inp, res));
+                    }
+                }
                 Ev::ToolEnd(call, text, line) => {
                     if let Step::Tool(t) = std::mem::replace(&mut busy, Step::Idle) {
                         if t.call.id == call.id {
@@ -1277,6 +1396,9 @@ impl Repl {
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         if let Some(c) = command(line) {
             return self.run_command(c, tx);
+        }
+        if let Some((feedback, both)) = learn_ui::learn_mention(line) {
+            return self.learn_start(feedback, both, tx);
         }
         // @search, @command, @research are hints: the message stays as written, with a note after it
         let text = match tools::mention_note(line, &self.sw) {
@@ -1371,6 +1493,7 @@ impl Repl {
                 out(&format!("{}deep research {}{}\n", d, what, r));
                 self.save_switches();
             }
+            Command::Learn(a) => self.learn_command(a),
             Command::Research(ResearchArg::Text(q)) => {
                 out(&format!("{}/research only turns research on or off now; to research, write: @research {}{}\n", d, q, r));
             }
@@ -1379,6 +1502,344 @@ impl Repl {
             }
         }
         Step::Idle
+    }
+
+    // ---- @learn and /learn ----
+
+    // @learn: the last answer, the correction, and a thread that writes the note and checks it
+    fn learn_start(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        if !self.sw.learn {
+            out(&format!("{}@learn is off: /learn on turns it on{}\n", d, r));
+            return Step::Idle;
+        }
+        if feedback.trim().is_empty() {
+            out(&format!("{}write what was wrong after @learn, e.g. @learn you should have asked my GTK version first{}\n", d, r));
+            return Step::Idle;
+        }
+        // the last answer: an assistant message with text and no tool calls
+        let idx = self.messages.iter().rposition(|m| {
+            m.get("role").and_then(|v| v.as_str()) == Some("assistant")
+                && m.get("tool_calls").is_none()
+                && m.get("content").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty() && s.trim() != "(stopped)").unwrap_or(false)
+        });
+        let idx = match idx {
+            Some(i) => i,
+            None => {
+                out(&format!("{}no answer in this chat to learn from yet{}\n", d, r));
+                return Step::Idle;
+            }
+        };
+        let text = |m: &Json, k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let answer = text(&self.messages[idx], "content");
+        let thinking = text(&self.messages[idx], "reasoning");
+        let question = self.messages[..idx]
+            .iter()
+            .rev()
+            .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+            .map(|m| text(m, "content"))
+            .unwrap_or_default();
+        // the request as sent when that answer is the last thing in the chat; else rebuilt from the chat
+        let req = match (&self.last_req, idx + 1 == self.messages.len()) {
+            (Some(q), true) => q.clone(),
+            _ => {
+                let note = tools::system_note(&self.sw, self.mode);
+                let messages = tools::wire(&self.messages[..idx], &note, self.mode, false);
+                let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+                api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs))
+            }
+        };
+        let judge_effort = if self.model.efforts.iter().any(|e| e == "none") { Some("none".to_string()) } else { None };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let inp = flow::Input {
+            ep: self.ep.clone(),
+            model: self.model.id.clone(),
+            judge_effort,
+            effort: self.effort.clone(),
+            req,
+            question,
+            thinking,
+            answer,
+            feedback: feedback.chars().take(learn::MAX_FEEDBACK).collect(),
+            both,
+            jasosa: self.jasosa.clone(),
+            notes_on: self.sw.learn_notes,
+            text_on: self.sw.learn_text,
+            saved: learn::load(&learn::dir()),
+            note: None,
+            cancel: cancel.clone(),
+        };
+        self.learn_spawn(inp, tx)
+    }
+
+    fn learn_spawn(&self, inp: flow::Input, tx: &Sender<Ev>) -> Step {
+        let cancel = inp.cancel.clone();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let t2 = tx.clone();
+            let i2 = inp.clone();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                flow::run(&i2, |s| {
+                    let _ = t2.send(Ev::LearnSay(s.to_string()));
+                })
+            }))
+            .unwrap_or_else(|_| Err("the lesson check crashed".into()));
+            let _ = tx.send(Ev::LearnEnd(Box::new(inp), res));
+        });
+        Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
+    }
+
+    // a phase line: on a terminal "3/11" redraws in place; on a pipe each new phase gets one line
+    fn learn_say(&self, l: &mut Learning, say: &str) {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        let phase = match say.rsplit_once(' ') {
+            Some((head, n)) if n.contains('/') && n.split('/').all(|p| p.parse::<u64>().is_ok()) => head.to_string(),
+            _ => say.to_string(),
+        };
+        let new = phase != l.phase;
+        if self.tty {
+            if new && !l.phase.is_empty() {
+                out("\n");
+            }
+            out(&format!("\r\x1b[2K{}· {} · {}s{}", d, say, l.started.elapsed().as_secs(), r));
+        } else if new {
+            out(&format!("· {}\n", say));
+        }
+        l.phase = phase;
+    }
+
+    fn learn_done(&mut self, l: Learning, inp: flow::Input, res: Result<flow::Draft, String>) -> Step {
+        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        if self.tty && !l.phase.is_empty() {
+            out("\n");
+        }
+        let draft = match res {
+            Ok(dr) => dr,
+            Err(e) => {
+                if e == "stopped" {
+                    out(&format!("{}@learn stopped, nothing saved{}\n\n", d, r));
+                } else {
+                    out(&format!("{}@learn: {}{}\n\n", red, e, r));
+                }
+                learn::log(&learn::dir(), "failed", vec![("error", Json::str(&e))]);
+                return Step::Idle;
+            }
+        };
+        for (i, line) in learn_ui::review_lines(&draft).iter().enumerate() {
+            if i == 0 {
+                out(&format!("{}{}{}\n", b, line, r));
+            } else {
+                out(&format!("{}\n", line));
+            }
+        }
+        match learn_ui::save_question(&draft) {
+            None => {
+                self.learn_discard(&draft, "no check passed");
+                out("\n");
+                Step::Idle
+            }
+            Some((q, _)) => {
+                out(&format!("{}{}{} ", b, q, r));
+                if !self.tty {
+                    out("\n");
+                }
+                Step::Review(Box::new((draft, inp)))
+            }
+        }
+    }
+
+    fn learn_discard(&self, d: &flow::Draft, why: &str) {
+        out(&format!("{}nothing saved ({}){}\n", self.c(DIM), why, self.c(RESET)));
+        learn::log(&learn::dir(), "declined", vec![("note", Json::str(&d.note)), ("why", Json::str(why))]);
+    }
+
+    // an answer to the review (y, n, e, or Enter for the default), or the edited note
+    fn learn_line(&mut self, s: Step, line: &str, tx: &Sender<Ev>) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        match s {
+            Step::Review(bx) => {
+                let yes = learn_ui::save_question(&bx.0).map(|(_, y)| y).unwrap_or(false);
+                match line.trim().to_lowercase().as_str() {
+                    "" if yes => self.learn_save(&bx.0, &bx.1),
+                    "y" | "yes" => self.learn_save(&bx.0, &bx.1),
+                    "" | "n" | "no" => {
+                        self.learn_discard(&bx.0, "you said no");
+                        out("\n");
+                        Step::Idle
+                    }
+                    "e" | "edit" => {
+                        out(&format!("{}type the new note and press Enter (an empty line goes back){}\n", d, r));
+                        Step::EditNote(bx)
+                    }
+                    _ => {
+                        if let Some((q, _)) = learn_ui::save_question(&bx.0) {
+                            out(&format!("{}{}{} ", b, q, r));
+                            if !self.tty {
+                                out("\n");
+                            }
+                        }
+                        Step::Review(bx)
+                    }
+                }
+            }
+            Step::EditNote(bx) => {
+                let note = line.trim();
+                if note.is_empty() {
+                    if let Some((q, _)) = learn_ui::save_question(&bx.0) {
+                        out(&format!("{}{}{} ", b, q, r));
+                        if !self.tty {
+                            out("\n");
+                        }
+                    }
+                    return Step::Review(bx);
+                }
+                let (draft, mut inp) = *bx;
+                inp.note = Some((note.to_string(), draft.keywords.clone()));
+                inp.cancel = Arc::new(AtomicBool::new(false));
+                out(&format!("{}checking the new note{}\n", d, r));
+                self.learn_spawn(inp, tx)
+            }
+            other => other,
+        }
+    }
+
+    // saves the layers that passed: the record on the server, the lesson in lessons.json
+    fn learn_save(&mut self, draft: &flow::Draft, inp: &flow::Input) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let dir = learn::dir();
+        let mut lessons = learn::load(&dir);
+        if lessons.len() >= learn::MAX_LESSONS {
+            out(&format!("{}there are {} lessons already, the most kept; /learn remove one first{}\n\n", red, lessons.len(), r));
+            return Step::Idle;
+        }
+        let id = learn::next_id(&lessons);
+        let mut record = None;
+        let mut text_ok = draft.text_ok();
+        if draft.record_ok() {
+            let (cand, model) = (draft.candidate.clone().unwrap_or_default(), draft.jasosa.clone().unwrap_or_default());
+            let step = draft.place.as_ref().map(|p| p.step).unwrap_or(0);
+            match learn::server::save(&inp.ep, &cand, &id) {
+                Ok(()) => record = Some(learn::Record { id: id.clone(), model, step, action: if draft.both { "both".into() } else { "note".into() } }),
+                Err(e) => {
+                    out(&format!("{}the server did not save the note record: {}{}\n", red, e, r));
+                    if !text_ok {
+                        out(&format!("{}nothing saved{}\n\n", d, r));
+                        learn::log(&dir, "failed", vec![("error", Json::str(&e))]);
+                        return Step::Idle;
+                    }
+                }
+            }
+        } else {
+            text_ok = text_ok && draft.text_ok();
+        }
+        let lesson = learn::Lesson {
+            id: id.clone(),
+            created: crate::research::store::now_secs(),
+            note: draft.note.clone(),
+            keywords: draft.keywords.clone(),
+            prompt: inp.question.chars().take(learn::MAX_PROMPT).collect(),
+            feedback: inp.feedback.clone(),
+            model: inp.model.clone(),
+            record: record.clone(),
+            text_ok,
+        };
+        lessons.push(lesson);
+        if let Err(e) = learn::save(&dir, &lessons) {
+            out(&format!("{}could not write {}: {}{}\n\n", red, dir.join("lessons.json").display(), e, r));
+            return Step::Idle;
+        }
+        let layers = match (record.is_some(), text_ok) {
+            (true, true) => "note record + text",
+            (true, false) => "note record",
+            _ => "text",
+        };
+        learn::log(
+            &dir,
+            "saved",
+            vec![("id", Json::str(&id)), ("note", Json::str(&draft.note)), ("layers", Json::str(layers)), ("step", record.as_ref().map(|x| Json::Num(x.step as f64)).unwrap_or(Json::Null))],
+        );
+        out(&format!("{}Saved {} ({}): {}{}\n\n", d, id, layers, draft.note, r));
+        Step::Idle
+    }
+
+    fn learn_command(&mut self, a: LearnArg) {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let onoff = |b: bool| if b { "on" } else { "off" };
+        match a {
+            LearnArg::Status | LearnArg::List => {
+                let lessons = learn::load(&learn::dir());
+                if a == LearnArg::Status {
+                    let server = if self.jasosa.is_some() { "this server takes note records" } else { "this server takes no note records, so lessons are text only" };
+                    out(&format!(
+                        "{}learn {} · text lessons {} · note records {} · {}{}\n",
+                        d,
+                        onoff(self.sw.learn),
+                        onoff(self.sw.learn_text),
+                        onoff(self.sw.learn_notes),
+                        server,
+                        r
+                    ));
+                }
+                if lessons.is_empty() {
+                    out(&format!("{}no saved lessons; after a wrong answer, write @learn and what was wrong{}\n", d, r));
+                } else {
+                    for l in learn_ui::list_lines(&lessons) {
+                        out(&format!("{}\n", l));
+                    }
+                }
+            }
+            LearnArg::Set(on) => {
+                self.sw.learn = on;
+                let what = if on { "on: @learn turns a correction into a lesson, and saved lessons are used" } else { "off: @learn does nothing and no lesson is used" };
+                out(&format!("{}learn {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            LearnArg::Text(on) => {
+                self.sw.learn_text = on;
+                let what = if on { "on: a saved lesson whose keywords are in your message goes before it" } else { "off: lessons are not added to messages as text" };
+                out(&format!("{}text lessons {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            LearnArg::Notes(on) => {
+                self.sw.learn_notes = on;
+                let what = if on { "on: saved note records go into the thinking where they fit" } else { "off: note records are not loaded" };
+                out(&format!("{}note records {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            LearnArg::Remove(id) => {
+                let dir = learn::dir();
+                let mut lessons = learn::load(&dir);
+                let l = match learn::find(&lessons, &id) {
+                    Some(l) => l.clone(),
+                    None => {
+                        out(&format!("{}no lesson {} (/learn list shows them){}\n", d, id, r));
+                        return;
+                    }
+                };
+                if let Some(rec) = &l.record {
+                    if Some(&rec.model) == self.jasosa.as_ref() {
+                        match learn::server::remove(&self.ep, &rec.id) {
+                            Ok(()) => {}
+                            Err(e) if e.contains("no saved lesson") => {}
+                            Err(e) => {
+                                out(&format!("{}the server did not remove the note record, so {} stays: {}{}\n", red, l.id, e, r));
+                                return;
+                            }
+                        }
+                    } else {
+                        out(&format!("{}{}'s note record was made for another model; it stays on that server{}\n", d, l.id, r));
+                    }
+                }
+                lessons.retain(|x| x.id != l.id);
+                if let Err(e) = learn::save(&dir, &lessons) {
+                    out(&format!("{}could not write the lessons: {}{}\n", red, e, r));
+                    return;
+                }
+                learn::log(&dir, "removed", vec![("id", Json::str(&l.id)), ("note", Json::str(&l.note))]);
+                out(&format!("{}removed {}: {}{}\n", d, l.id, l.note, r));
+            }
+            LearnArg::Bad(s) => out(&format!("{}{}{}\n", d, s, r)),
+        }
     }
 
     // ---- /research ----
@@ -1564,6 +2025,7 @@ impl Repl {
         if !text.is_empty() {
             self.messages.push(msg("user", &format!("Research this on the web: {}", question)));
             self.messages.push(msg("assistant", &text));
+            self.last_req = None;
             self.save();
         }
         Step::Idle
@@ -2011,6 +2473,9 @@ enum Step {
     Researching(Researching),
     Tool(ToolRun),
     Confirm(Call), // waiting for the user's yes to run a command
+    Learning(Learning),
+    Review(Box<(flow::Draft, flow::Input)>),   // a lesson draft, waiting for y, e or n
+    EditNote(Box<(flow::Draft, flow::Input)>), // the line being typed is the new note
     Quit,
 }
 

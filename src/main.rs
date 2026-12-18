@@ -46,7 +46,8 @@ fn main() {
     model.vision |= p.vision;
 
     let template = p.template.clone();
-    if let Err(e) = Repl::new(ep, model, p.build).research_options(searx, time).tool_template(template.as_deref()).run() {
+    let jasosa = p.jasosa.clone();
+    if let Err(e) = Repl::new(ep, model, p.build).research_options(searx, time).tool_template(template.as_deref()).jasosa(jasosa).run() {
         eprintln!("hurairah: {}", e);
         std::process::exit(1);
     }

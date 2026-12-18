@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/learn", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/research", "/todo", "/notes", "/learn", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/exit"]);
@@ -105,7 +105,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 11);
+    assert_eq!(ed.sel, 12);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -292,7 +292,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(11));
+    assert_eq!(selected(&m, ed.sel), Some(12));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels
@@ -321,7 +321,7 @@ fn auto_scroll_command() {
 #[test]
 fn at_menu_lists_mentions() {
     // "@" at the start of a word shows the tools that can be named
-    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@search", "@command", "@research"]);
+    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@search", "@command", "@research", "@learn"]);
     assert_eq!(texts(&menu("@s", &levels(), None, true)), vec!["@search"]);
     let m = menu("Hello , @re", &levels(), None, true);
     assert_eq!(texts(&m), vec!["@research"]);

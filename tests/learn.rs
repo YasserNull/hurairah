@@ -151,3 +151,25 @@ fn quote_to_step() {
     let tr = trace_of(&["مرحبا", " ok", " we", " call", " aa", " now", "</think>", "x"]);
     assert_eq!(locate(&tr, Some("we call aa now")).unwrap().step, 2);
 }
+
+use hurairah::learn::ui::{learn_arg, learn_mention, LearnArg};
+
+#[test]
+fn learn_arguments() {
+    assert_eq!(learn_arg(""), LearnArg::Status);
+    assert_eq!(learn_arg("off"), LearnArg::Set(false));
+    assert_eq!(learn_arg("text off"), LearnArg::Text(false));
+    assert_eq!(learn_arg("notes on"), LearnArg::Notes(true));
+    assert_eq!(learn_arg("list"), LearnArg::List);
+    assert_eq!(learn_arg("remove L3"), LearnArg::Remove("L3".into()));
+    assert!(matches!(learn_arg("remove"), LearnArg::Bad(_)));
+    assert!(matches!(learn_arg("maybe"), LearnArg::Bad(_)));
+}
+
+#[test]
+fn the_correction_after_learn() {
+    assert_eq!(learn_mention("hello"), None);
+    assert_eq!(learn_mention("@learn: ask my GTK version"), Some(("ask my GTK version".into(), false)));
+    assert_eq!(learn_mention("you were wrong @learn +penalty use aa"), Some(("you were wrong use aa".into(), true)));
+    assert_eq!(learn_mention("mail@learn.com is mine"), None);
+}
