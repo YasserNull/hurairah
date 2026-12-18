@@ -217,3 +217,24 @@ fn nothing_to_learn_from_yet() {
     assert!(out.contains("no answer in this chat to learn from yet"), "{}", out);
     let _ = std::fs::remove_dir_all(&h);
 }
+
+#[test]
+fn a_saved_lesson_goes_before_a_matching_message() {
+    let (port, seen) = fake(true, true);
+    let h = home("text");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\ny\n/new\nhow do I make a window in gtk?\nand in qt?\n/learn text off\nand gtk again?\n");
+    assert!(out.contains("Saved L1"), "{}", out);
+    assert_eq!(out.matches("· Lesson L1 used (gtk)").count(), 1, "{}", out);
+    let seen = seen.lock().unwrap();
+    let chats: Vec<&String> = seen.iter().filter(|s| s.1 == "/v1/chat/completions" && s.2.contains("\"stream\":true")).map(|s| &s.2).collect();
+    let gtk = chats.iter().find(|b| b.contains("make a window")).expect("the gtk question");
+    assert!(gtk.contains("Lessons from this user's earlier corrections (follow them where they apply):\\n- Ask which GTK version"), "{}", gtk);
+    assert!(gtk.contains("not xx.\\n\\nhow do I make a window") || gtk.contains("not xx.\\nhow do I make a window"), "{}", gtk);
+    assert!(!gtk.contains("\"lessons\""), "{}", gtk);
+    // the lesson stays with its message, so the next request starts the same (the prompt cache holds)
+    let qt = chats.iter().find(|b| b.contains("and in qt?")).expect("the qt question");
+    assert!(qt.matches("Lessons from this user's").count() == 1, "{}", qt);
+    let last = chats.iter().find(|b| b.contains("and gtk again?")).expect("the last question");
+    assert!(last.matches("Lessons from this user's").count() == 1, "{}", last); // only the earlier one
+    let _ = std::fs::remove_dir_all(&h);
+}

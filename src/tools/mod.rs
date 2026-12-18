@@ -505,7 +505,26 @@ fn content(m: &Json) -> String {
 // but the last two are cut to their first lines.
 // What a message keeps only for this program: the reply's thinking ("reasoning", for /learn).
 // It never goes back to the server, where a chat template could put it in the prompt.
-pub const LOCAL_KEYS: [&str; 1] = ["reasoning"];
+// "lessons": the text lessons picked for a user message, joined to it here so the chat keeps the message
+// as typed (and /learn sees it as typed).
+pub const LOCAL_KEYS: [&str; 2] = ["reasoning", "lessons"];
+
+// a user message with its text lessons before it, as the model gets it
+pub fn with_lessons(m: &Json) -> Json {
+    let block = match m.get("lessons").and_then(|v| v.as_str()) {
+        Some(b) if !b.trim().is_empty() => b.to_string(),
+        _ => return m.clone(),
+    };
+    match m {
+        Json::Obj(kv) => Json::Obj(
+            kv.iter()
+                .filter(|(k, _)| k != "lessons")
+                .map(|(k, v)| if k == "content" { (k.clone(), Json::str(&format!("{}\n{}", block, v.as_str().unwrap_or("")))) } else { (k.clone(), v.clone()) })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
 
 pub fn without_local(m: &Json) -> Json {
     match m {
@@ -521,6 +540,7 @@ pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
     let old: Vec<usize> = if cut { results[..keep_from].to_vec() } else { vec![] };
     let mut names: Vec<(String, String)> = Vec::new(); // call id, tool name
     let mut out: Vec<Json> = Vec::new();
+    let messages: Vec<Json> = messages.iter().map(with_lessons).collect();
     for (i, m) in messages.iter().enumerate() {
         let r = role(m);
         if i == 0 && r == "system" {

@@ -1405,7 +1405,13 @@ impl Repl {
             Some(n) => format!("{}\n\n{}", line, n),
             None => line.to_string(),
         };
-        self.messages.push(msg("user", &text));
+        let mut m = msg("user", &text);
+        if let Some(block) = self.lessons_for(line) {
+            if let Json::Obj(kv) = &mut m {
+                kv.push(("lessons".to_string(), Json::str(&block)));
+            }
+        }
+        self.messages.push(m);
         self.queue.clear();
         self.turn_calls = 0;
         Step::Answering(self.ask(tx.clone()))
@@ -1505,6 +1511,24 @@ impl Repl {
     }
 
     // ---- @learn and /learn ----
+
+    // the text lessons whose keywords are in the message, said on screen and logged; None: no lesson
+    fn lessons_for(&self, line: &str) -> Option<String> {
+        if !self.sw.learn || !self.sw.learn_text {
+            return None;
+        }
+        let dir = learn::dir();
+        let lessons = learn::load(&dir);
+        let picked = learn::pick(&lessons, line);
+        if picked.is_empty() {
+            return None;
+        }
+        for (l, words) in &picked {
+            out(&format!("{}· Lesson {} used ({}){}\n", self.c(DIM), l.id, words.join(", "), self.c(RESET)));
+            learn::log(&dir, "used", vec![("id", Json::str(&l.id)), ("layer", Json::str("text")), ("keywords", Json::str(&words.join(",")))]);
+        }
+        Some(learn::text_block(&picked))
+    }
 
     // @learn: the last answer, the correction, and a thread that writes the note and checks it
     fn learn_start(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
