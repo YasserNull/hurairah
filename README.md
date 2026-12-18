@@ -44,6 +44,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
+- `/learn`: lessons from your corrections (`/learn on|off`, `/learn list`, `/learn remove L3`,
+  `/learn text on|off`, `/learn notes on|off`). See Lessons below.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
   `$HURAIRAH_HOME/sessions/`).
@@ -84,6 +86,44 @@ chat switches to the text form.
 
 When the server sends the answer inside the thinking (a template whose end-of-thinking mark it does not know),
 the text after `</think>` is shown as the answer, and a reply that came only as thinking is used as the answer.
+
+## Lessons (@learn)
+
+When an answer goes wrong, say what was wrong after `@learn`, as long as you like:
+
+```
+@learn you should have asked my GTK version first; I have 1.0, xx does not exist there, use aa
+```
+
+hurairah then works on the last answer of the chat:
+
+1. The model writes the correction as one short note in its own words (under ~40 tokens), with 2 to 6 keywords
+   and the sentence of its reply where it should have acted differently.
+2. On BadPolyStrata with jasosa, the reply is traced and that sentence is mapped to a token step of its thinking
+   (a sentence in the answer, or none found: the end of the thinking). A note record is made at that step.
+3. Each layer is checked alone, at temperature 0: the same question again with only the new record loaded, then
+   with only the text lesson before it. The model judges each new answer against your correction (thinking off
+   where the model has levels). The record is also run on a regression set (the server's set and the questions of
+   your saved lessons) to see whether any of those answers changed.
+4. A review shows the note, the step and the text around it, each check's verdict and new answer, and the first
+   regression answer that changed. `Save ...? [Y yes · e edit the note · n no]`: Enter takes the capital one,
+   which is `n` when a regression answer changed. `e` lets you write the note yourself and checks it again.
+   Only layers that passed are saved; when none passed, nothing is.
+
+Saved lessons are used in two ways, each with its own switch:
+
+- Note record (`/learn notes`): every chat request asks the engine to load the saved records of the loaded model.
+  A note goes into the thinking only when the reply reaches a step like the one it was keyed at, so it costs
+  nothing elsewhere. A line says when one fired: `· Note L1 went into the thinking`. While records are loaded the
+  engine answers at temperature 0.
+- Text lesson (`/learn text`): when a message has a lesson's keywords (`gtk`), the note goes before the message
+  (at most 3 lessons, 600 characters): `· Lesson L1 used (gtk)`. It stays with that message, so the prompt cache
+  holds, and works on any server.
+
+`@learn ... +penalty` also makes the record push the model away from the token it took at that step.
+`/learn off` turns all of it off (and `@learn` says so). Lessons are in `~/.hurairah/lessons/lessons.json`, with a
+log of what was learned, used, refused or removed in `log.jsonl`. Note text is stored as data, at most 240
+characters, plain text with no chat-template markers. `/learn remove L3` removes the record on the server too.
 
 ## Deep research
 
@@ -195,6 +235,7 @@ It speaks the OpenAI chat completions API that both serve:
 | Level sent as | `reasoning_effort` | `reasoning_effort` |
 | Tokens and speed | `usage` and `timings` on the last chunk | `timings` on the last chunk (`prompt_n` + `cache_n`) |
 | Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
+| Lessons (@learn) | `strata_jasosa` in `/props` and chat requests; `/v1/jasosa/trace`, `record`, `check`, `lessons` | text lessons only |
 
 ## Layout
 
@@ -206,6 +247,9 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
 - `src/session.rs`: saved chats for `/resume`.
+- `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,
+  `rewrite.rs` the note, `locate.rs` the step, `check.rs` the checks, `flow.rs` @learn from start to review,
+  `ui.rs` what is shown.
 - `src/research/`: deep research: `run.rs` the loop, `todo.rs` the to-do list, `steps.rs` the model's steps,
   `store.rs` the folder,
   `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `clean.rs` (repeated lines,
