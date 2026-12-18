@@ -1,0 +1,173 @@
+use hurairah::api::Delta;
+use hurairah::json::{self, Json};
+use hurairah::settings::{CommandMode, Switches};
+use hurairah::tools::{self, Call, Calls, Format, Mode, TextCalls};
+
+fn all_on() -> Switches {
+    Switches::default()
+}
+
+#[test]
+fn format_from_template() {
+    // the same answers as BadPolyStrata's serve/toolformat.py
+    let xml = "{% if tools %}<tool_call>\n<function=x>\n<parameter=y>{% endif %}";
+    assert_eq!(tools::tool_format(xml), Format::Xml);
+    let js = "{% if tools %}{{ tools | tojson }}<tool_call>{\"name\": ...}</tool_call>{% endif %}";
+    assert_eq!(tools::tool_format(js), Format::Json);
+    assert_eq!(tools::tool_format("<｜DSML｜invoke>"), Format::Dsml);
+    assert_eq!(tools::tool_format("{{ '<tool_calls{}>'.format(s) }}"), Format::Hy4);
+    assert_eq!(tools::tool_format("{{ messages }}<|im_start|>"), Format::None);
+    assert_eq!(tools::tool_format(""), Format::None);
+    assert_eq!(tools::tool_format("{% if tools %}[AVAILABLE_TOOLS]{% endif %}"), Format::Other);
+    assert_eq!(tools::mode_for(None), Mode::Native);
+    assert_eq!(tools::mode_for(Some("{{ messages }}")), Mode::Text);
+    assert_eq!(tools::mode_for(Some(xml)), Mode::Native);
+}
+
+#[test]
+fn only_tools_that_are_on() {
+    let mut sw = all_on();
+    let names = |sw: &Switches| -> Vec<String> {
+        tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(names(&sw), ["search", "command", "research", "todo"]);
+    sw.search = false;
+    sw.command = CommandMode::Off;
+    assert_eq!(names(&sw), ["research", "todo"]);
+    let note = tools::system_note(&sw, Mode::Native);
+    assert!(note.contains("search (/search on)"), "{}", note);
+    assert!(note.contains("command (/command on)"), "{}", note);
+    assert!(!note.contains("CALL"));
+    // text mode explains how to call
+    let t = tools::system_note(&all_on(), Mode::Text);
+    assert!(t.contains("CALL <tool> <JSON arguments>") && t.contains("- search {\"query\": string}"), "{}", t);
+    // every tool off: no tools list, only how to turn them on
+    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false };
+    assert_eq!(tools::defs(&off), Json::Arr(vec![]));
+    assert!(tools::system_note(&off, Mode::Native).starts_with("These tools exist"));
+}
+
+#[test]
+fn mentions_are_hints() {
+    // the doubled @search from the user's example counts once
+    let line = "run @command time --help , and @search @search what the time and compare";
+    assert_eq!(tools::mentioned(line), ["command", "search"]);
+    let n = tools::mention_note(line, &all_on()).unwrap();
+    assert!(n.contains("the command tool and the search tool"), "{}", n);
+    let mut sw = all_on();
+    sw.search = false;
+    let n = tools::mention_note(line, &sw).unwrap();
+    assert!(n.contains("@search, but the search tool is off") && n.contains("/search on"), "{}", n);
+    assert_eq!(tools::mention_note("no tools here, mail me @ home", &all_on()), None);
+    assert_eq!(tools::mentioned("@research: what is llm?"), ["research"]);
+}
+
+fn run_text(mode: Mode, pieces: &[&str]) -> (String, Vec<(String, String)>, TextCalls) {
+    let mut tc = TextCalls::new(mode);
+    let mut out = vec![];
+    for p in pieces {
+        if tc.stop {
+            break;
+        }
+        out.extend(tc.feed(Delta::Content(p.to_string())));
+    }
+    tc.flush(&mut out);
+    let mut text = String::new();
+    let mut calls = vec![];
+    for d in out {
+        match d {
+            Delta::Content(t) => text.push_str(&t),
+            Delta::ToolCall { name, args, .. } => calls.push((name.unwrap(), args)),
+            _ => {}
+        }
+    }
+    (text, calls, tc)
+}
+
+#[test]
+fn call_lines_in_text_mode() {
+    let (text, calls, tc) = run_text(Mode::Text, &["Let me check.\nCA", "LL search {\"query\": ", "\"llm\"}\nmore junk"]);
+    assert_eq!(text, "Let me check.\n");
+    assert_eq!(calls, vec![("search".to_string(), "{\"query\": \"llm\"}".to_string())]);
+    assert!(tc.stop, "the answer stops at the end of the CALL line");
+    // a call with no newline after it, at the very end
+    let (_, calls, _) = run_text(Mode::Text, &["CALL command {\"cmd\": \"date\"}"]);
+    assert_eq!(calls[0].0, "command");
+    // a line that only starts like CALL is text
+    let (text, calls, _) = run_text(Mode::Text, &["CALLED it\n"]);
+    assert_eq!((text.as_str(), calls.len()), ("CALLED it\n", 0));
+    // in native mode CALL lines are just text
+    let (text, calls, _) = run_text(Mode::Native, &["CALL search {}\n"]);
+    assert_eq!((text.as_str(), calls.len()), ("CALL search {}\n", 0));
+}
+
+#[test]
+fn raw_markup_left_by_the_server() {
+    // JSON form (Qwen3, Hermes)
+    let (text, calls, tc) = run_text(Mode::Native, &["ok <tool_", "call>\n{\"name\": \"search\", \"arguments\": {\"query\": \"x\"}}\n</tool_call>"]);
+    assert_eq!(text, "ok ");
+    assert_eq!(calls, vec![("search".to_string(), "{\"query\":\"x\"}".to_string())]);
+    assert!(tc.raw);
+    // XML form (Qwen3.6)
+    let (_, calls, _) = run_text(Mode::Native, &["<tool_call>\n<function=command>\n<parameter=cmd>\ntime --help\n</parameter>\n</function>\n</tool_call>"]);
+    let args = json::parse(&calls[0].1).unwrap();
+    assert_eq!((calls[0].0.as_str(), args.get("cmd").unwrap().as_str()), ("command", Some("time --help")));
+    assert!(tools::has_raw_markup("x <function=a>"));
+    assert!(!tools::has_raw_markup("plain text"));
+}
+
+#[test]
+fn native_call_pieces() {
+    let mut c = Calls::default();
+    c.add(0, Some("a".into()), Some("search".into()), "{\"qu");
+    c.add(1, None, Some("todo".into()), "{}");
+    c.add(0, None, None, "ery\":\"x\"}");
+    let mut n = 0;
+    let v = c.done(&mut n);
+    assert_eq!(v[0], Call { id: "a".into(), name: "search".into(), args: "{\"query\":\"x\"}".into() });
+    assert_eq!(v[1].id, "call_2");
+    assert_eq!(v[0].arg("query").as_deref(), Some("x"));
+    // the only argument under another name still works
+    let c = Call { id: "b".into(), name: "search".into(), args: "{\"q\":\"y\"}".into() };
+    assert_eq!(c.arg("query").as_deref(), Some("y"));
+    let bad = Call { id: "b".into(), name: "search".into(), args: "{oops".into() };
+    assert_eq!(bad.json(), None);
+}
+
+#[test]
+fn chat_in_text_form() {
+    let m = |r: &str, c: &str| Json::obj(vec![("role", Json::str(r)), ("content", Json::str(c))]);
+    let call = Call { id: "c1".into(), name: "search".into(), args: "{\"query\":\"x\"}".into() };
+    let call2 = Call { id: "c2".into(), name: "command".into(), args: "{\"cmd\":\"date\"}".into() };
+    let chat = vec![m("system", "base"), m("user", "hi"), tools::assistant("", &[call.clone(), call2.clone()]), tools::result(&call, "found it"), tools::result(&call2, "Mon")];
+    let native = tools::wire(&chat, "NOTE", Mode::Native, false);
+    assert_eq!(native[0].get("content").unwrap().as_str(), Some("base\n\nNOTE"));
+    assert_eq!(native[3].get("role").unwrap().as_str(), Some("tool"));
+    let text = tools::wire(&chat, "NOTE", Mode::Text, false);
+    assert_eq!(text.len(), 4, "the two results become one message");
+    assert_eq!(text[2].get("content").unwrap().as_str(), Some("CALL search {\"query\":\"x\"}\nCALL command {\"cmd\":\"date\"}"));
+    assert_eq!(text[3].get("content").unwrap().as_str(), Some("RESULT search:\nfound it\n\nRESULT command:\nMon"));
+    assert!(text.iter().all(|x| x.get("tool_calls").is_none()));
+    // nearly full: older results are cut, the last two stay
+    let long = (0..20).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n");
+    let c3 = Call { id: "c3".into(), name: "search".into(), args: "{}".into() };
+    let mut chat2 = chat.clone();
+    chat2[3] = tools::result(&call, &long);
+    chat2.push(tools::assistant("", std::slice::from_ref(&c3)));
+    chat2.push(tools::result(&c3, "last"));
+    let cut = tools::wire(&chat2, "", Mode::Native, true);
+    let first = cut[3].get("content").unwrap().as_str().unwrap();
+    assert!(first.contains("line 4") && !first.contains("line 5") && first.contains("cut"), "{}", first);
+    assert_eq!(cut[4].get("content").unwrap().as_str(), Some("Mon"));
+}
+
+
+
+
+#[test]
+fn head_and_tail() {
+    assert_eq!(tools::head_tail("short", 10), "short");
+    let s = "a".repeat(50) + &"b".repeat(50);
+    let t = tools::head_tail(&s, 10);
+    assert!(t.starts_with("aaaaaaaaaa\n[... 80 bytes") && t.ends_with("bbbbbbbbbb"));
+}

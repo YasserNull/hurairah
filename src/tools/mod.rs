@@ -1,0 +1,595 @@
+// Tools the model calls by itself: search, command, research, todo. Only the ones switched on are offered.
+//
+// Two ways to call them:
+//   native  the OpenAI "tools" list goes in the request and the server parses the model's calls
+//           (PolyStrata, llama-server with --jinja). Used when the chat template knows tools.
+//   text    the model writes one line `CALL <tool> <JSON arguments>`; the result comes back in a user
+//           message that starts with `RESULT <tool>`. For templates with no tool section, and as the
+//           fallback when a server leaves the model's raw call markup in the answer.
+// The chat is stored in the native form; `wire` turns it into the text form when needed.
+
+use crate::api::Delta;
+use crate::json::Json;
+use crate::settings::Switches;
+
+pub const NAMES: [&str; 4] = ["search", "command", "research", "todo"];
+pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Format {
+    Xml,   // <tool_call><function=NAME><parameter=NAME>
+    Json,  // <tool_call>{"name": ..., "arguments": {...}}
+    Dsml,  // DeepSeek's <｜DSML｜...> blocks
+    Hy4,   // Tencent Hy4's <tool_calls:opensource>
+    None,  // the template has no tool section
+    Other, // tools in a form this does not know (llama-server may still parse it)
+}
+
+// the tool-call form a chat template teaches the model: the same test as BadPolyStrata's
+// serve/toolformat.py tool_format(), so both sides agree
+pub fn tool_format(src: &str) -> Format {
+    if src.is_empty() {
+        return Format::None;
+    }
+    if src.contains("｜DSML｜") {
+        return Format::Dsml;
+    }
+    if src.contains("<tool_calls{}>") {
+        return Format::Hy4;
+    }
+    let has_call = src.contains("<tool_call>");
+    let xml_open = src.match_indices("<function=").any(|(i, _)| src[i..].find('>').is_some());
+    if has_call && xml_open && src.contains("<parameter=") {
+        return Format::Xml;
+    }
+    if has_call && src.contains("tools") && (src.contains("\"name\"") || src.contains("'name'") || src.contains("| tojson") || src.contains("|tojson")) {
+        return Format::Json;
+    }
+    if !src.contains("tools") && !has_call {
+        return Format::None;
+    }
+    Format::Other
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    Native,
+    Text,
+}
+
+// no template known: native, which both servers take; a template with no tools: text
+pub fn mode_for(template: Option<&str>) -> Mode {
+    match template.map(tool_format) {
+        Some(Format::None) => Mode::Text,
+        _ => Mode::Native,
+    }
+}
+
+fn on(sw: &Switches, name: &str) -> bool {
+    match name {
+        "search" => sw.search,
+        "command" => sw.command.on(),
+        "research" => sw.research,
+        "todo" => sw.todo,
+        _ => false,
+    }
+}
+
+pub fn is_on(sw: &Switches, name: &str) -> bool {
+    on(sw, name)
+}
+
+fn turn_on(name: &str) -> String {
+    format!("/{} on", name)
+}
+
+// what each tool is for and its arguments, as (name, description, [(arg, type, description)])
+fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static str)>) {
+    match name {
+        "search" => (
+            "Search the web and read the best parts of the top pages. Use it for facts you are not sure of, recent things, versions, prices, news, or when the user asks to search.",
+            vec![("query", "string", "what to search for, a few words")],
+        ),
+        "command" => (
+            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. Not for anything that waits for input.",
+            vec![("cmd", "string", "the command line")],
+        ),
+        "research" => (
+            "Deep web research: many searches and pages, checked against each other, can take minutes. Use it only for questions that need it or when the user asks for research; use search for quick facts.",
+            vec![("question", "string", "the full question to research")],
+        ),
+        "todo" => (
+            "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
+            vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
+        ),
+        _ => ("", vec![]),
+    }
+}
+
+// the OpenAI tools list: the tools that are on, always in the same order, so the prompt stays the same
+pub fn defs(sw: &Switches) -> Json {
+    let mut v = Vec::new();
+    for name in NAMES.iter().filter(|n| on(sw, n)) {
+        let (desc, args) = spec(name);
+        let mut props = Vec::new();
+        let mut req = Vec::new();
+        for (a, t, d) in &args {
+            let mut p = vec![("type", Json::str(t)), ("description", Json::str(d))];
+            if *t == "array" {
+                let item = Json::obj(vec![
+                    ("type", Json::str("object")),
+                    ("properties", Json::obj(vec![("text", Json::obj(vec![("type", Json::str("string"))])), ("done", Json::obj(vec![("type", Json::str("boolean"))]))])),
+                    ("required", Json::Arr(vec![Json::str("text")])),
+                ]);
+                p.push(("items", item));
+            }
+            props.push((*a, Json::obj(p)));
+            req.push(Json::str(a));
+        }
+        let params = Json::obj(vec![("type", Json::str("object")), ("properties", Json::obj(props)), ("required", Json::Arr(req))]);
+        let f = Json::obj(vec![("name", Json::str(name)), ("description", Json::str(desc)), ("parameters", params)]);
+        v.push(Json::obj(vec![("type", Json::str("function")), ("function", f)]));
+    }
+    Json::Arr(v)
+}
+
+// the part of the system prompt about tools: which are on, which are off, and in text mode how to call
+pub fn system_note(sw: &Switches, mode: Mode) -> String {
+    let ons: Vec<&str> = NAMES.iter().copied().filter(|n| on(sw, n)).collect();
+    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n)).collect();
+    let mut s = String::new();
+    if !ons.is_empty() {
+        s.push_str("You have tools and you call them yourself whenever the request needs them, without asking first. ");
+        s.push_str("You can call several, one after another, and use their results in your answer. ");
+        s.push_str("The user may name a tool with @, like @search, and may make typos or repeat words: work out what they mean and do it. ");
+        s.push_str("Never say you cannot search the web or run commands while those tools are on.\n");
+    }
+    if mode == Mode::Text && !ons.is_empty() {
+        s.push_str("\nTo call a tool, write one line on its own and nothing after it:\nCALL <tool> <JSON arguments>\n");
+        s.push_str("Then stop. The result comes in the next message, which starts with RESULT. Example:\nCALL search {\"query\": \"what is an llm\"}\n\nTools:\n");
+        for n in &ons {
+            let (desc, args) = spec(n);
+            let a: Vec<String> = args.iter().map(|(a, t, _)| format!("\"{}\": {}", a, t)).collect();
+            s.push_str(&format!("- {} {{{}}}: {}\n", n, a.join(", "), desc));
+        }
+    }
+    if !offs.is_empty() {
+        let list: Vec<String> = offs.iter().map(|n| format!("{} ({})", n, turn_on(n))).collect();
+        s.push_str(&format!(
+            "\nThese tools exist but the user turned them off: {}. When a request needs one, say that it is off and how to turn it on, then help as well as you can without it. Never pretend you used it.\n",
+            list.join(", ")
+        ));
+    }
+    s.trim().to_string()
+}
+
+// the tools named with @ in a message, each once, in the order first named
+pub fn mentioned(line: &str) -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = Vec::new();
+    for w in line.split_whitespace() {
+        let w = w.trim_end_matches([':', ',', '.', ';', '!', '?']);
+        if let Some(n) = NAMES.iter().find(|n| w.len() > 1 && w.strip_prefix('@') == Some(**n) && **n != "todo") {
+            if !v.contains(n) {
+                v.push(n);
+            }
+        }
+    }
+    v
+}
+
+// the note added to a message that names tools with @: a hint, the message itself stays as written
+pub fn mention_note(line: &str, sw: &Switches) -> Option<String> {
+    let names = mentioned(line);
+    if names.is_empty() {
+        return None;
+    }
+    let ons: Vec<&str> = names.iter().copied().filter(|n| on(sw, n)).collect();
+    let offs: Vec<&str> = names.iter().copied().filter(|n| !on(sw, n)).collect();
+    let mut parts = Vec::new();
+    if !ons.is_empty() {
+        let l: Vec<String> = ons.iter().map(|n| format!("the {} tool", n)).collect();
+        parts.push(format!("The user named {} with @: call it for this request.", l.join(" and ")));
+    }
+    for n in offs {
+        parts.push(format!("The user named @{}, but the {} tool is off: tell them, and that {} turns it on.", n, n, turn_on(n)));
+    }
+    Some(format!("({})", parts.join(" ")))
+}
+
+// ---- calls ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub args: String, // the JSON text as the model wrote it
+}
+
+impl Call {
+    pub fn json(&self) -> Option<Json> {
+        let a = self.args.trim();
+        if a.is_empty() {
+            return Some(Json::obj(vec![]));
+        }
+        crate::json::parse(a).ok().filter(|v| matches!(v, Json::Obj(_)))
+    }
+
+    // one argument as text; a model that sends the wrong name for the only argument still works
+    pub fn arg(&self, key: &str) -> Option<String> {
+        let v = self.json()?;
+        if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+            return Some(s.to_string());
+        }
+        match &v {
+            Json::Obj(kv) if kv.len() == 1 => kv[0].1.as_str().map(|s| s.to_string()),
+            _ => None,
+        }
+    }
+}
+
+// the pieces of native calls in one answer, put together by their index
+#[derive(Default)]
+pub struct Calls {
+    parts: Vec<(usize, Option<String>, String, String)>, // index, id, name, arguments
+}
+
+impl Calls {
+    pub fn add(&mut self, index: usize, id: Option<String>, name: Option<String>, args: &str) {
+        match self.parts.iter_mut().find(|p| p.0 == index) {
+            Some(p) => {
+                if p.1.is_none() {
+                    p.1 = id;
+                }
+                if let Some(n) = name {
+                    p.2.push_str(&n);
+                }
+                p.3.push_str(args);
+            }
+            None => self.parts.push((index, id, name.unwrap_or_default(), args.to_string())),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    // the calls, with an id for each (text mode and some servers give none); `n` counts calls in the chat
+    pub fn done(self, n: &mut usize) -> Vec<Call> {
+        let mut v: Vec<_> = self.parts;
+        v.sort_by_key(|p| p.0);
+        v.into_iter()
+            .map(|(_, id, name, args)| {
+                *n += 1;
+                Call { id: id.unwrap_or_else(|| format!("call_{}", n)), name: name.trim().to_string(), args }
+            })
+            .collect()
+    }
+}
+
+// ---- calls written in the answer text ----
+
+const RAW_OPEN: &str = "<tool_call>";
+const RAW_CLOSE: &str = "</tool_call>";
+
+// markup of a native call left in the answer: the server did not parse it
+pub fn has_raw_markup(text: &str) -> bool {
+    ["<tool_call", "</tool_call>", "<function=", "<|tool_call", "<tool_calls", "[TOOL_CALLS]", "<｜DSML｜"].iter().any(|m| text.contains(m))
+}
+
+// a call written as text: `search {"query": "x"}` after CALL, or the inside of <tool_call>...</tool_call>
+// in the JSON form ({"name": ..., "arguments": ...}) or the XML form (<function=NAME><parameter=K>V</parameter>)
+pub fn parse_text_call(s: &str) -> Option<(String, String)> {
+    let s = s.trim();
+    if let Some(rest) = s.strip_prefix('{') {
+        let v = crate::json::parse(&format!("{{{}", rest)).ok()?;
+        let name = v.get("name")?.as_str()?.to_string();
+        let args = match v.get("arguments").or_else(|| v.get("parameters")) {
+            Some(Json::Str(t)) => t.clone(),
+            Some(a) => a.dump(),
+            None => "{}".into(),
+        };
+        return Some((name, args));
+    }
+    if let Some(rest) = s.strip_prefix("<function=") {
+        let end = rest.find('>')?;
+        let name = rest[..end].trim().to_string();
+        let mut kv = Vec::new();
+        let mut body = &rest[end + 1..];
+        while let Some(i) = body.find("<parameter=") {
+            let after = &body[i + "<parameter=".len()..];
+            let e = after.find('>')?;
+            let key = after[..e].trim().to_string();
+            let val_all = &after[e + 1..];
+            let close = val_all.find("</parameter>").unwrap_or(val_all.len());
+            let val = val_all[..close].trim_matches('\n').trim();
+            let j = match crate::json::parse(val) {
+                Ok(v) if !matches!(v, Json::Str(_)) && key != "cmd" && key != "query" && key != "question" => v,
+                _ => Json::str(val),
+            };
+            kv.push((key, j));
+            body = &val_all[close.min(val_all.len())..];
+        }
+        let obj = Json::Obj(kv);
+        return Some((name, obj.dump()));
+    }
+    // CALL form: the name, then the JSON
+    let (name, rest) = match s.find(|c: char| c.is_whitespace() || c == '{') {
+        Some(i) => (&s[..i], s[i..].trim()),
+        None => (s, ""),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let args = if rest.is_empty() { "{}".to_string() } else { rest.to_string() };
+    Some((name.to_string(), args))
+}
+
+// Watches what the model writes and takes calls out of it, so they are not shown as answer text:
+// - text mode: a line `CALL <tool> <json>` (the answer stops there: `stop` turns true)
+// - either mode: a <tool_call>...</tool_call> block the server left unparsed (`raw` turns true,
+//   which switches the chat to text mode)
+// Text that may still turn into one is held until it is clear.
+pub struct TextCalls {
+    text_mode: bool,
+    line: String,  // the current line, held while it may be a CALL line
+    block: String, // from <tool_call> on, held until </tool_call>
+    in_block: bool,
+    pub stop: bool,
+    pub raw: bool,
+    n: usize,
+}
+
+impl TextCalls {
+    pub fn new(mode: Mode) -> TextCalls {
+        TextCalls { text_mode: mode == Mode::Text, line: String::new(), block: String::new(), in_block: false, stop: false, raw: false, n: 0 }
+    }
+
+    fn call(&mut self, name: String, args: String, out: &mut Vec<Delta>) {
+        out.push(Delta::ToolCall { index: 1000 + self.n, id: None, name: Some(name), args });
+        self.n += 1;
+    }
+
+    pub fn feed(&mut self, d: Delta) -> Vec<Delta> {
+        let mut out = Vec::new();
+        match d {
+            Delta::Content(t) => {
+                for ch in t.chars() {
+                    if self.stop {
+                        break;
+                    }
+                    self.push(ch, &mut out);
+                }
+                self.release(&mut out);
+            }
+            Delta::Done { .. } => {
+                self.flush(&mut out);
+                out.push(d);
+            }
+            other => out.push(other),
+        }
+        out
+    }
+
+    fn push(&mut self, ch: char, out: &mut Vec<Delta>) {
+        if self.in_block {
+            self.block.push(ch);
+            if self.block.ends_with(RAW_CLOSE) {
+                let inner = self.block[RAW_OPEN.len()..self.block.len() - RAW_CLOSE.len()].to_string();
+                self.block.clear();
+                self.in_block = false;
+                match parse_text_call(&inner) {
+                    Some((n, a)) => {
+                        self.raw = true;
+                        self.call(n, a, out);
+                        self.stop = true;
+                    }
+                    None => out.push(Delta::Content(format!("{}{}{}", RAW_OPEN, inner, RAW_CLOSE))),
+                }
+            }
+            return;
+        }
+        self.line.push(ch);
+        if self.line.ends_with(RAW_OPEN) {
+            let before = self.line[..self.line.len() - RAW_OPEN.len()].to_string();
+            if !before.is_empty() {
+                out.push(Delta::Content(before));
+            }
+            self.line.clear();
+            self.in_block = true;
+            self.block.push_str(RAW_OPEN);
+            return;
+        }
+        if ch == '\n' {
+            let l = std::mem::take(&mut self.line);
+            if let Some(c) = self.call_line(&l) {
+                self.call(c.0, c.1, out);
+                self.stop = true;
+            } else {
+                out.push(Delta::Content(l));
+            }
+        }
+    }
+
+    // a finished CALL line in text mode: the tool and its arguments
+    fn call_line(&self, l: &str) -> Option<(String, String)> {
+        if !self.text_mode {
+            return None;
+        }
+        let t = l.trim().trim_matches('`').trim();
+        parse_text_call(t.strip_prefix("CALL ")?)
+    }
+
+    // the held line goes out as soon as it can no longer be a CALL line or the start of <tool_call>
+    fn release(&mut self, out: &mut Vec<Delta>) {
+        if self.in_block || self.line.is_empty() {
+            return;
+        }
+        let t = self.line.trim_start().trim_start_matches('`');
+        let maybe_call = self.text_mode && ("CALL ".starts_with(t) || t.starts_with("CALL "));
+        let maybe_raw = (1..RAW_OPEN.len()).any(|n| self.line.ends_with(&RAW_OPEN[..n]));
+        if maybe_call {
+            return;
+        }
+        if maybe_raw {
+            // everything before the possible start goes out
+            let n = (1..RAW_OPEN.len()).rev().find(|n| self.line.ends_with(&RAW_OPEN[..*n])).unwrap_or(0);
+            let cut = self.line.len() - n;
+            if cut > 0 {
+                let t: String = self.line.drain(..cut).collect();
+                out.push(Delta::Content(t));
+            }
+            return;
+        }
+        out.push(Delta::Content(std::mem::take(&mut self.line)));
+    }
+
+    // the end of the answer: a CALL line with no newline after it still counts
+    pub fn flush(&mut self, out: &mut Vec<Delta>) {
+        if self.in_block {
+            let b = std::mem::take(&mut self.block);
+            self.in_block = false;
+            let inner = b[RAW_OPEN.len()..].to_string();
+            match parse_text_call(&inner) {
+                Some((n, a)) if crate::json::parse(&a).is_ok() => {
+                    self.raw = true;
+                    self.call(n, a, out);
+                }
+                _ => out.push(Delta::Content(b)),
+            }
+        }
+        if !self.line.is_empty() {
+            let l = std::mem::take(&mut self.line);
+            match self.call_line(&l) {
+                Some(c) => self.call(c.0, c.1, out),
+                None => out.push(Delta::Content(l)),
+            }
+        }
+    }
+}
+
+// ---- the chat as sent ----
+
+pub fn assistant(content: &str, calls: &[Call]) -> Json {
+    let mut v = vec![("role", Json::str("assistant")), ("content", Json::str(content))];
+    if !calls.is_empty() {
+        let list = calls
+            .iter()
+            .map(|c| {
+                let f = Json::obj(vec![("name", Json::str(&c.name)), ("arguments", Json::str(if c.args.trim().is_empty() { "{}" } else { &c.args }))]);
+                Json::obj(vec![("id", Json::str(&c.id)), ("type", Json::str("function")), ("function", f)])
+            })
+            .collect();
+        v.push(("tool_calls", Json::Arr(list)));
+    }
+    Json::obj(v)
+}
+
+pub fn result(call: &Call, text: &str) -> Json {
+    Json::obj(vec![("role", Json::str("tool")), ("tool_call_id", Json::str(&call.id)), ("content", Json::str(text))])
+}
+
+fn role(m: &Json) -> &str {
+    m.get("role").and_then(|r| r.as_str()).unwrap_or("")
+}
+
+fn content(m: &Json) -> String {
+    m.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string()
+}
+
+// The messages for one request: the system prompt gets the tool note, and in text mode calls become
+// CALL lines and results become RESULT messages. `cut`: the context is nearly full, so all tool results
+// but the last two are cut to their first lines.
+pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
+    let msg = |r: &str, c: &str| Json::obj(vec![("role", Json::str(r)), ("content", Json::str(c))]);
+    let results: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| role(m) == "tool").map(|(i, _)| i).collect();
+    let keep_from = results.len().saturating_sub(2);
+    let old: Vec<usize> = if cut { results[..keep_from].to_vec() } else { vec![] };
+    let mut names: Vec<(String, String)> = Vec::new(); // call id, tool name
+    let mut out: Vec<Json> = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        let r = role(m);
+        if i == 0 && r == "system" {
+            let c = content(m);
+            let s = if note.is_empty() { c } else { format!("{}\n\n{}", c.trim(), note) };
+            out.push(msg("system", &s));
+            continue;
+        }
+        if let Some(calls) = m.get("tool_calls").and_then(|t| t.as_arr()) {
+            for c in calls {
+                let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let name = c.get("function").and_then(|f| f.get("name")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                names.push((id, name));
+            }
+        }
+        let text_of = |m: &Json| {
+            let mut c = content(m);
+            if old.contains(&i) {
+                let lines: Vec<&str> = c.lines().take(5).collect();
+                c = format!("{}\n[older result cut to save context]", lines.join("\n"));
+            }
+            c
+        };
+        if mode == Mode::Native {
+            if old.contains(&i) {
+                let mut m2 = m.clone();
+                if let Json::Obj(kv) = &mut m2 {
+                    for (k, v) in kv.iter_mut() {
+                        if k == "content" {
+                            *v = Json::str(&text_of(m));
+                        }
+                    }
+                }
+                out.push(m2);
+            } else {
+                out.push(m.clone());
+            }
+            continue;
+        }
+        match r {
+            "assistant" => {
+                let mut c = content(m);
+                for call in m.get("tool_calls").and_then(|t| t.as_arr()).unwrap_or(&[]) {
+                    let f = call.get("function");
+                    let n = f.and_then(|f| f.get("name")).and_then(|x| x.as_str()).unwrap_or("");
+                    let a = f.and_then(|f| f.get("arguments")).and_then(|x| x.as_str()).unwrap_or("{}");
+                    if !c.is_empty() && !c.ends_with('\n') {
+                        c.push('\n');
+                    }
+                    c.push_str(&format!("CALL {} {}", n, a));
+                }
+                out.push(msg("assistant", &c));
+            }
+            "tool" => {
+                let id = m.get("tool_call_id").and_then(|x| x.as_str()).unwrap_or("");
+                let name = names.iter().rev().find(|(i, _)| i == id).map(|(_, n)| n.as_str()).unwrap_or("tool");
+                let text = format!("RESULT {}:\n{}", name, text_of(m));
+                // results right after each other become one user message
+                match out.last_mut() {
+                    Some(prev) if role(prev) == "user" && content(prev).starts_with("RESULT ") => {
+                        let joined = format!("{}\n\n{}", content(prev), text);
+                        *prev = msg("user", &joined);
+                    }
+                    _ => out.push(msg("user", &text)),
+                }
+            }
+            _ => out.push(msg(r, &content(m))),
+        }
+    }
+    out
+}
+
+// keeps the first and last `n` bytes of a long text, with how much was left out between them
+pub fn head_tail(s: &str, n: usize) -> String {
+    if s.len() <= 2 * n {
+        return s.to_string();
+    }
+    let mut a = n;
+    while !s.is_char_boundary(a) {
+        a -= 1;
+    }
+    let mut b = s.len() - n;
+    while !s.is_char_boundary(b) {
+        b += 1;
+    }
+    format!("{}\n[... {} bytes left out ...]\n{}", &s[..a], b - a, &s[b..])
+}
