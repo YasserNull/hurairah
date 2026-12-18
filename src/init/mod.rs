@@ -206,3 +206,47 @@ pub fn last_done(root: &Path) -> Option<u64> {
     let text = fs::read_to_string(log_file(root)).ok()?;
     text.lines().rev().filter_map(|l| json::parse(l).ok()).find(|v| v.get("event").and_then(Json::as_str) == Some("saved")).and_then(|v| v.get("time")?.as_f64()).map(|t| t as u64)
 }
+
+// commands worth running before the review: build, test and lint, at most MAX_CHECKS, never one that
+// looks like it changes or removes things outside a build
+pub const MAX_CHECKS: usize = 3;
+
+pub fn checks(cmds: &[steps::Cmd]) -> Vec<steps::Cmd> {
+    let risky = ["rm ", "sudo", "install", "publish", "deploy", "push", "curl ", "wget ", "> /", "dd ", "mkfs", "chmod", "chown", "reset --hard", "clean"];
+    cmds.iter()
+        .filter(|c| matches!(c.kind.as_str(), "build" | "test" | "lint"))
+        .filter(|c| !risky.iter().any(|r| c.cmd.contains(r)))
+        .take(MAX_CHECKS)
+        .cloned()
+        .collect()
+}
+
+// the command as run: in the project root, whatever folder hurairah started in
+pub fn in_root(root: &Path, cmd: &str) -> String {
+    format!("cd '{}' && {}", root.to_string_lossy().replace('\'', "'\\''"), cmd)
+}
+
+// one line for the notes: "`cargo test` works (exit 0, 3.2s)" or "`make` fails (exit 2): last line"
+pub fn check_line(cmd: &str, code: Option<i32>, secs: f64, stopped: Option<&str>, output: &str) -> String {
+    let last = output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let last: String = last.chars().take(120).collect();
+    match (stopped, code) {
+        (Some(w), _) => format!("`{}` did not finish ({} after {:.0}s)", cmd, w, secs),
+        (None, Some(0)) => format!("`{}` works (exit 0, {:.1}s)", cmd, secs),
+        (None, Some(c)) => format!("`{}` fails (exit {}): {}", cmd, c, last),
+        (None, None) => format!("`{}` was ended by a signal", cmd),
+    }
+}
+
+// the check lines at the end of the notes (still within NOTES_MAX)
+pub fn add_checks(notes: &str, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return notes.to_string();
+    }
+    let mut s = notes.trim().to_string();
+    s.push_str("\nChecked by /init:\n");
+    for l in lines {
+        s.push_str(&format!("- {}\n", l));
+    }
+    project::cut(&s, project::NOTES_MAX).0
+}

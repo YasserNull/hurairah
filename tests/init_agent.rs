@@ -56,6 +56,8 @@ fn fake() -> (u16, Seen) {
                         sse_text(r#"{"parts":[{"path":"src/main.rs","role":"entry point"}],"facts":["main.rs holds main"],"read":["src/main.rs"],"unknowns":["is a GUI planned?"]}"#)
                     } else if body.contains("Below is one whole file") {
                         sse_text(r#"{"summary":"a file","facts":["no crates are used"],"commands":[{"cmd":"cargo test","kind":"test","why":"runs the tests"}],"unknowns":[]}"#)
+                    } else if body.contains("Now write what this project needs") && body.contains("checkme") {
+                        sse_text(r##"{"agents_md":"# Demo","notes":"n","questions":[],"commands":[{"cmd":"echo built","kind":"build","why":"build"},{"cmd":"exit 3","kind":"test","why":"tests"},{"cmd":"rm -rf target","kind":"test"}]}"##)
                     } else if body.contains("Now write what this project needs") {
                         sse_text(r##"{"agents_md":"# Demo\n\nBuild with `cargo build`, test with `cargo test`.","notes":"main.rs is the entry point.","questions":["Is a GUI planned?","Which Rust version?"],"commands":[]}"##)
                     } else {
@@ -173,4 +175,25 @@ fn off_keeps_the_project_out_of_the_chat() {
     let _ = run(port, &home, &proj, "/init on\nhello again\n");
     let chat = seen.lock().unwrap().iter().rev().find(|b| b.contains("hello again")).cloned().unwrap();
     assert!(chat.contains("# Project"));
+}
+
+#[test]
+fn build_and_test_commands_are_checked_by_the_command_rules() {
+    let (port, seen) = fake();
+    let (home, proj) = setup("checks");
+    std::fs::write(proj.join("checkme.txt"), "x").unwrap();
+    let out = run(port, &home, &proj, "/init\ny\ny\ny\n");
+    assert!(out.contains("check? echo built"), "{}", out);
+    assert!(!out.contains("rm -rf"), "{}", out); // never offered
+    assert!(out.contains("`echo built` works (exit 0"), "{}", out);
+    assert!(out.contains("`exit 3` fails (exit 3)"), "{}", out);
+    let notes = std::fs::read_to_string(proj.join(".hurairah/notes.md")).unwrap();
+    assert!(notes.contains("Checked by /init:\n- `echo built` works"), "{}", notes);
+    // with commands off nothing runs
+    let (home2, proj2) = setup("checks-off");
+    std::fs::write(proj2.join("checkme.txt"), "x").unwrap();
+    let out = run(port, &home2, &proj2, "/command off\n/init\ny\n");
+    assert!(out.contains("running commands is off, so /init did not check `echo built`, `exit 3`"), "{}", out);
+    assert!(!std::fs::read_to_string(proj2.join(".hurairah/notes.md")).unwrap().contains("Checked"));
+    let _ = seen;
 }

@@ -40,3 +40,16 @@ fn answers_go_at_the_end_of_the_notes() {
     let long = add_answers(&"x".repeat(1190), &a);
     assert!(long.chars().count() <= hurairah::project::NOTES_MAX);
 }
+
+#[test]
+fn which_commands_are_checked() {
+    use hurairah::init::steps::Cmd;
+    let c = |cmd: &str, kind: &str| Cmd { cmd: cmd.into(), kind: kind.into(), why: String::new() };
+    let v = init::checks(&[c("cargo run", "run"), c("cargo build", "build"), c("sudo make install", "build"), c("cargo test", "test"), c("cargo clippy", "lint"), c("make check", "test")]);
+    let cmds: Vec<&str> = v.iter().map(|x| x.cmd.as_str()).collect();
+    assert_eq!(cmds, vec!["cargo build", "cargo test", "cargo clippy"]);
+    assert_eq!(init::in_root(std::path::Path::new("/a b/it's"), "make"), "cd '/a b/it'\\''s' && make");
+    assert_eq!(init::check_line("make", Some(2), 1.0, None, "ok\nerror: no rule\n\n"), "`make` fails (exit 2): error: no rule");
+    assert_eq!(init::check_line("make", None, 300.0, Some("time limit"), ""), "`make` did not finish (time limit after 300s)");
+    assert_eq!(init::add_checks("n", &["`a` works".into()]), "n\nChecked by /init:\n- `a` works");
+}

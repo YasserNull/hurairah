@@ -20,6 +20,10 @@ pub(super) struct InitPending {
     pub q: usize,
     pub answers: Vec<(String, String)>,
     pub drafts_only: bool, // "e": answers go to notes.draft.md
+    pub checks: Vec<steps::Cmd>, // build and test commands to run before the review
+    pub ci: usize,               // the next one
+    pub checked: Vec<String>,    // their result lines, for the notes
+    pub run_all: bool,           // "a": the rest run without asking
 }
 
 pub(super) const UNCHANGED: &str = "unchanged";
@@ -147,8 +151,8 @@ impl Repl {
         Step::Initing(Learning { cancel, started: Instant::now(), phase: String::new() })
     }
 
-    pub(super) fn init_done(&mut self, l: Learning, done: InitDone) -> Step {
-        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+    pub(super) fn init_done(&mut self, l: Learning, done: InitDone, tx: &Sender<Ev>) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         if self.tty && !l.phase.is_empty() {
             out("\n");
         }
@@ -170,6 +174,89 @@ impl Repl {
             }
         };
         init::log(&done.root, "drafted", vec![("files", Json::Num(done.files.len() as f64))]);
+        let checks = init::checks(&draft.commands);
+        let p = InitPending { done, draft, q: 0, answers: vec![], drafts_only: false, checks, ci: 0, checked: vec![], run_all: false };
+        self.init_next_check(Box::new(p), tx)
+    }
+
+    // the build and test commands the draft names, by the /command rules, then the review
+    pub(super) fn init_next_check(&mut self, mut p: Box<InitPending>, tx: &Sender<Ev>) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        if p.ci >= p.checks.len() || self.sw.command == CommandMode::Off {
+            if self.sw.command == CommandMode::Off && !p.checks.is_empty() && p.ci == 0 {
+                let list: Vec<String> = p.checks.iter().map(|c| format!("`{}`", c.cmd)).collect();
+                out(&format!("{}running commands is off, so /init did not check {} (/command on lets it){}\n", d, list.join(", "), r));
+            }
+            let lines = std::mem::take(&mut p.checked);
+            p.draft.notes = init::add_checks(&p.draft.notes, &lines);
+            return self.init_review(p);
+        }
+        let c = p.checks[p.ci].clone();
+        if self.sw.command == CommandMode::Ask && !p.run_all && !self.commands_ok {
+            let why = if c.why.is_empty() { String::new() } else { format!(" · {}", c.why) };
+            out(&format!("{}check?{} {}  {}({}{}) [enter yes · n no · a yes for all]{}", b, r, c.cmd, d, c.kind, why, r));
+            if !self.tty {
+                out("\n");
+            }
+            return Step::InitCheck(p);
+        }
+        self.init_run_check(p, tx)
+    }
+
+    fn init_run_check(&mut self, p: Box<InitPending>, tx: &Sender<Ev>) -> Step {
+        let c = p.checks[p.ci].clone();
+        let cmd = init::in_root(&p.done.root, &c.cmd);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c2, tx) = (cancel.clone(), tx.clone());
+        let mut l = Learning { cancel, started: Instant::now(), phase: String::new() };
+        self.learn_say(&mut l, &format!("checking {}", c.cmd));
+        thread::spawn(move || {
+            let line = match tools::command::run(&cmd, Duration::from_secs(300), &c2) {
+                Ok(ran) => init::check_line(&c.cmd, ran.code, ran.secs, ran.stopped.as_deref(), &ran.output),
+                Err(e) => format!("`{}` could not start: {}", c.cmd, e),
+            };
+            let _ = tx.send(Ev::InitRan(p, line));
+        });
+        Step::Initing(l)
+    }
+
+    pub(super) fn init_ran(&mut self, l: Learning, mut p: Box<InitPending>, line: String, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        if self.tty && !l.phase.is_empty() {
+            out("\n");
+        }
+        out(&format!("{}· {}{}\n", d, line, r));
+        init::log(&p.done.root, "checked", vec![("result", Json::str(&line))]);
+        p.checked.push(line);
+        p.ci += 1;
+        if l.cancel.load(Ordering::Relaxed) {
+            p.ci = p.checks.len(); // Ctrl+C: no more checks
+        }
+        self.init_next_check(p, tx)
+    }
+
+    // the answer to "check?": Enter or y runs it, a runs the rest too, n skips it, Ctrl+C skips them all
+    pub(super) fn init_check_line(&mut self, mut p: Box<InitPending>, ans: &str, tx: &Sender<Ev>) -> Step {
+        match ans.trim().to_lowercase().as_str() {
+            "" | "y" | "yes" => self.init_run_check(p, tx),
+            "a" => {
+                p.run_all = true;
+                self.init_run_check(p, tx)
+            }
+            "stop" => {
+                p.ci = p.checks.len();
+                self.init_next_check(p, tx)
+            }
+            _ => {
+                p.ci += 1;
+                self.init_next_check(p, tx)
+            }
+        }
+    }
+
+    fn init_review(&mut self, p: Box<InitPending>) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        let (done, draft) = (&p.done, &p.draft);
         let foreign = done.old.as_ref().map(|(n, _)| n == "AGENTS.md").unwrap_or(false)
             && std::fs::read_to_string(done.root.join("AGENTS.md")).map(|t| !init::is_ours(&t)).unwrap_or(false);
         let title = match (&done.old, foreign) {
@@ -201,7 +288,7 @@ impl Repl {
         if !self.tty {
             out("\n");
         }
-        Step::InitReview(Box::new(InitPending { done, draft, q: 0, answers: vec![], drafts_only: false }))
+        Step::InitReview(p)
     }
 
     fn init_ask(&self, p: &InitPending) {

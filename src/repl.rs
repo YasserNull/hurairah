@@ -485,6 +485,7 @@ enum Ev {
     LearnEnd(Box<flow::Input>, Result<flow::Draft, String>),
     InitSay(String),        // /init: what it is doing now
     InitEnd(Box<InitDone>),
+    InitRan(Box<InitPending>, String), // a build or test command /init checked, and its result line
 }
 
 // @learn running on its own thread
@@ -1229,7 +1230,7 @@ impl Repl {
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
-            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_)) {
+            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_)) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
@@ -1337,6 +1338,23 @@ impl Repl {
                                     }
                                     Step::Idle => next = Some(Step::Idle),
                                     s => busy = s,
+                                }
+                                continue;
+                            }
+                            if let Step::InitCheck(_) = &busy {
+                                let ans = match k {
+                                    Key::Cr | Key::Lf | Key::Char('y') | Key::Char('Y') => "y",
+                                    Key::Char('a') | Key::Char('A') => "a",
+                                    Key::Char('n') | Key::Char('N') => "n",
+                                    Key::CtrlC => "stop",
+                                    _ => continue,
+                                };
+                                out("\n");
+                                if let Step::InitCheck(p) = std::mem::replace(&mut busy, Step::Idle) {
+                                    match self.init_check_line(p, ans, &tx) {
+                                        Step::Idle => next = Some(Step::Idle),
+                                        s => busy = s,
+                                    }
                                 }
                                 continue;
                             }
@@ -1462,7 +1480,12 @@ impl Repl {
                 }
                 Ev::InitEnd(done) => {
                     if let Step::Initing(l) = std::mem::replace(&mut busy, Step::Idle) {
-                        next = Some(self.init_done(l, *done));
+                        next = Some(self.init_done(l, *done, &tx));
+                    }
+                }
+                Ev::InitRan(p, line) => {
+                    if let Step::Initing(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.init_ran(l, p, line, &tx));
                     }
                 }
                 Ev::LearnEnd(inp, res) => {
@@ -1803,6 +1826,7 @@ impl Repl {
                 self.init_answers(*p);
                 self.submit(line, tx)
             }
+            Step::InitCheck(p) => self.init_check_line(p, line, tx),
             Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line),
             other => self.learn_line(other, line, tx),
         }
@@ -2653,6 +2677,7 @@ enum Step {
     Initing(Learning),             // /init running on its own thread
     InitReview(Box<InitPending>),  // AGENTS.md and notes, waiting for y, e or n
     InitAsk(Box<InitPending>),     // the line being typed answers one of /init's questions
+    InitCheck(Box<InitPending>),   // waiting for the user's yes to run a build or test command
     Quit,
 }
 
