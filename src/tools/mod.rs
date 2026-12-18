@@ -16,7 +16,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 6] = ["search", "command", "research", "todo", "jasosa", "expert"];
+pub const NAMES: [&str; 7] = ["search", "command", "research", "todo", "jasosa", "expert", "skill"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +77,7 @@ fn on(sw: &Switches, name: &str) -> bool {
         "todo" => sw.todo,
         "jasosa" => sw.jasosa && sw.jasosa_here,
         "expert" => sw.experts,
+        "skill" => sw.skills,
         _ => false,
     }
 }
@@ -85,10 +86,13 @@ pub fn is_on(sw: &Switches, name: &str) -> bool {
     on(sw, name)
 }
 
-fn turn_on(name: &str) -> String {
+pub fn turn_on(name: &str) -> String {
     // the experts are one switch: /experts
     if name == "expert" {
         return "/experts on".into();
+    }
+    if name == "skill" {
+        return "/skills on".into();
     }
     format!("/{} on", name)
 }
@@ -113,8 +117,18 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
         ),
         "expert" => (
-            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (a plan first, for a larger request: its parts, research, order of work). An expert may call another one when its part needs it.",
-            vec![("name", "string", "the expert: programmer or planner")],
+            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (a plan first, for a larger request: its parts, research, order of work). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
+            vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
+        ),
+        "skill" => (
+            "Skills are saved instructions for a kind of task, listed by name in the skill index. Action \"load\" with name gives a skill's full text: load one when the request matches its description, then follow it. Action \"save\" with name, description, body and scope designs a new skill; use it only as the skills expert, after the user asked for a skill by name; the user is asked to approve the draft first.",
+            vec![
+                ("action", "string", "load or save"),
+                ("name", "string", "the skill's name: lowercase letters, digits and hyphens"),
+                ("description", "string?", "save: one line, when to use the skill"),
+                ("body", "string?", "save: the skill's text in markdown (steps, files, checks, examples)"),
+                ("scope", "string?", "save: project (this project only) or global (every project); project when there is one"),
+            ],
         ),
         "jasosa" => (
             "Fix your own answer with note records (jasosa), for a question whose right answer the user gave. Only this tool, in steps: action \"ask\" with prompt (the question) and answer (the right answer) runs you fresh on the question and gives your answer, whether it is right, a trace and your thinking by step. Action \"note\" with trace, step and note puts the note into that thinking at that step, runs again and gives the new answer: the note is one short line of plain English (ASCII) on how to think at that point, never the answer itself or a clue that names it. Find the step where the thinking went wrong and try again with other steps or notes until the answer is right. Then action \"save\" with candidate and keywords (2 to 6 words for this kind of question, comma separated) keeps it as a lesson; the user is asked first.",
@@ -198,6 +212,18 @@ pub fn system_note(sw: &Switches, mode: Mode) -> String {
     s.trim().to_string()
 }
 
+// the skill index for the system prompt: the skills there are and how to use them; "" when off or none
+pub fn skills_note(sw: &Switches, root: Option<&std::path::Path>) -> String {
+    if !sw.skills {
+        return String::new();
+    }
+    let idx = crate::skills::index(root);
+    if idx.is_empty() {
+        return String::new();
+    }
+    format!("Skills you may load with the skill tool (action load, name) when a request matches one; follow a loaded skill:\n{}", idx.trim_end())
+}
+
 // the tools named with @ in a message, each once, in the order first named
 pub fn mentioned(line: &str) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = Vec::new();
@@ -224,7 +250,9 @@ pub fn mention_note(line: &str, sw: &Switches) -> Option<String> {
     let mut parts = Vec::new();
     // @experts/<name>: the expert tool, with that name (or the switch's word when it is off)
     for name in &experts {
-        if sw.experts {
+        if sw.experts && name == "skills" && !sw.skills {
+            parts.push("The user named @experts/skills, but the skills are off: tell them, and that /skills on turns them on.".to_string());
+        } else if sw.experts {
             parts.push(format!("The user named @experts/{} with @: call the expert tool with name {} for this request.", name, name));
         } else {
             parts.push(format!("The user named @experts/{}, but the experts are off: tell them, and that /experts on turns them on.", name));

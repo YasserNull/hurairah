@@ -75,7 +75,7 @@ pub fn rewrite_request(prompt: &str, answers: &[(String, String)]) -> Vec<Json> 
     for (q, a) in answers {
         u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
     }
-    u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search or @command stays as it is). Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
+    u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search or @command stays as it is). If the user asks to make or design a skill, the new prompt must contain @experts/skills. Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
     msg(&u)
 }
 

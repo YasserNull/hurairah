@@ -13,6 +13,7 @@ How it works for the user is in README.md, under Projects, Lessons and Topics.
 - effort auto: the plan's `effort:` lines (`effort_now` in src/repl.rs); the / menu pages (6 at a time, Left/Right).
 - raw: `/raw on|off` (off by default), the answer drawn as markdown (`src/render.rs`). Research's own output is not drawn yet.
 - experts: `/experts on|off` (on by default), the `expert` tool, `@experts/programmer` and `@experts/planner` (`src/experts.rs`, `include/experts/`).
+- skills: `/skills on|off|list`, the `skill` tool (load, save), the `skills` expert, `@experts/skills` (`src/skills.rs`, `include/experts/skills.txt`).
 - advisor: `/advisor on|off`: questions and a better prompt after each prompt (`src/advisor.rs`, `src/repl/advisor_ui.rs`).
 - repl: the input on a grey band; Left/Right edit; Up/Down history (`~/.hurairah/history`).
 - learn: `@jasosa`, the model fixes its answer by itself with note records (`src/learn/spy.rs`).

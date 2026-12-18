@@ -883,6 +883,7 @@ pub struct Repl {
     call_n: usize,            // tool calls in this chat, for their ids
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
+    skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
@@ -1176,6 +1177,7 @@ impl Repl {
             call_n: 0,
             queue: VecDeque::new(),
             turn_calls: 0,
+            skill_ok: false,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
@@ -1928,6 +1930,7 @@ impl Repl {
         self.queue.clear();
         self.turn_calls = 0;
         self.spy_calls = 0;
+        self.skill_ok = crate::experts::mentioned(line).iter().any(|n| n == "skills");
         Step::Answering(self.ask(tx.clone()))
     }
 
@@ -2285,7 +2288,7 @@ impl Repl {
         }
         // The lesson is asked inside the whole chat (the next request's start, so the cache holds). Any
         // reply may be the one it is about: the one the model's quote is in gets checked.
-        let note = tools::system_note(&self.sw, self.mode);
+        let note = self.system_text();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort_now().as_deref(), Some(&defs));
@@ -2795,10 +2798,17 @@ impl Repl {
         Step::Idle
     }
 
+    // the tools part of the system prompt, with the skill index after it
+    fn system_text(&self) -> String {
+        let n = tools::system_note(&self.sw, self.mode);
+        let k = tools::skills_note(&self.sw, self.project_root().as_deref());
+        if k.is_empty() { n } else { format!("{}\n\n{}", n, k) }
+    }
+
     fn ask(&self, tx: Sender<Ev>) -> Answer {
         let cancel = Arc::new(AtomicBool::new(false));
         // the system prompt says which tools are on; near the end of the context older results are cut
-        let note = tools::system_note(&self.sw, self.mode);
+        let note = self.system_text();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let messages = tools::wire(&self.messages, &note, self.mode, full);
         // past the limit of calls for one message, no tools: the model answers with what it has
@@ -3085,8 +3095,8 @@ impl Repl {
                 continue;
             }
             if !tools::is_on(&self.sw, &name) {
-                self.tool_line(&format!("{} is off (/{} on turns it on)", name, name));
-                self.add_result(&call, &format!("the {} tool is off. Tell the user it is off and that /{} on turns it on.", name, name));
+                self.tool_line(&format!("{} is off ({} turns it on)", name, tools::turn_on(&name)));
+                self.add_result(&call, &format!("the {} tool is off. Tell the user it is off and that {} turns it on.", name, tools::turn_on(&name)));
                 continue;
             }
             if call.json().is_none() {
@@ -3098,6 +3108,11 @@ impl Repl {
                 "expert" => {
                     let want = call.arg("name").unwrap_or_default();
                     let name = want.trim().to_lowercase();
+                    if name == "skills" && !self.skill_ok {
+                        self.tool_line("Expert skills · not asked for (it designs skills only on @experts/skills)");
+                        self.add_result(&call, "the skills expert designs a skill only when the user asks for one by name (@experts/skills) or an advisor says to. Do not call it on your own; answer without it.");
+                        continue;
+                    }
                     match crate::experts::text(&name) {
                         Some(t) => {
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
@@ -3110,6 +3125,56 @@ impl Repl {
                         }
                     }
                     continue;
+                }
+                "skill" => {
+                    let action = call.arg("action").unwrap_or_default();
+                    let root = self.project_root();
+                    match action.trim() {
+                        "load" => {
+                            let n = call.arg("name").unwrap_or_default();
+                            match crate::skills::load(root.as_deref(), n.trim()) {
+                                Ok(t) => {
+                                    self.tool_line(&format!("Skill {} · loaded", n.trim()));
+                                    self.add_result(&call, &format!("The skill {}. Follow it for this request:\n\n{}", n.trim(), t));
+                                }
+                                Err(e) => {
+                                    self.tool_line(&format!("Skill · {}", cut(&e, 60)));
+                                    self.add_result(&call, &e);
+                                }
+                            }
+                            continue;
+                        }
+                        "save" => {
+                            if !self.skill_ok {
+                                self.tool_line("Skill save · not asked for (only on @experts/skills)");
+                                self.add_result(&call, "not saved: a skill is designed only when the user asks for one by name (@experts/skills) or an advisor says to.");
+                                continue;
+                            }
+                            let (name, desc, body, project) = self.skill_args(&call);
+                            if let Err(e) = crate::skills::check(root.as_deref(), &name, &desc, &body, project) {
+                                self.tool_line(&format!("Skill save · {}", cut(&e, 70)));
+                                self.add_result(&call, &format!("not saved: {}", e));
+                                continue;
+                            }
+                            if !self.sw.approval {
+                                if !self.tty {
+                                    self.tool_line("Skill not saved · no terminal to ask in (/approval on saves without asking)");
+                                    self.add_result(&call, "not saved: the user could not be asked. They can allow it with /approval on.");
+                                    continue;
+                                }
+                                out(&format!("\n{}skill {} ({}){}\n{}\n{}\n\n", self.c(BOLD), name, if project { "project" } else { "global" }, r, desc, body));
+                                self.show_choice(&format!("{}save this skill?{} {}", self.c(BOLD), r, name), &SAVE_CHOICES);
+                                return Step::Confirm(call);
+                            }
+                            self.skill_save(&call);
+                            continue;
+                        }
+                        _ => {
+                            self.tool_line("Skill · action must be load or save");
+                            self.add_result(&call, "action must be \"load\" or \"save\".");
+                            continue;
+                        }
+                    }
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
                     Ok(items) => {
@@ -3351,6 +3416,61 @@ impl Repl {
     }
 
     // a key while a jasosa save waits for a yes
+    // (name, description, body, project?) of a skill save call; scope defaults to project when there is one
+    fn skill_args(&self, call: &Call) -> (String, String, String, bool) {
+        let g = |k: &str| call.arg(k).unwrap_or_default();
+        let project = match g("scope").trim() {
+            "global" => false,
+            "project" => true,
+            _ => self.project_root().is_some(),
+        };
+        (g("name").trim().to_string(), g("description").trim().to_string(), g("body"), project)
+    }
+
+    fn skill_save(&mut self, call: &Call) {
+        let (name, desc, body, project) = self.skill_args(call);
+        match crate::skills::save(self.project_root().as_deref(), &name, &desc, &body, project) {
+            Ok(f) => {
+                self.tool_line(&format!("Skill {} saved · {}", name, f.display()));
+                self.add_result(call, &format!("saved: {}. It is in the skill index from now on.", f.display()));
+            }
+            Err(e) => {
+                self.tool_line(&format!("Skill not saved · {}", cut(&e, 70)));
+                self.add_result(call, &format!("not saved: {}", e));
+            }
+        }
+    }
+
+    fn skill_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
+        let k = self.move_choice(k, &SAVE_CHOICES)?;
+        match k {
+            Key::Char('y') | Key::Char('Y') => {
+                self.end_choice(&SAVE_CHOICES, 0);
+                self.skill_save(&call);
+                Some(self.next_call(tx))
+            }
+            Key::Char('n') | Key::Char('N') => {
+                self.end_choice(&SAVE_CHOICES, 1);
+                self.tool_line("Skill not saved · you declined");
+                self.add_result(&call, "not saved: the user declined. Ask what to change in the draft.");
+                Some(self.next_call(tx))
+            }
+            Key::CtrlC => {
+                self.end_choice(&SAVE_CHOICES, 1);
+                self.tool_line("Skill not saved · stopped");
+                self.add_result(&call, "the user stopped this");
+                for c in std::mem::take(&mut self.queue) {
+                    self.add_result(&c, "not run: the user stopped");
+                }
+                self.messages.push(msg("assistant", "(stopped)"));
+                self.save();
+                out("\n");
+                Some(Step::Idle)
+            }
+            _ => None,
+        }
+    }
+
     fn spy_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
         let k = self.move_choice(k, &SAVE_CHOICES)?;
         match k {
@@ -3383,6 +3503,9 @@ impl Repl {
     fn confirm_key(&mut self, k: Key, call: Call, tx: &Sender<Ev>) -> Option<Step> {
         if call.name == "jasosa" {
             return self.spy_key(k, call, tx);
+        }
+        if call.name == "skill" {
+            return self.skill_key(k, call, tx);
         }
         let cmd = call.arg("cmd").unwrap_or_default();
         let k = match self.move_choice(k, &RUN_CHOICES) {

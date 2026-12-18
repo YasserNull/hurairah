@@ -37,10 +37,10 @@ fn only_tools_that_are_on() {
     let names = |sw: &Switches| -> Vec<String> {
         tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&sw), ["search", "command", "research", "todo", "expert"]);
+    assert_eq!(names(&sw), ["search", "command", "research", "todo", "expert", "skill"]);
     sw.search = false;
     sw.command = CommandMode::Off;
-    assert_eq!(names(&sw), ["research", "todo", "expert"]);
+    assert_eq!(names(&sw), ["research", "todo", "expert", "skill"]);
     let note = tools::system_note(&sw, Mode::Native);
     assert!(note.contains("search (/search on)"), "{}", note);
     assert!(note.contains("command (/command on)"), "{}", note);
@@ -49,7 +49,7 @@ fn only_tools_that_are_on() {
     let t = tools::system_note(&all_on(), Mode::Text);
     assert!(t.contains("CALL <tool> <JSON arguments>") && t.contains("- search {\"query\": string}"), "{}", t);
     // every tool off: no tools list, only how to turn them on
-    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false, experts: false, ..Switches::default() };
+    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false, experts: false, skills: false, ..Switches::default() };
     assert_eq!(tools::defs(&off), Json::Arr(vec![]));
     assert!(tools::system_note(&off, Mode::Native).starts_with("These tools exist"));
 }
