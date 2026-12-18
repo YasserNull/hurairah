@@ -166,9 +166,19 @@ fn switch_commands() {
 fn switches_file() {
     // defaults: everything on, commands asked
     let d = Switches::parse("");
-    assert_eq!(d, Switches { search: true, command: CommandMode::Ask, research: true, todo: true });
-    let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\n");
-    assert_eq!(s, Switches { search: false, command: CommandMode::Auto, research: false, todo: false });
+    assert_eq!(
+        d,
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true }
+    );
+    let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\n");
+    assert_eq!(
+        s,
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false }
+    );
+    // the two learn layers are apart from the main switch
+    let l = Switches::parse("learn notes off\n");
+    assert!(l.learn && l.learn_text && !l.learn_notes);
+    assert_eq!(Switches::parse("learn text maybe\nlearn\n"), d);
     assert_eq!(Switches::parse(&s.text()), s);
     // a bad line or value keeps the default
     assert_eq!(Switches::parse("search maybe\nnoise\ncommand\n"), d);

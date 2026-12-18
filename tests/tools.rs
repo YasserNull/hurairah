@@ -49,7 +49,7 @@ fn only_tools_that_are_on() {
     let t = tools::system_note(&all_on(), Mode::Text);
     assert!(t.contains("CALL <tool> <JSON arguments>") && t.contains("- search {\"query\": string}"), "{}", t);
     // every tool off: no tools list, only how to turn them on
-    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false };
+    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false, ..Switches::default() };
     assert_eq!(tools::defs(&off), Json::Arr(vec![]));
     assert!(tools::system_note(&off, Mode::Native).starts_with("These tools exist"));
 }

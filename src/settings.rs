@@ -4,6 +4,9 @@
 //   command ask|auto|off     (ask: a yes or no before each command; auto: runs without asking)
 //   research on|off
 //   todo on|off
+//   learn on|off             (/learn and @learn: lessons from the user's corrections)
+//   learn text on|off        (saved lessons as text added to the prompt when their keywords match)
+//   learn notes on|off       (saved lessons as engine note records, given to the server)
 // A missing file, line or value keeps the default: everything on, commands asked.
 
 use crate::session;
@@ -45,11 +48,14 @@ pub struct Switches {
     pub command: CommandMode,
     pub research: bool,
     pub todo: bool,
+    pub learn: bool,
+    pub learn_text: bool,
+    pub learn_notes: bool,
 }
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true }
     }
 }
 
@@ -70,11 +76,23 @@ impl Switches {
                 (Some(k), Some(v)) => (k, v),
                 _ => continue,
             };
+            // "learn text on" and "learn notes on" have a second word
+            if k == "learn" && (v == "text" || v == "notes") {
+                if let Some(b) = it.next().and_then(on_off) {
+                    if v == "text" {
+                        s.learn_text = b;
+                    } else {
+                        s.learn_notes = b;
+                    }
+                }
+                continue;
+            }
             match k {
                 "search" => s.search = on_off(v).unwrap_or(s.search),
                 "command" => s.command = CommandMode::named(v).unwrap_or(s.command),
                 "research" => s.research = on_off(v).unwrap_or(s.research),
                 "todo" => s.todo = on_off(v).unwrap_or(s.todo),
+                "learn" => s.learn = on_off(v).unwrap_or(s.learn),
                 _ => {}
             }
         }
@@ -83,7 +101,16 @@ impl Switches {
 
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
-        format!("search {}\ncommand {}\nresearch {}\ntodo {}\n", w(self.search), self.command.name(), w(self.research), w(self.todo))
+        format!(
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\n",
+            w(self.search),
+            self.command.name(),
+            w(self.research),
+            w(self.todo),
+            w(self.learn),
+            w(self.learn_text),
+            w(self.learn_notes)
+        )
     }
 
     pub fn load(file: &Path) -> Switches {
