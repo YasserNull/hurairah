@@ -225,6 +225,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/todo", "toggle the to-do list", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
+    all.push(item("/skills", "skills: the model loads them; @experts/skills designs one (list shows them)", true));
     all.push(item("/advisor", "questions and a better prompt after each prompt", true));
     all.push(item("/jasosa", "toggle @jasosa: the model fixes itself with note records", true));
     // the Repl puts whether notes are on in this line (notes_desc)
@@ -251,6 +252,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/todo" => (sw.todo, "the to-do list"),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
+        "/skills" => (sw.skills, "the skills (the index, loading, and designing when asked)"),
         "/advisor" => (sw.advisor, "the advisor (questions, then a better prompt)"),
         "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
         "/learn" => {
@@ -304,6 +306,8 @@ pub enum Command {
     Todo(Option<bool>),       // None: toggle
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
+    Skills(Option<bool>),
+    SkillsList,
     Experts(Option<bool>),    // None: toggle
     Raw(Option<bool>),        // None: toggle
     Learn(LearnArg),
@@ -371,6 +375,14 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Experts(None),
             Some(Some(b)) => Command::Experts(Some(b)),
             Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/skills" => match arg.as_deref() {
+            Some("list") => Command::SkillsList,
+            a => match a.map(on_off) {
+                None => Command::Skills(None),
+                Some(Some(b)) => Command::Skills(Some(b)),
+                Some(None) => Command::Unknown(line.to_string()),
+            },
         },
         "/advisor" => match arg.as_deref().map(on_off) {
             None => Command::Advisor(None),
@@ -2007,6 +2019,21 @@ impl Repl {
                 let what = if self.sw.raw { "on: the answer is shown as the model wrote it" } else { "off: markdown is drawn in colour (code boxes, bold headings, + and - in diffs)" };
                 out(&format!("{}raw {}{}\n", d, what, r));
                 self.save_switches();
+            }
+            Command::Skills(on) => {
+                self.sw.skills = on.unwrap_or(!self.sw.skills);
+                let what = if self.sw.skills { "on: the model sees the skill index and may load skills; @experts/skills designs one when asked" } else { "off: no skills; the model is not told they exist" };
+                out(&format!("{}skills {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::SkillsList => {
+                let v = crate::skills::list(self.project_root().as_deref());
+                if v.is_empty() {
+                    out(&format!("{}no skills yet. Ask: @experts/skills make a skill for ...{}\n", d, r));
+                }
+                for k in v {
+                    out(&format!("{}{} ({}): {}{}\n", d, k.name, if k.project { "project" } else { "global" }, k.description, r));
+                }
             }
             Command::Experts(on) => {
                 self.sw.experts = on.unwrap_or(!self.sw.experts);

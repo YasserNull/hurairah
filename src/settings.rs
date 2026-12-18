@@ -8,6 +8,7 @@
 //   learn text on|off        (saved lessons as text added to the prompt when their keywords match)
 //   learn notes on|off       (saved lessons as engine note records, given to the server)
 //   raw on|off               (/raw: on, the answer's text as the model wrote it; off, markdown is drawn in colour)
+//   skills on|off            (skills: the index, the skill tool and the skills expert; on by default)
 //   experts on|off           (the expert instructions: the model calls them, or @experts/<name>; on by default)
 //   advisor on|off           (/advisor: questions and a better prompt after each prompt; off by default)
 //   jasosa on|off            (@jasosa: the model fixes an answer by itself with note records)
@@ -58,6 +59,7 @@ pub struct Switches {
     pub project: bool, // /init on|off: the project's AGENTS.md and notes go into the chat
     pub approval: bool, // /approval on: everything that would ask for a yes is approved without asking
     pub raw: bool,      // /raw on: the answer as the model wrote it (no colours or styles)
+    pub skills: bool,   // /skills on: the skill index is given to the model, and it may load and (when asked) design skills
     pub experts: bool,  // /experts on: the model may call experts (and @experts/<name> works)
     pub advisor: bool,  // /advisor on: each prompt gets questions and a rewrite before it is sent
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
@@ -66,7 +68,7 @@ pub struct Switches {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true, raw: false }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true, skills: true, raw: false }
     }
 }
 
@@ -107,6 +109,7 @@ impl Switches {
                 "project" => s.project = on_off(v).unwrap_or(s.project),
                 "approval" => s.approval = on_off(v).unwrap_or(s.approval),
                 "advisor" => s.advisor = on_off(v).unwrap_or(s.advisor),
+                "skills" => s.skills = on_off(v).unwrap_or(s.skills),
                 "experts" => s.experts = on_off(v).unwrap_or(s.experts),
                 "raw" => s.raw = on_off(v).unwrap_or(s.raw),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
@@ -119,7 +122,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nraw {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -132,6 +135,7 @@ impl Switches {
             w(self.jasosa),
             w(self.advisor),
             w(self.experts),
+            w(self.skills),
             w(self.raw)
         )
     }
