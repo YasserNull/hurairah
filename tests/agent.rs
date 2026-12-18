@@ -248,3 +248,35 @@ fn at_most_eight_tool_calls_per_message() {
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 9, "{}", got.len());
 }
+
+#[test]
+fn auto_approval_runs_commands_without_asking_and_off_asks_again() {
+    let mk = || {
+        server(Box::new(|path, _body, n| {
+            if let Some(r) = models_and_props(path, NATIVE) {
+                return r;
+            }
+            if n == 1 {
+                let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"command\": \"echo approved-run\"}"}}]}}]}"#;
+                sse(&[call.to_string(), done("tool_calls")])
+            } else {
+                sse(&[content("done"), done("stop")])
+            }
+        }))
+    };
+    // /command stays on (ask), /approval on: it runs with no question
+    let (port, got) = mk();
+    let out = run(port, "/approval on\nrun it\n");
+    assert!(out.contains("auto approval on"), "{}", out);
+    assert!(out.contains("Ran echo approved-run") || out.contains("echo approved-run"), "{}", out);
+    assert!(got.lock().unwrap()[1].contains("approved-run\\n"), "{}", got.lock().unwrap()[1]);
+    // off again: piped input cannot answer, so it is declined
+    let (port, got) = mk();
+    let out = run(port, "/approval on\n/approval off\nrun it\n");
+    assert!(out.contains("auto approval off"), "{}", out);
+    assert!(got.lock().unwrap()[1].contains("did not run"), "{}", got.lock().unwrap()[1]);
+    // /command off still takes the tool away
+    let (port, got) = mk();
+    let _ = run(port, "/approval on\n/command off\nrun it\n");
+    assert!(!got.lock().unwrap()[0].contains(r#""name":"command""#));
+}

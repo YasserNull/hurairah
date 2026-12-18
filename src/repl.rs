@@ -196,6 +196,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     // the Repl puts whether each switch is on in its line (switch_desc)
     all.push(item("/search", "toggle web search", true));
     all.push(item("/command", "toggle running commands", true));
+    all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
     // the Repl puts whether notes are on in this line (notes_desc)
@@ -225,6 +226,13 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
                 format!("lessons are on (text {}, notes {}); list, remove, on/off", if sw.learn_text { "on" } else { "off" }, if sw.learn_notes { "on" } else { "off" })
             } else {
                 "lessons are off; /learn on turns them on".into()
+            })
+        }
+        "/approval" => {
+            return Some(if sw.approval {
+                "auto approval is on: nothing asks before it runs; enter turns it off".into()
+            } else {
+                "auto approval is off: commands ask first; enter turns it on".into()
             })
         }
         "/command" => {
@@ -260,6 +268,7 @@ pub enum Command {
     Notes(Option<bool>),      // None: toggle
     Search(Option<bool>),     // None: toggle
     Cmd(Option<CommandMode>), // None: toggle between off and ask
+    Approval(Option<bool>),   // None: toggle
     Todo(Option<bool>),       // None: toggle
     Learn(LearnArg),
     Init(crate::init::InitArg),
@@ -316,6 +325,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(m) => Command::Cmd(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        "/approval" => match arg.as_deref().map(on_off) {
+            None => Command::Approval(None),
+            Some(Some(b)) => Command::Approval(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/research" => Command::Research(research_arg(rest)),
         "/learn" => Command::Learn(learn_ui::learn_arg(rest)),
@@ -1741,6 +1755,16 @@ impl Repl {
                 out(&format!("{}running commands {}{}\n", d, what, r));
                 self.save_switches();
             }
+            Command::Approval(on) => {
+                self.sw.approval = on.unwrap_or(!self.sw.approval);
+                let what = if self.sw.approval {
+                    "on: everything that would ask for a yes (commands, /init checks, a topic's test programs) runs without asking; /command off still removes the tool"
+                } else {
+                    "off: commands ask before each one (per /command)"
+                };
+                out(&format!("{}auto approval {}{}\n", d, what, r));
+                self.save_switches();
+            }
             Command::Research(ResearchArg::Set(on)) => {
                 self.sw.research = on.unwrap_or(!self.sw.research);
                 let what = if self.sw.research { "on: the model starts a deep research when a question needs many sources, or when you write @research" } else { "off" };
@@ -1778,6 +1802,11 @@ impl Repl {
             Some(p) if self.sw.project => p.notes_block(),
             _ => String::new(),
         }
+    }
+
+    // commands ask first: /command is on (not auto) and /approval is off
+    pub(super) fn asks(&self) -> bool {
+        self.sw.command == CommandMode::Ask && !self.sw.approval
     }
 
     fn project_root(&self) -> Option<PathBuf> {
@@ -2728,7 +2757,7 @@ impl Repl {
                             continue;
                         }
                     };
-                    if self.sw.command == CommandMode::Ask && !self.commands_ok {
+                    if self.asks() && !self.commands_ok {
                         if !self.tty {
                             self.tool_line(&format!("Did not run {} · no terminal to ask in (/command auto runs commands without asking)", cut(&cmd, 60)));
                             self.add_result(&call, "the user could not be asked, so this did not run. They can allow commands with /command auto.");

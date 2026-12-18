@@ -214,7 +214,7 @@ impl Repl {
             return self.init_review(p);
         }
         let c = p.checks[p.ci].clone();
-        if self.sw.command == CommandMode::Ask && !p.run_all && !self.commands_ok {
+        if self.asks() && !p.run_all && !self.commands_ok {
             let why = if c.why.is_empty() { String::new() } else { format!(" · {}", c.why) };
             out(&format!("{}check?{} {}  {}({}{}) [enter yes · n no · a yes for all]{}", b, r, c.cmd, d, c.kind, why, r));
             if !self.tty {

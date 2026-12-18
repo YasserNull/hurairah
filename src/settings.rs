@@ -52,11 +52,12 @@ pub struct Switches {
     pub learn_text: bool,
     pub learn_notes: bool,
     pub project: bool, // /init on|off: the project's AGENTS.md and notes go into the chat
+    pub approval: bool, // /approval on: everything that would ask for a yes is approved without asking
 }
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false }
     }
 }
 
@@ -95,6 +96,7 @@ impl Switches {
                 "todo" => s.todo = on_off(v).unwrap_or(s.todo),
                 "learn" => s.learn = on_off(v).unwrap_or(s.learn),
                 "project" => s.project = on_off(v).unwrap_or(s.project),
+                "approval" => s.approval = on_off(v).unwrap_or(s.approval),
                 _ => {}
             }
         }
@@ -104,7 +106,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -112,7 +114,8 @@ impl Switches {
             w(self.learn),
             w(self.learn_text),
             w(self.learn_notes),
-            w(self.project)
+            w(self.project),
+            w(self.approval)
         )
     }
 

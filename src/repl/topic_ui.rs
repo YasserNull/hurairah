@@ -198,7 +198,8 @@ impl Repl {
             cancel: cancel.clone(),
         };
         let io = RealIo { tx: tx.clone(), system: system_text(SYSTEM, &notes), base, cfg, notes: notes.clone() };
-        let command = self.sw.command;
+        // auto approval: the test programs run without asking (/command off still runs none)
+        let command = if self.sw.approval && self.sw.command != CommandMode::Off { CommandMode::Auto } else { self.sw.command };
         let tx = tx.clone();
         thread::spawn(move || {
             let t2 = tx.clone();
