@@ -1,0 +1,189 @@
+// Skills: a folder per skill with a SKILL.md (frontmatter `name` and `description`, then the body).
+// Two places: the global one (<home>/skills) and the project's (<root>/.hurairah/skills). A project skill
+// hides a global one with the same name. The model sees only the index (name: description) and loads a
+// skill's body when it needs it. Saving a skill is checked here (name, sizes, no overwriting).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const MAX_NAME: usize = 40;
+pub const MAX_DESC: usize = 200;
+pub const MAX_BODY: usize = 20_000;
+pub const MAX_INDEX: usize = 60; // skills named in the index
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub dir: PathBuf,
+    pub project: bool,
+}
+
+pub fn global_dir() -> PathBuf {
+    crate::session::home().join("skills")
+}
+
+pub fn project_dir(root: &Path) -> PathBuf {
+    root.join(".hurairah").join("skills")
+}
+
+// lowercase letters, digits and single hyphens inside; 1..=MAX_NAME
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= MAX_NAME
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && !n.contains("--")
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+// (name, description, body) of a SKILL.md; None when the frontmatter is missing or has no name
+pub fn parse(text: &str) -> Option<(String, String, String)> {
+    let t = text.trim_start_matches('\u{feff}');
+    let rest = t.strip_prefix("---")?.trim_start_matches(['\r', '\n']);
+    let end = rest.find("\n---")?;
+    let (head, tail) = rest.split_at(end);
+    let body = tail[4..].trim_start_matches(['\r', '\n']).to_string();
+    let (mut name, mut desc) = (String::new(), String::new());
+    for l in head.lines() {
+        if let Some((k, v)) = l.split_once(':') {
+            let v = v.trim().trim_matches(['"', '\'']).to_string();
+            match k.trim() {
+                "name" => name = v,
+                "description" => desc = v,
+                _ => {}
+            }
+        }
+    }
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, desc, body))
+}
+
+pub fn render(name: &str, description: &str, body: &str) -> String {
+    format!("---\nname: {}\ndescription: {}\n---\n\n{}\n", name, description, body.trim_end())
+}
+
+fn scan(dir: &Path, project: bool, out: &mut Vec<Skill>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut found: Vec<Skill> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(text) = fs::read_to_string(p.join("SKILL.md")) else { continue };
+        let Some((name, description, _)) = parse(&text) else { continue };
+        // the folder's name is the skill's name; a SKILL.md that says another is skipped
+        if p.file_name().map(|f| f.to_string_lossy() != name.as_str()).unwrap_or(true) || !valid_name(&name) {
+            continue;
+        }
+        found.push(Skill { name, description, dir: p, project });
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    out.extend(found);
+}
+
+// every skill, the project's first; a global one with a project skill's name is left out
+pub fn list(root: Option<&Path>) -> Vec<Skill> {
+    let mut v: Vec<Skill> = Vec::new();
+    if let Some(r) = root {
+        scan(&project_dir(r), true, &mut v);
+    }
+    let mut g: Vec<Skill> = Vec::new();
+    scan(&global_dir(), false, &mut g);
+    for s in g {
+        if !v.iter().any(|x| x.name == s.name) {
+            v.push(s);
+        }
+    }
+    v
+}
+
+pub fn find(root: Option<&Path>, name: &str) -> Option<Skill> {
+    list(root).into_iter().find(|s| s.name == name)
+}
+
+// the index the model is given: one line per skill, capped; "" when there are none
+pub fn index(root: Option<&Path>) -> String {
+    let v = list(root);
+    if v.is_empty() {
+        return String::new();
+    }
+    let mut s = String::new();
+    for k in v.iter().take(MAX_INDEX) {
+        let d: String = k.description.chars().take(MAX_DESC).collect();
+        s.push_str(&format!("- {}: {}\n", k.name, d));
+    }
+    if v.len() > MAX_INDEX {
+        s.push_str(&format!("- (+{} more: /skills list)\n", v.len() - MAX_INDEX));
+    }
+    s
+}
+
+// the skill's text for the model: SKILL.md and the names of the other files beside it
+pub fn load(root: Option<&Path>, name: &str) -> Result<String, String> {
+    let sk = find(root, name).ok_or_else(|| format!("there is no skill named \"{}\"", name))?;
+    let mut text = fs::read_to_string(sk.dir.join("SKILL.md")).map_err(|e| e.to_string())?;
+    if text.len() > MAX_BODY + 1000 {
+        let mut cut = MAX_BODY + 1000;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n(cut: the skill is longer)\n");
+    }
+    let mut others: Vec<String> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&sk.dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n != "SKILL.md" {
+                others.push(n);
+            }
+        }
+    }
+    others.sort();
+    if !others.is_empty() {
+        text.push_str(&format!("\nOther files in {}: {}\n", sk.dir.display(), others.join(", ")));
+    }
+    Ok(text)
+}
+
+// checks a draft; Err names what is wrong
+pub fn check(root: Option<&Path>, name: &str, description: &str, body: &str, project: bool) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("the name must be lowercase letters, digits and single hyphens, 1 to {} characters (got \"{}\")", MAX_NAME, name));
+    }
+    let d = description.trim();
+    if d.is_empty() || d.chars().count() > MAX_DESC || d.contains('\n') {
+        return Err(format!("the description must be one line of 1 to {} characters saying when to use the skill", MAX_DESC));
+    }
+    if body.trim().is_empty() {
+        return Err("the body is empty".to_string());
+    }
+    if body.len() > MAX_BODY {
+        return Err(format!("the body is {} bytes; the most is {}", body.len(), MAX_BODY));
+    }
+    if body.trim_start().starts_with("---") {
+        return Err("the body must not start with ---".to_string());
+    }
+    if project && root.is_none() {
+        return Err("there is no project here; use scope global".to_string());
+    }
+    if find(root, name).is_some() {
+        return Err(format!("a skill named \"{}\" already exists; pick another name", name));
+    }
+    Ok(())
+}
+
+// writes the skill after check(); returns the SKILL.md path
+pub fn save(root: Option<&Path>, name: &str, description: &str, body: &str, project: bool) -> Result<PathBuf, String> {
+    check(root, name, description, body, project)?;
+    let base = match (project, root) {
+        (true, Some(r)) => project_dir(r),
+        _ => global_dir(),
+    };
+    let dir = base.join(name);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
+    let file = dir.join("SKILL.md");
+    fs::write(&file, render(name, description.trim(), body)).map_err(|e| format!("{}: {}", file.display(), e))?;
+    Ok(file)
+}

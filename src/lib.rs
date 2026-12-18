@@ -15,4 +15,5 @@ pub mod project;
 pub mod init;
 pub mod advisor;
 pub mod experts;
+pub mod skills;
 pub mod render;
