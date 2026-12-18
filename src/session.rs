@@ -122,3 +122,56 @@ pub fn ago(then: u64, now: u64) -> String {
         format!("{}d ago", s / 86400)
     }
 }
+
+// ---- the prompt history (Up and Down at the prompt) ----
+// $HURAIRAH_HOME/history: one line sent per line, as a JSON string (so a pasted line keeps its newlines).
+// The newest MAX_HISTORY are kept.
+
+pub const MAX_HISTORY: usize = 500;
+
+pub fn history_file() -> PathBuf {
+    home().join("history")
+}
+
+pub fn history_in(file: &Path) -> Vec<String> {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    let v: Vec<String> = text.lines().filter_map(|l| json::parse(l).ok()).filter_map(|j| j.as_str().map(|s| s.to_string())).collect();
+    let n = v.len().saturating_sub(MAX_HISTORY);
+    v[n..].to_vec()
+}
+
+pub fn history() -> Vec<String> {
+    history_in(&history_file())
+}
+
+// appends a line (not the same as the last); when the file holds twice the most kept, it is written
+// again with only the newest
+pub fn add_history_in(file: &Path, line: &str) {
+    if line.trim().is_empty() {
+        return;
+    }
+    if let Some(d) = file.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let all = fs::read_to_string(file).unwrap_or_default();
+    let one = Json::str(line).dump();
+    if all.lines().last() == Some(one.as_str()) {
+        return;
+    }
+    if all.lines().count() + 1 >= 2 * MAX_HISTORY {
+        let mut keep = history_in(file);
+        keep.push(line.to_string());
+        let n = keep.len().saturating_sub(MAX_HISTORY);
+        let text: String = keep[n..].iter().map(|l| Json::str(l).dump() + "\n").collect();
+        let _ = fs::write(file, text);
+        return;
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", one);
+    }
+}
+
+pub fn add_history(line: &str) {
+    add_history_in(&history_file(), line)
+}

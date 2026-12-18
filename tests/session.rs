@@ -45,3 +45,25 @@ fn long_titles_and_times() {
     assert_eq!(session::ago(0, 3 * 3600 + 5), "3h ago");
     assert_eq!(session::ago(0, 2 * 86400), "2d ago");
 }
+
+#[test]
+fn the_prompt_history_is_kept_and_capped() {
+    let d = std::env::temp_dir().join(format!("hurairah-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let f = d.join("history");
+    assert!(hurairah::session::history_in(&f).is_empty());
+    hurairah::session::add_history_in(&f, "one");
+    hurairah::session::add_history_in(&f, "two\nlines");
+    hurairah::session::add_history_in(&f, "two\nlines");
+    hurairah::session::add_history_in(&f, "   ");
+    assert_eq!(hurairah::session::history_in(&f), vec!["one", "two\nlines"]);
+    let max = hurairah::session::MAX_HISTORY;
+    for i in 0..2 * max {
+        hurairah::session::add_history_in(&f, &format!("l{}", i));
+    }
+    let h = hurairah::session::history_in(&f);
+    assert_eq!(h.len(), max);
+    assert_eq!(h.last().unwrap(), &format!("l{}", 2 * max - 1));
+    assert!(std::fs::read_to_string(&f).unwrap().lines().count() < 2 * max);
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -475,3 +475,44 @@ fn left_and_right_move_the_cursor_to_edit() {
     typed(&mut ed, "x");
     assert_eq!((ed.buf.as_str(), ed.back), ("x", 0));
 }
+
+#[test]
+fn up_and_down_go_through_the_lines_sent_before() {
+    let mut ed = Editor::default();
+    assert_eq!(ed.key(Key::Up, &[]), Edit::Nothing); // no history yet
+    ed.remember("first");
+    ed.remember("/learn list");
+    ed.remember("/learn list"); // not twice in a row
+    ed.remember("third");
+    assert_eq!(ed.hist, vec!["first", "/learn list", "third"]);
+    typed(&mut ed, "half typ");
+    assert_eq!(ed.key(Key::Up, &[]), Edit::Changed);
+    assert_eq!(ed.buf, "third");
+    // a command from the history shows its menu, but Up goes on through the history
+    assert_eq!(ed.key(Key::Up, &[]), Edit::Changed);
+    assert_eq!(ed.buf, "/learn list");
+    let m = menu(&ed.buf, &levels(), None, true);
+    assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
+    assert_eq!(ed.buf, "first");
+    assert_eq!(ed.key(Key::Up, &[]), Edit::Nothing); // the oldest
+    // Down comes back, and past the newest gives back what was being typed
+    ed.key(Key::Down, &[]);
+    ed.key(Key::Down, &[]);
+    assert_eq!(ed.buf, "third");
+    assert_eq!(ed.key(Key::Down, &[]), Edit::Changed);
+    assert_eq!(ed.buf, "half typ");
+    assert_eq!(ed.key(Key::Down, &[]), Edit::Nothing);
+    // a recalled line can be edited and sent; the history stays as it was, plus the new line
+    ed.key(Key::Up, &[]);
+    ed.key(Key::Left, &[]);
+    typed(&mut ed, "X");
+    assert_eq!(ed.buf, "thirXd");
+    // after typing, Up and Down belong to the menu again
+    ed.buf = "/".into();
+    let m = menu("/", &levels(), None, true);
+    ed.key(Key::Down, &m);
+    assert_eq!((ed.buf.as_str(), ed.sel), ("/", 1));
+    // a fresh line keeps the history
+    let ed2 = ed.fresh();
+    assert_eq!(ed2.hist.len(), 3);
+}

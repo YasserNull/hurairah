@@ -35,6 +35,9 @@ or that it waits for the model, with the seconds, so it never looks stuck.
 
 Editing the line: Left/Right move the cursor, and typing, Backspace and Ctrl+W (the word before it) work there;
 Enter sends the whole line. Ctrl+U clears it.
+Up/Down go back and forth through the lines you sent (kept between runs in `~/.hurairah/history`, the newest
+500); past the newest comes back what you were typing. A line from there can be edited and sent. When the `/` menu
+is open, Up/Down move in it instead.
 
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
 

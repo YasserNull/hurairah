@@ -396,11 +396,43 @@ pub struct Editor {
     pub sel: usize,
     // the cursor, as characters from the end: 0 is the end, so a line set from outside starts there
     pub back: usize,
+    // the lines sent before, oldest first (Up and Down go through them) and where Up is now:
+    // None while the line is being typed, with what was typed kept in `draft`
+    pub hist: Vec<String>,
+    hpos: Option<usize>,
+    draft: String,
     paste: bool,
     skip_lf: bool,
 }
 
 impl Editor {
+    // an empty line that keeps the history
+    pub fn fresh(&mut self) -> Editor {
+        Editor { hist: std::mem::take(&mut self.hist), ..Default::default() }
+    }
+
+    // a line that was sent: it goes at the end of the history (not twice in a row)
+    pub fn remember(&mut self, line: &str) {
+        if !line.trim().is_empty() && self.hist.last().map(|l| l != line).unwrap_or(true) {
+            self.hist.push(line.to_string());
+        }
+        self.hpos = None;
+    }
+
+    fn recall(&mut self, i: Option<usize>) -> Edit {
+        if self.hpos.is_none() {
+            self.draft = self.buf.clone();
+        }
+        self.hpos = i;
+        self.buf = match i {
+            Some(i) => self.hist[i].clone(),
+            None => std::mem::take(&mut self.draft),
+        };
+        self.back = 0;
+        self.sel = 0;
+        Edit::Changed
+    }
+
     // the byte where the cursor is
     pub fn at(&self) -> usize {
         let n = self.buf.chars().count();
@@ -431,6 +463,10 @@ impl Editor {
             }
             self.sel = 0;
             return Edit::Changed;
+        }
+        // typing on a line from the history makes it the line being typed
+        if !matches!(k, Key::Up | Key::Down | Key::Left | Key::Right | Key::Other) {
+            self.hpos = None;
         }
         match k {
             Key::PasteStart => {
@@ -480,14 +516,25 @@ impl Editor {
                 self.back -= 1;
                 Edit::Changed
             }
-            Key::Up if selected(items, self.sel).is_some() => {
+            // the menu takes Up and Down, unless a line from the history is shown (it may be a command)
+            Key::Up if selected(items, self.sel).is_some() && self.hpos.is_none() => {
                 self.sel = move_sel(items, self.sel, items.len() - 1);
                 Edit::Changed
             }
-            Key::Down if selected(items, self.sel).is_some() => {
+            Key::Down if selected(items, self.sel).is_some() && self.hpos.is_none() => {
                 self.sel = move_sel(items, self.sel, 1);
                 Edit::Changed
             }
+            Key::Up => match self.hpos {
+                None if !self.hist.is_empty() => self.recall(Some(self.hist.len() - 1)),
+                Some(i) if i > 0 => self.recall(Some(i - 1)),
+                _ => Edit::Nothing,
+            },
+            Key::Down => match self.hpos {
+                Some(i) if i + 1 < self.hist.len() => self.recall(Some(i + 1)),
+                Some(_) => self.recall(None),
+                None => Edit::Nothing,
+            },
             Key::Tab if selected(items, self.sel).is_some() => {
                 let it = &items[selected(items, self.sel).unwrap()];
                 self.buf = if it.submit { format!("{}{}", it.before, it.text) } else { format!("{}{} ", it.before, it.text) };
@@ -1297,6 +1344,9 @@ impl Repl {
 
     fn event_loop(&mut self, tx: Sender<Ev>, rx: Receiver<Ev>) {
         let mut ed = Editor::default();
+        if self.tty {
+            ed.hist = session::history();
+        }
         let mut dec = Decoder::default();
         let mut pending: VecDeque<String> = VecDeque::new(); // piped lines waiting for the answer to end
         let mut input_closed = false;
@@ -1442,13 +1492,13 @@ impl Repl {
                                 let b = std::mem::replace(&mut busy, Step::Idle);
                                 match self.on_line(b, ans, &tx) {
                                     Step::EditNote(b) => {
-                                        ed = Editor { buf: b.0.note.clone(), ..Default::default() };
+                                        ed = Editor { buf: b.0.note.clone(), ..ed.fresh() };
                                         screen = Screen::default();
                                         screen.draw(&ed, &[]);
                                         busy = Step::EditNote(b);
                                     }
                                     Step::InitAsk(p) => {
-                                        ed = Editor::default();
+                                        ed = ed.fresh();
                                         screen = Screen::default();
                                         screen.draw(&ed, &[]);
                                         busy = Step::InitAsk(p);
@@ -1530,7 +1580,7 @@ impl Repl {
                                 Edit::Interrupt if matches!(busy, Step::InitAsk(_)) => {
                                     screen.clear_menu(&ed);
                                     out("\n");
-                                    ed = Editor::default();
+                                    ed = ed.fresh();
                                     if let Step::InitAsk(p) = std::mem::replace(&mut busy, Step::Idle) {
                                         next = Some(self.init_answers(*p));
                                     }
@@ -1538,14 +1588,14 @@ impl Repl {
                                 Edit::Interrupt if matches!(busy, Step::ProbeReview(_)) => {
                                     screen.clear_menu(&ed);
                                     out("\n");
-                                    ed = Editor::default();
+                                    ed = ed.fresh();
                                     let b = std::mem::replace(&mut busy, Step::Idle);
                                     next = Some(self.on_line(b, "n", &tx));
                                 }
                                 Edit::Interrupt if matches!(busy, Step::EditNote(_)) => {
                                     screen.clear_menu(&ed);
                                     out("\n");
-                                    ed = Editor::default();
+                                    ed = ed.fresh();
                                     let b = std::mem::replace(&mut busy, Step::Idle);
                                     busy = self.learn_line(b, "", &tx);
                                 }
@@ -1566,7 +1616,7 @@ impl Repl {
                                         match self.on_line(b, &line, &tx) {
                                             Step::Idle => next = Some(Step::Idle),
                                             s @ (Step::InitAsk(_) | Step::ProbeReview(_)) => {
-                                                ed = Editor::default();
+                                                ed = ed.fresh();
                                                 screen = Screen::default();
                                                 screen.draw(&ed, &[]);
                                                 busy = s;
@@ -1575,6 +1625,8 @@ impl Repl {
                                         }
                                         continue;
                                     }
+                                    ed.remember(&line);
+                                    session::add_history(&line);
                                     match self.submit(&line, &tx) {
                                         Step::Quit => return,
                                         Step::Idle => {
@@ -1690,7 +1742,7 @@ impl Repl {
             if let Some(s) = next {
                 busy = s;
                 if matches!(busy, Step::ProbeReview(_)) && self.tty {
-                    ed = Editor::default();
+                    ed = ed.fresh();
                     screen = Screen::default();
                     screen.draw(&ed, &[]);
                 }
