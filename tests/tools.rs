@@ -1,7 +1,9 @@
 use hurairah::api::Delta;
 use hurairah::json::{self, Json};
 use hurairah::settings::{CommandMode, Switches};
-use hurairah::tools::{self, todo, Call, Calls, Format, Mode, TextCalls};
+use hurairah::tools::{self, command, todo, Call, Calls, Format, Mode, TextCalls};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 fn all_on() -> Switches {
     Switches::default()
@@ -180,4 +182,30 @@ fn todo_list() {
     assert_eq!(todo::lines(&items), ["To-do (1/3 done)", "  ✓ search", "  ✱ compare", "  ○ answer"]);
     assert_eq!(todo::result(&items), "to-do list saved: 3 steps, 2 still open");
     assert!(todo::parse(&json::parse("{}").unwrap()).is_err());
+}
+
+#[test]
+fn command_runs() {
+    let no = AtomicBool::new(false);
+    let r = command::run("echo hi; echo err >&2; exit 3", Duration::from_secs(10), &no).unwrap();
+    assert_eq!(r.output, "hi\nerr\n");
+    assert_eq!(r.code, Some(3));
+    assert!(r.summary().starts_with("exit 3 · "));
+    assert!(r.text().starts_with("exit code 3 after"));
+    // long output: first and last 4 KB
+    let r = command::run("seq 1 100000", Duration::from_secs(20), &no).unwrap();
+    assert!(r.output.starts_with("1\n2\n") && r.output.ends_with("100000\n") && r.output.contains("bytes left out"));
+    assert!(r.output.len() < 9000);
+    // the time limit stops it and what it started
+    let r = command::run("sleep 30 & sleep 30", Duration::from_millis(300), &no).unwrap();
+    assert_eq!(r.code, None);
+    assert!(r.stopped.as_deref().unwrap().starts_with("took over"));
+    assert!(r.secs < 5.0);
+    // Ctrl+C
+    let yes = AtomicBool::new(true);
+    let r = command::run("sleep 30", Duration::from_secs(60), &yes).unwrap();
+    assert_eq!(r.stopped.as_deref(), Some("stopped by the user"));
+    // nothing comes from stdin
+    let r = command::run("cat; echo done", Duration::from_secs(5), &no).unwrap();
+    assert_eq!(r.output, "done\n");
 }

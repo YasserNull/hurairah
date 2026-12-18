@@ -8,6 +8,7 @@
 //           fallback when a server leaves the model's raw call markup in the answer.
 // The chat is stored in the native form; `wire` turns it into the text form when needed.
 
+pub mod command;
 pub mod todo;
 
 use crate::api::Delta;
