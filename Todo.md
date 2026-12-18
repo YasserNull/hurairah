@@ -1,4 +1,33 @@
-# Todo: switchable tools the model calls itself
+# Todo: lessons (@learn, /learn)
+
+Design doc (approved "build with your picks"): https://claude.ai/artifact/CrSazDjzqyKcTt4aQn7qUS
+How it works for the user is in README.md, under Lessons. Engine side: BadPolyStrata branch `jasosa`
+(`terminal/serve/jasosa_api.py`: `/v1/jasosa/trace`, `record`, `check`, `lessons`, and `strata_jasosa` in chat).
+
+## Done (on dev)
+
+- `1620683` settings: `/learn`, `/learn text`, `/learn notes`, on by default.
+- `b298a3c` chat: each reply keeps its thinking and its request (local keys, never sent back).
+- `6a0c9fb` lesson store, log and keyword matching (`src/learn/mod.rs`).
+- `88f7f36` the engine's lesson routes (`src/learn/server.rs`).
+- `aa40fa9` the note, keywords and quote from the model (`src/learn/rewrite.rs`).
+- `aa3eac1` quote to token step (`src/learn/locate.rs`).
+- `204accf` checks: each layer alone, model as judge, regression set (`src/learn/check.rs`).
+- `4ae1c35` @learn review screen, `/learn on|off|list|remove` (`src/learn/flow.rs`, `ui.rs`, `repl.rs`).
+- `0306eaa` text lessons before matching messages.
+- `4ed4863` saved note records sent with chat requests, a line when one fires.
+
+## Left
+
+- Try it on a real model. Everything is tested against a fake server only.
+- The trace rebuilds the reply's tokens from its text unless the engine kept them (`exact` false in the review):
+  a few tokens can differ, so the step can be off by a little.
+- The checks need repeatable greedy runs: run the engine with fixed `STRATA_GPU_EXPERTS`.
+- A reply that called tools has several legs; the record is keyed in the last one, and a note only fires there.
+- After `/resume`, @learn rebuilds the request from the chat, not the exact one that was sent.
+- Research does not use lessons yet (chat only).
+
+# Earlier: switchable tools the model calls itself
 
 Design doc (approved "build with your picks"): https://claude.ai/artifact/2dBgK9Uyj9kVkut1Qjkocf
 How it works for the user is in README.md, under Tools.
