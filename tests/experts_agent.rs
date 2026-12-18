@@ -1,0 +1,108 @@
+// The expert tool through the whole program against a fake server: the model asks for the programmer's
+// instructions itself, they go back as the tool's result, and the answer follows. Also the @experts/ hint.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn http(body: &str, ctype: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", ctype, body.len(), body)
+}
+
+// route: the n-th chat request answers by the script; every chat body is kept
+fn fake(script: fn(usize) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = match s {
+                Ok(s) => s,
+                Err(_) => return,
+            };
+            let mut buf = Vec::new();
+            let mut b = [0u8; 65536];
+            let (path, body) = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                buf.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        break (t.split_whitespace().nth(1).unwrap_or("").to_string(), t[i + 4..].to_string());
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+            };
+            let r = if path.starts_with("/v1/models") {
+                http(r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#, "application/json")
+            } else if path.starts_with("/props") {
+                http("{}", "application/json")
+            } else {
+                let n = {
+                    let mut g = g.lock().unwrap();
+                    g.push(body.clone());
+                    g.len()
+                };
+                http(&script(n), "text/event-stream")
+            };
+            let _ = s.write_all(r.as_bytes());
+        }
+    });
+    (port, got)
+}
+
+fn run(port: u16, lines: &str) -> String {
+    let home = std::env::temp_dir().join(format!("hurairah-experts-{}-{}", std::process::id(), port));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
+        .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .env("HURAIRAH_HOME", &home)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+// the first answer is a call of the expert tool; the second, the answer after its instructions. Each is the
+// whole stream body: its events and the end mark.
+fn script(n: usize) -> String {
+    if n == 1 {
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"e1\",\"type\":\"function\",\"function\":{\"name\":\"expert\",\"arguments\":\"{\\\"name\\\": \\\"programmer\\\"}\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n".to_string()
+    } else {
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Done with git.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
+    }
+}
+
+#[test]
+fn the_model_gets_the_programmer_and_follows_it() {
+    let (port, got) = fake(script);
+    let out = run(port, "write a parser\n");
+    assert!(out.contains("Expert programmer"), "{}", out);
+    assert!(out.contains("Done with git."), "{}", out);
+    let g = got.lock().unwrap();
+    // the second request carries the expert's instructions as the tool's result
+    assert!(g.len() >= 2, "{:?}", g);
+    assert!(g[1].contains("The programmer expert's instructions") && g[1].contains("Use git"), "{}", g[1]);
+}
+
+#[test]
+fn experts_off_takes_the_tool_away() {
+    let (port, got) = fake(script);
+    let out = run(port, "/experts off\nwrite a parser\n");
+    assert!(out.contains("experts off"), "{}", out);
+    let g = got.lock().unwrap();
+    assert!(!g[0].contains(r#""name":"expert""#), "{}", g[0]);
+    let _ = out;
+}

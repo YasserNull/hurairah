@@ -2978,6 +2978,22 @@ impl Repl {
                 continue;
             }
             match name.as_str() {
+                "expert" => {
+                    let want = call.arg("name").unwrap_or_default();
+                    let name = want.trim().to_lowercase();
+                    match crate::experts::text(&name) {
+                        Some(t) => {
+                            self.tool_line(&format!("Expert {} · its instructions for this request", name));
+                            self.add_result(&call, &format!("The {} expert's instructions. Follow them for this request:\n\n{}", name, t));
+                        }
+                        None => {
+                            let names: Vec<&str> = crate::experts::ALL.iter().map(|(n, _)| *n).collect();
+                            self.tool_line(&format!("no expert \"{}\"", cut(&want, 40)));
+                            self.add_result(&call, &format!("there is no expert named \"{}\". The experts are: {}.", want, names.join(", ")));
+                        }
+                    }
+                    continue;
+                }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
                     Ok(items) => {
                         for l in todo::lines(&items) {

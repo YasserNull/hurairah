@@ -16,7 +16,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 5] = ["search", "command", "research", "todo", "jasosa"];
+pub const NAMES: [&str; 6] = ["search", "command", "research", "todo", "jasosa", "expert"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +76,7 @@ fn on(sw: &Switches, name: &str) -> bool {
         "research" => sw.research,
         "todo" => sw.todo,
         "jasosa" => sw.jasosa && sw.jasosa_here,
+        "expert" => sw.experts,
         _ => false,
     }
 }
@@ -85,6 +86,10 @@ pub fn is_on(sw: &Switches, name: &str) -> bool {
 }
 
 fn turn_on(name: &str) -> String {
+    // the experts are one switch: /experts
+    if name == "expert" {
+        return "/experts on".into();
+    }
     format!("/{} on", name)
 }
 
@@ -106,6 +111,10 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         "todo" => (
             "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
+        ),
+        "expert" => (
+            "Get the instructions of a specialist for the kind of task at hand. Call it first when the request is about programming (name programmer), then follow what it returns for this request.",
+            vec![("name", "string", "the expert: programmer")],
         ),
         "jasosa" => (
             "Fix your own answer with note records (jasosa), for a question whose right answer the user gave. Only this tool, in steps: action \"ask\" with prompt (the question) and answer (the right answer) runs you fresh on the question and gives your answer, whether it is right, a trace and your thinking by step. Action \"note\" with trace, step and note puts the note into that thinking at that step, runs again and gives the new answer: the note is one short line of plain English (ASCII) on how to think at that point, never the answer itself or a clue that names it. Find the step where the thinking went wrong and try again with other steps or notes until the answer is right. Then action \"save\" with candidate and keywords (2 to 6 words for this kind of question, comma separated) keeps it as a lesson; the user is asked first.",
@@ -206,12 +215,21 @@ pub fn mentioned(line: &str) -> Vec<&'static str> {
 // the note added to a message that names tools with @: a hint, the message itself stays as written
 pub fn mention_note(line: &str, sw: &Switches) -> Option<String> {
     let names = mentioned(line);
-    if names.is_empty() {
+    let experts = crate::experts::mentioned(line);
+    if names.is_empty() && experts.is_empty() {
         return None;
     }
     let ons: Vec<&str> = names.iter().copied().filter(|n| on(sw, n)).collect();
     let offs: Vec<&str> = names.iter().copied().filter(|n| !on(sw, n)).collect();
     let mut parts = Vec::new();
+    // @experts/<name>: the expert tool, with that name (or the switch's word when it is off)
+    for name in &experts {
+        if sw.experts {
+            parts.push(format!("The user named @experts/{} with @: call the expert tool with name {} for this request.", name, name));
+        } else {
+            parts.push(format!("The user named @experts/{}, but the experts are off: tell them, and that /experts on turns them on.", name));
+        }
+    }
     if !ons.is_empty() {
         let l: Vec<String> = ons.iter().map(|n| format!("the {} tool", n)).collect();
         parts.push(format!("The user named {} with @: call it for this request.", l.join(" and ")));

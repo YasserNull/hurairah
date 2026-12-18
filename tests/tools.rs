@@ -37,10 +37,10 @@ fn only_tools_that_are_on() {
     let names = |sw: &Switches| -> Vec<String> {
         tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&sw), ["search", "command", "research", "todo"]);
+    assert_eq!(names(&sw), ["search", "command", "research", "todo", "expert"]);
     sw.search = false;
     sw.command = CommandMode::Off;
-    assert_eq!(names(&sw), ["research", "todo"]);
+    assert_eq!(names(&sw), ["research", "todo", "expert"]);
     let note = tools::system_note(&sw, Mode::Native);
     assert!(note.contains("search (/search on)"), "{}", note);
     assert!(note.contains("command (/command on)"), "{}", note);
@@ -49,7 +49,7 @@ fn only_tools_that_are_on() {
     let t = tools::system_note(&all_on(), Mode::Text);
     assert!(t.contains("CALL <tool> <JSON arguments>") && t.contains("- search {\"query\": string}"), "{}", t);
     // every tool off: no tools list, only how to turn them on
-    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false, ..Switches::default() };
+    let off = Switches { search: false, command: CommandMode::Off, research: false, todo: false, experts: false, ..Switches::default() };
     assert_eq!(tools::defs(&off), Json::Arr(vec![]));
     assert!(tools::system_note(&off, Mode::Native).starts_with("These tools exist"));
 }
@@ -259,4 +259,33 @@ fn reasoning_stays_here() {
     }
     let cut = tools::wire(&chat, "", Mode::Native, true);
     assert!(cut[2].get("reasoning").is_none());
+}
+
+#[test]
+fn the_expert_tool_is_one_switch_and_names_its_experts() {
+    use hurairah::settings::Switches;
+    let mut sw = all_on();
+    sw.experts = true;
+    let names: Vec<String> = hurairah::tools::defs(&sw).as_arr().unwrap().iter().map(|d| d.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).unwrap().to_string()).collect();
+    assert!(names.contains(&"expert".to_string()), "{:?}", names);
+    sw.experts = false;
+    assert!(!hurairah::tools::is_on(&sw, "expert"));
+    // off: the model is told /experts turns it on (not /expert on)
+    let note = hurairah::tools::system_note(&sw, hurairah::tools::Mode::Native);
+    assert!(note.contains("/experts on") && !note.contains("/expert on"), "{}", note);
+    let _: Switches = sw;
+}
+
+#[test]
+fn a_mention_of_an_expert_is_a_hint_with_or_without_a_tool_word() {
+    use hurairah::settings::Switches;
+    let mut sw = Switches::default();
+    sw.experts = true;
+    let h = hurairah::tools::mention_note("@experts/programmer write a parser", &sw).unwrap();
+    assert!(h.contains("call the expert tool with name programmer"), "{}", h);
+    sw.experts = false;
+    let h = hurairah::tools::mention_note("@experts/programmer write a parser", &sw).unwrap();
+    assert!(h.contains("the experts are off") && h.contains("/experts on"), "{}", h);
+    // a message with no mention gets no note
+    assert!(hurairah::tools::mention_note("just a question", &sw).is_none());
 }

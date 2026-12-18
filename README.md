@@ -94,6 +94,10 @@ The model has four tools and calls them itself when a request needs them; you do
   question, so a command only runs with `/command auto`.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.
 - `todo`: the model's own to-do list for a request with several steps, printed as it changes.
+- `expert` (`/experts on|off`, on by default): the model calls it for a kind of task and gets that expert's
+  instructions back to follow for the request. Now there is one: `programmer` (`include/experts/programmer.txt`):
+  git, timing and input logs, step by step edits, checks of libraries and versions, tests, index.md, Todo.md,
+  Notes.md, and /learn for what it learns. `@experts/programmer` in a message asks for it; `/experts off` takes it away.
 - `jasosa` (only where the engine takes note records, BadPolyStrata with jasosa; `/jasosa on|off`): the model fixes
   its own answer with note records and nothing else. Give it a question and its right answer, e.g.
   `use only @jasosa so that you answer this right: "..." The right answer: ...`. The model then calls, by itself:
