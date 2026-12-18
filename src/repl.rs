@@ -209,6 +209,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
+    all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/advisor", "questions and a better prompt after each prompt", true));
     all.push(item("/jasosa", "toggle @jasosa: the model fixes itself with note records", true));
     // the Repl puts whether notes are on in this line (notes_desc)
@@ -233,6 +234,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
         "/advisor" => (sw.advisor, "the advisor (questions, then a better prompt)"),
         "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
         "/learn" => {
@@ -286,6 +288,7 @@ pub enum Command {
     Todo(Option<bool>),       // None: toggle
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
+    Experts(Option<bool>),    // None: toggle
     Learn(LearnArg),
     Init(crate::init::InitArg),
     Research(ResearchArg),
@@ -341,6 +344,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(m) => Command::Cmd(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        "/experts" => match arg.as_deref().map(on_off) {
+            None => Command::Experts(None),
+            Some(Some(b)) => Command::Experts(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/advisor" => match arg.as_deref().map(on_off) {
             None => Command::Advisor(None),
@@ -1940,6 +1948,12 @@ impl Repl {
                     CommandMode::Auto => "on and automatic: the model runs shell commands here without asking",
                 };
                 out(&format!("{}running commands {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Experts(on) => {
+                self.sw.experts = on.unwrap_or(!self.sw.experts);
+                let what = if self.sw.experts { "on: the model may use the programmer expert, and @experts/programmer works" } else { "off: no experts; the model is not told they exist" };
+                out(&format!("{}experts {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Advisor(on) => {

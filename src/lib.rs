@@ -14,3 +14,4 @@ pub mod learn;
 pub mod project;
 pub mod init;
 pub mod advisor;
+pub mod experts;
