@@ -137,12 +137,15 @@ fn cancelled_before_start() {
 fn props_both_servers() {
     // llama-server
     let p = r#"{"default_generation_settings":{"n_ctx":8192,"params":{}},"modalities":{"vision":false},"build_info":"b9000-abc","chat_template_caps":{"supports_tools":true,"reasoning_effort_levels":["low","medium","high"],"reasoning_effort_rejected":[]}}"#;
-    assert_eq!(parse_props(p), Props { levels: vec!["none".into(), "low".into(), "medium".into(), "high".into()], ctx: Some(8192), vision: false, build: Some("b9000-abc".into()), template: None });
+    assert_eq!(parse_props(p), Props { levels: vec!["none".into(), "low".into(), "medium".into(), "high".into()], ctx: Some(8192), vision: false, build: Some("b9000-abc".into()), template: None, jasosa: None });
     assert_eq!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":["none","high"]}}"#).levels, vec!["none", "high"]);
     // PolyStrata: capability flags only, no levels
     let p = r#"{"default_generation_settings":{"n_ctx":32768},"chat_template_caps":{"supports_tools":true},"modalities":{"vision":true},"build_info":"PolyStrata 0.1.66"}"#;
-    assert_eq!(parse_props(p), Props { levels: vec![], ctx: Some(32768), vision: true, build: Some("PolyStrata 0.1.66".into()), template: None });
+    assert_eq!(parse_props(p), Props { levels: vec![], ctx: Some(32768), vision: true, build: Some("PolyStrata 0.1.66".into()), template: None, jasosa: None });
     assert!(parse_props(r#"{"chat_template_caps":{"reasoning_effort_levels":[]}}"#).levels.is_empty());
+    // BadPolyStrata with jasosa names the model its note records are for
+    assert_eq!(parse_props(r#"{"strata_jasosa":{"model":"00000000deadbeef"}}"#).jasosa.as_deref(), Some("00000000deadbeef"));
+    assert_eq!(parse_props(r#"{"strata_jasosa":{"model":"../x"}}"#).jasosa, None);
     assert_eq!(parse_props("not json"), Props::default());
 }
 

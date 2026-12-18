@@ -144,6 +144,7 @@ pub struct Props {
     pub vision: bool,
     pub build: Option<String>,
     pub template: Option<String>, // the chat template's text: it says how the model writes tool calls
+    pub jasosa: Option<String>,   // BadPolyStrata with jasosa: the loaded model's id for note records (/learn)
 }
 
 pub fn props(ep: &Endpoint) -> Props {
@@ -179,7 +180,13 @@ pub fn parse_props(body: &str) -> Props {
     let vision = v.get("modalities").and_then(|m| m.get("vision")) == Some(&Json::Bool(true));
     let build = v.get("build_info").and_then(|b| b.as_str()).filter(|b| !b.is_empty()).map(|b| b.to_string());
     let template = v.get("chat_template").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(|t| t.to_string());
-    Props { levels, ctx, vision, build, template }
+    let jasosa = v
+        .get("strata_jasosa")
+        .and_then(|j| j.get("model"))
+        .and_then(|m| m.as_str())
+        .filter(|m| m.len() == 16 && m.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|m| m.to_string());
+    Props { levels, ctx, vision, build, template, jasosa }
 }
 
 pub fn chat_request(model: &str, messages: &[Json], effort: Option<&str>) -> Json {

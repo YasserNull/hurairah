@@ -11,6 +11,8 @@
 // A lesson saves only the layers that passed their check. The note is the user's correction in
 // the model's words: it is data, shown as it is, and capped.
 
+pub mod server;
+
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
 use crate::session;
