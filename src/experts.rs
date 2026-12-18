@@ -3,14 +3,19 @@
 // file under include/experts, built into the binary. Adding one is adding a file and a line here.
 
 pub const PROGRAMMER: &str = include_str!("../include/experts/programmer.txt");
+pub const PLANNER: &str = include_str!("../include/experts/planner.txt");
 
 // the experts there are, by name, with what the model reads them for
-pub const ALL: [(&str, &str); 1] = [("programmer", "software: code, builds, tests, libraries, bugs, projects")];
+pub const ALL: [(&str, &str); 2] = [
+    ("programmer", "software: code, builds, tests, libraries, bugs, projects"),
+    ("planner", "a plan first: the goal, its parts, what to research, the order of the work"),
+];
 
 // the instructions of an expert by name; None for a name there is no expert for
 pub fn text(name: &str) -> Option<&'static str> {
     match name {
         "programmer" => Some(PROGRAMMER),
+        "planner" => Some(PLANNER),
         _ => None,
     }
 }
@@ -41,5 +46,6 @@ mod tests {
         }
         assert!(text("nobody").is_none());
         assert!(text("programmer").unwrap().contains("git"));
+        assert!(text("planner").unwrap().contains("checklist"));
     }
 }

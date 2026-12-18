@@ -113,8 +113,8 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
         ),
         "expert" => (
-            "Get the instructions of a specialist for the kind of task at hand. Call it first when the request is about programming (name programmer), then follow what it returns for this request.",
-            vec![("name", "string", "the expert: programmer")],
+            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (a plan first, for a larger request: its parts, research, order of work). An expert may call another one when its part needs it.",
+            vec![("name", "string", "the expert: programmer or planner")],
         ),
         "jasosa" => (
             "Fix your own answer with note records (jasosa), for a question whose right answer the user gave. Only this tool, in steps: action \"ask\" with prompt (the question) and answer (the right answer) runs you fresh on the question and gives your answer, whether it is right, a trace and your thinking by step. Action \"note\" with trace, step and note puts the note into that thinking at that step, runs again and gives the new answer: the note is one short line of plain English (ASCII) on how to think at that point, never the answer itself or a clue that names it. Find the step where the thinking went wrong and try again with other steps or notes until the answer is right. Then action \"save\" with candidate and keywords (2 to 6 words for this kind of question, comma separated) keeps it as a lesson; the user is asked first.",

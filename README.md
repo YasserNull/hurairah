@@ -99,9 +99,9 @@ The model has four tools and calls them itself when a request needs them; you do
   ```` ```diff ```` block `+` lines green and `-` lines red. A line is drawn when it is complete. On, the answer
   goes out as the model wrote it (the marks stay). Pipes always get the text as written.
 - `expert` (`/experts on|off`, on by default): the model calls it for a kind of task and gets that expert's
-  instructions back to follow for the request. Now there is one: `programmer` (`include/experts/programmer.txt`):
+  instructions back to follow for the request. Now there are two: `planner` (`include/experts/planner.txt`: the goal, the parts, what to look up, which experts, the order of the work and a checklist) and `programmer` (`include/experts/programmer.txt`):
   git, timing and input logs, step by step edits, checks of libraries and versions, tests, index.md, Todo.md,
-  Notes.md, and /learn for what it learns. `@experts/programmer` in a message asks for it; `/experts off` takes it away.
+  Notes.md, and /learn for what it learns. `@experts/programmer` or `@experts/planner` in a message asks for it; an expert can call another one; `/experts off` takes it away.
 - `jasosa` (only where the engine takes note records, BadPolyStrata with jasosa; `/jasosa on|off`): the model fixes
   its own answer with note records and nothing else. Give it a question and its right answer, e.g.
   `use only @jasosa so that you answer this right: "..." The right answer: ...`. The model then calls, by itself:

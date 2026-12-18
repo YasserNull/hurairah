@@ -11,7 +11,7 @@ How it works for the user is in README.md, under Projects, Lessons and Topics.
 - `9d8730a` init: `/init` in the REPL, with a review, questions and refresh.
 - `add5b06` init: check the build and test commands before the review.
 - raw: `/raw on|off` (off by default), the answer drawn as markdown (`src/render.rs`). Research's own output is not drawn yet.
-- experts: `/experts on|off` (on by default), the `expert` tool and `@experts/programmer` (`src/experts.rs`, `include/experts/`).
+- experts: `/experts on|off` (on by default), the `expert` tool, `@experts/programmer` and `@experts/planner` (`src/experts.rs`, `include/experts/`).
 - advisor: `/advisor on|off`: questions and a better prompt after each prompt (`src/advisor.rs`, `src/repl/advisor_ui.rs`).
 - repl: the input on a grey band; Left/Right edit; Up/Down history (`~/.hurairah/history`).
 - learn: `@jasosa`, the model fixes its answer by itself with note records (`src/learn/spy.rs`).

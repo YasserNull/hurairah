@@ -106,3 +106,20 @@ fn experts_off_takes_the_tool_away() {
     assert!(!g[0].contains(r#""name":"expert""#), "{}", g[0]);
     let _ = out;
 }
+
+#[test]
+fn the_planner_is_there_and_every_expert_is_named_to_the_model() {
+    use hurairah::experts;
+    for (name, _) in experts::ALL {
+        assert!(experts::text(name).is_some(), "{}", name);
+    }
+    let p = experts::text("planner").unwrap();
+    assert!(p.contains("Do not start building yet") && p.contains("expert tool"), "{}", p);
+    // the expert tool's description names every expert, so the model can call one from another
+    let sw = hurairah::settings::Switches::default();
+    let defs = hurairah::tools::defs(&sw).dump();
+    for (name, _) in experts::ALL {
+        assert!(defs.contains(name), "{} not named in {}", name, defs);
+    }
+    assert_eq!(experts::mentioned("@experts/planner build it").first().map(String::as_str), Some("planner"));
+}
