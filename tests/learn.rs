@@ -104,13 +104,33 @@ fn rewrite_lines() {
             assert_eq!(m.len(), 2);
             assert!(m[1].get("content").and_then(Json::as_str).unwrap().contains("you should have asked"));
             Ok("I think you mean...".into())
-        } else {
+        } else if n == 2 {
             assert_eq!(m.len(), 4);
             Ok("NOTE: Ask first.\nKEYWORDS: gtk, version\nQUOTE: x".into())
+        } else {
+            // the second look: the request, the correction and the note, and SAME keeps the note
+            let u = m[1].get("content").and_then(Json::as_str).unwrap();
+            assert!(u.contains("The request:\nq") && u.contains("you should have asked") && u.contains("The note:\nAsk first.") && u.contains("Keywords: gtk, version"), "{}", u);
+            Ok("SAME".into())
         }
     })
     .unwrap();
-    assert_eq!((n, r.note.as_str()), (2, "Ask first."));
+    assert_eq!((n, r.note.as_str()), (3, "Ask first."));
+    // the second look can widen the note and its keywords; an answer that is no note leaves it as it was
+    let ask = |third: &'static str| {
+        let mut n = 0;
+        move |_m: Vec<Json>| {
+            n += 1;
+            Ok(if n == 1 { "NOTE: Search for Root Winlator tips.\nKEYWORDS: root, winlator\nQUOTE: q".to_string() } else { third.to_string() })
+        }
+    };
+    let r = rewrite::run("q", "", "a", "f", ask("NOTE: Keep every word of the request in the search.\nKEYWORDS: search, request, words")).unwrap();
+    assert_eq!((r.note.as_str(), r.keywords.join(",").as_str(), r.quote.as_deref()), ("Keep every word of the request in the search.", "search,request,words", Some("q")));
+    for bad in ["same", "Same.", "I do not know", "NOTE: only a note", "NOTE: x\nKEYWORDS: one"] {
+        let r = rewrite::run("q", "", "a", "f", ask(bad)).unwrap();
+        assert_eq!(r.note, "Search for Root Winlator tips.", "{}", bad);
+    }
+    assert!(rewrite::parse_general("SAME").is_none() && rewrite::parse_general("NOTE: a rule\nKEYWORDS: aa, bb").is_some());
     let e = rewrite::run("q", "", "a", "f", |_| Ok("no".into())).unwrap_err();
     assert!(e.contains("usable note"), "{}", e);
 }

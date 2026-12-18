@@ -87,6 +87,10 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
                 let k = if body.contains("UNSURE") { r#"{"kind":"topic","sure":false}"# } else if body.contains("rust lifetimes") { r#"{"kind":"topic","sure":true}"# } else { r#"{"kind":"fix","sure":true}"# };
                 return reply("", k, "");
             }
+            if body.contains("You review a lesson you wrote for yourself") {
+                // the second look: a correction that says "broaden" gets a general note
+                return reply("", if body.contains("broaden") { "NOTE: Check the request word by word before searching.\nKEYWORDS: search, request" } else { "SAME" }, "");
+            }
             if body.contains("You turn a user's correction") {
                 // in a project the model is also asked for the lesson's scope
                 let scope = if body.contains("SCOPE: project if") { "\nSCOPE: project" } else { "" };
@@ -372,4 +376,20 @@ fn correction_or_topic() {
     assert!(out.contains("· correction (you said)"), "{}", out);
     let out = run(port, &h, "write GTK code\n@learn UNSURE gtk\nn\n");
     assert!(out.contains("nothing started"), "{}", out);
+}
+
+#[test]
+fn the_note_is_made_general_by_a_second_look() {
+    let (port, seen) = fake(true, true);
+    let h = home("general");
+    let out = run(port, &h, "write GTK code\n@learn +fix broaden: you skipped a word\nn\n");
+    assert!(out.contains("note: Check the request word by word before searching."), "{}", out);
+    assert!(out.contains("keywords: search, request"), "{}", out);
+    assert!(!out.contains("Ask which GTK version"), "{}", out);
+    // the first request asks for a rule about how the work went, not about the subject
+    let first = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("You turn a user's correction")).cloned().unwrap().2;
+    assert!(first.contains("HOW you worked") && first.contains("Do not name the subject"), "{}", first);
+    // and the second look got the request, the correction and the note
+    let second = seen.lock().unwrap().iter().find(|(_, _, b)| b.contains("You review a lesson you wrote")).cloned().unwrap().2;
+    assert!(second.contains("The request:\\nwrite GTK code") && second.contains("The note:\\nAsk which GTK version"), "{}", second);
 }

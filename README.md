@@ -144,8 +144,11 @@ which: `· correction (the model read it so)`.
 
 For a correction hurairah works on the last answer of the chat:
 
-1. The model writes the correction as one short note in its own words (under ~40 tokens), with 2 to 6 keywords
-   and the sentence of its reply where it should have acted differently.
+1. The model writes the correction as one short rule in its own words (under ~40 tokens) about how it worked (what
+   it assumed, skipped or left unchecked), not about the conversation's subject, with 2 to 6 keywords for the kind
+   of task and the sentence of its reply where it should have acted differently. A second look then reads the note
+   against the request and rewrites it as a general rule when it is tied to the subject (the model decides each
+   time; a fact about your own setup may stay in it).
 2. On BadPolyStrata with jasosa, the reply is traced and that sentence is mapped to a token step of its thinking
    (a sentence in the answer, or none found: the end of the thinking). A note record is made at that step.
 3. Each layer is checked alone, at temperature 0: the same question again with only the new record loaded, then

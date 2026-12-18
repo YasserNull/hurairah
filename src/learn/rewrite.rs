@@ -33,8 +33,8 @@ fn head(s: &str, n: usize) -> String {
 }
 
 const SYSTEM: &str = "You turn a user's correction into a lesson for yourself. Answer with exactly three lines and nothing else:\n\
-NOTE: one instruction to yourself, in your own words, in plain English (ASCII only), under 40 tokens. Say what to do next time, with the concrete facts the user gave (versions, names, what to use instead). No quotes, no markdown.\n\
-KEYWORDS: 2 to 6 single words, comma separated, that a future question on this subject would contain (for example a library or tool name). Lower case.\n\
+NOTE: one rule for yourself, in plain English (ASCII only), under 40 tokens. It is about HOW you worked (what you assumed, skipped, searched for, checked or left unchecked), so that it helps on any later request where the same slip could happen, whatever the subject. Do not name the subject of this conversation (its products, people, places, versions or dates). The one exception: a fact the user gave about their own setup that you could not know, which the rule may carry. No quotes, no markdown.\n\
+KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain: words for the kind of task or step where the slip happens, not for this conversation's subject. Lower case.\n\
 QUOTE: one sentence copied exactly, word for word, from your earlier reply (from the thinking if there is one), where you should have acted differently. Copy it; do not change it.";
 
 // In a project, a fourth line: is the lesson true only here, or anywhere?
@@ -64,6 +64,40 @@ pub fn request_in(project: Option<&str>, question: &str, thinking: &str, answer:
     u.push_str(&head(feedback.trim(), MAX_FEEDBACK));
     let system = if project.is_some() { SYSTEM.replace("exactly three lines", "exactly four lines") + SCOPE } else { SYSTEM.to_string() };
     vec![msg("system", &system), msg("user", &u)]
+}
+
+// The second look: a note written right after a correction tends to keep the correction's subject. The
+// model reads its note against the request and says whether it would help on a different subject; if not,
+// it writes the general rule. Nothing about the subject is known here: the model decides each time.
+const GENERALIZE: &str = "You review a lesson you wrote for yourself. A lesson must help on any later request where the same slip could happen, not only on the request it came from. \
+Read the request, the correction and the note. If the note is tied to the request's subject (its products, people, places, versions, dates or topic) and the slip itself could happen on other subjects, rewrite it as the general rule about how to work: what to do or not do, whatever the subject. \
+Keep a specific only when it is a fact about the user's own setup that you could not know otherwise. Answer SAME when the note is already general. Otherwise answer exactly two lines:\n\
+NOTE: the general rule, plain English (ASCII only), under 40 tokens, no quotes, no markdown.\n\
+KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain (the kind of task or step, not this subject). Lower case.";
+
+pub fn generalize_request(question: &str, feedback: &str, note: &str, keywords: &[String]) -> Vec<Json> {
+    let u = format!(
+        "The request:\n{}\n\nThe user's correction:\n{}\n\nThe note:\n{}\nKeywords: {}",
+        head(question, 1500),
+        head(feedback.trim(), MAX_FEEDBACK),
+        note,
+        keywords.join(", ")
+    );
+    vec![msg("system", GENERALIZE), msg("user", &u)]
+}
+
+// SAME, or a text that is not a usable note: None (the note stays as it is)
+pub fn parse_general(text: &str) -> Option<(String, Vec<String>)> {
+    let first = text.trim().lines().next().unwrap_or("").trim().trim_matches(|c: char| !c.is_alphanumeric());
+    if first.get(..4).map(|h| h.eq_ignore_ascii_case("same")).unwrap_or(false) && field(text, "NOTE").is_none() {
+        return None;
+    }
+    let note = clean_note(&field(text, "NOTE")?).ok()?;
+    let keywords = clean_keywords(&[field(text, "KEYWORDS")?]);
+    if keywords.len() < MIN_KEYWORDS {
+        return None;
+    }
+    Some((note, keywords))
 }
 
 pub fn shorter(note: &str, tokens: u64) -> Vec<Json> {
@@ -126,12 +160,18 @@ pub fn run(question: &str, thinking: &str, answer: &str, feedback: &str, ask: im
 pub fn run_in(project: Option<&str>, question: &str, thinking: &str, answer: &str, feedback: &str, mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
     let mut msgs = request_in(project, question, thinking, answer, feedback);
     let first = ask(msgs.clone())?;
-    match parse(&first) {
-        Ok(r) => Ok(r),
+    let mut r = match parse(&first) {
+        Ok(r) => r,
         Err(e) => {
             msgs.push(msg("assistant", &first));
             msgs.push(msg("user", &format!("That did not fit ({}). Answer again with exactly the {}.", e, if project.is_some() { "four lines NOTE:, KEYWORDS:, QUOTE: and SCOPE:" } else { "three lines NOTE:, KEYWORDS: and QUOTE:" })));
-            parse(&ask(msgs)?).map_err(|e2| format!("the model did not write a usable note: {}", e2))
+            parse(&ask(msgs)?).map_err(|e2| format!("the model did not write a usable note: {}", e2))?
         }
+    };
+    // the second look: is the note about how to work, or about this request's subject?
+    if let Some((note, keywords)) = parse_general(&ask(generalize_request(question, feedback, &r.note, &r.keywords))?) {
+        r.note = note;
+        r.keywords = keywords;
     }
+    Ok(r)
 }
