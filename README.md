@@ -94,6 +94,10 @@ The model has four tools and calls them itself when a request needs them; you do
   question, so a command only runs with `/command auto`.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.
 - `todo`: the model's own to-do list for a request with several steps, printed as it changes.
+- `/raw on|off`: off by default, the answer is drawn as markdown in the terminal: ``` fences as a box on a grey
+  ground, `# headings` bold, `**bold**`, `*italic*` and `` `code` `` styled, `- items` as bullets, and in a
+  ```` ```diff ```` block `+` lines green and `-` lines red. A line is drawn when it is complete. On, the answer
+  goes out as the model wrote it (the marks stay). Pipes always get the text as written.
 - `expert` (`/experts on|off`, on by default): the model calls it for a kind of task and gets that expert's
   instructions back to follow for the request. Now there is one: `programmer` (`include/experts/programmer.txt`):
   git, timing and input logs, step by step edits, checks of libraries and versions, tests, index.md, Todo.md,
