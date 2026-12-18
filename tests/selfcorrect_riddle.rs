@@ -317,6 +317,7 @@ fn a_riddle_mistake_is_fixed_by_learn_without_the_gold_answer() {
     let mut first_correct = true;
     let mut judge_log: Vec<String> = vec![];
     let mut attempt = 0;
+    let mut invalid = 0;
     loop {
         attempt += 1;
         s = Session::start(&home, &work, port);
@@ -324,6 +325,15 @@ fn a_riddle_mistake_is_fixed_by_learn_without_the_gold_answer() {
         rep.add(format!("\n## Step 1: Q0 in a fresh session, /learn off (session {})\n{}", attempt, Q0));
         let t = s.ask(Q0);
         rep.add(format!("answer: {}\nthinking: {}", collapse(&t.answer), collapse(&t.thinking)));
+        if t.answer.trim().is_empty() {
+            // the model only thought or searched and wrote no answer: that is no reasoning mistake, so no lesson from it
+            rep.add("no answer text (the model ended on a search or only thought): not a wrong answer, not judged; a new fresh session");
+            invalid += 1;
+            s.end();
+            assert!(invalid < 8, "8 fresh sessions with no answer");
+            attempt -= 1;
+            continue;
+        }
         let (correct, hint) = judge(&srv, Q0, &t.answer, &mut judge_log).expect("the judge");
         rep.add(format!("judge: correct={} hint={:?}", correct, hint));
         tries.push((t.answer, t.thinking, correct, hint));
