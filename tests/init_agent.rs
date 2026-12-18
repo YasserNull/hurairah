@@ -1,0 +1,176 @@
+// /init through the whole program, against a fake server: the scan, the model steps, the review,
+// the questions, and the next chat starting with AGENTS.md and the notes. Lines are piped in.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+fn http(status: &str, ctype: &str, body: &str) -> String {
+    format!("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, ctype, body.len(), body)
+}
+
+fn sse_text(text: &str) -> String {
+    let j = hurairah::json::Json::str(text).dump();
+    let b = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n",
+        j
+    );
+    http("200 OK", "text/event-stream", &b)
+}
+
+fn fake() -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut buf = Vec::new();
+            let mut b = [0u8; 65536];
+            let (method, path, body) = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                buf.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        let mut w = t.split_whitespace();
+                        break (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string(), t[i + 4..].to_string());
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new(), String::new());
+                }
+            };
+            s2.lock().unwrap().push(body.clone());
+            let r = match (method.as_str(), path.as_str()) {
+                ("GET", p) if p.starts_with("/v1/models") => http("200 OK", "application/json", r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#),
+                ("GET", p) if p.starts_with("/props") => http("200 OK", "application/json", r#"{"chat_template":"x"}"#),
+                ("POST", "/v1/chat/completions") => {
+                    if body.contains("Below are some files of the project") {
+                        sse_text(r#"{"parts":[{"path":"src/main.rs","role":"entry point"}],"facts":["main.rs holds main"],"read":["src/main.rs"],"unknowns":["is a GUI planned?"]}"#)
+                    } else if body.contains("Below is one whole file") {
+                        sse_text(r#"{"summary":"a file","facts":["no crates are used"],"commands":[{"cmd":"cargo test","kind":"test","why":"runs the tests"}],"unknowns":[]}"#)
+                    } else if body.contains("Now write what this project needs") {
+                        sse_text(r##"{"agents_md":"# Demo\n\nBuild with `cargo build`, test with `cargo test`.","notes":"main.rs is the entry point.","questions":["Is a GUI planned?","Which Rust version?"],"commands":[]}"##)
+                    } else {
+                        sse_text("hello back")
+                    }
+                }
+                _ => http("404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#),
+            };
+            let _ = s.write_all(r.as_bytes());
+        }
+    });
+    (port, seen)
+}
+
+fn run(port: u16, home: &Path, dir: &Path, lines: &str) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
+        .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .env("HURAIRAH_HOME", home)
+        .env("HOME", home)
+        .env("NO_COLOR", "1")
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+fn setup(name: &str) -> (PathBuf, PathBuf) {
+    let base = std::env::temp_dir().join(format!("hurairah-initagent-{}-{}", std::process::id(), name));
+    let _ = std::fs::remove_dir_all(&base);
+    let (home, proj) = (base.join("home"), base.join("demo"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::create_dir_all(proj.join(".git")).unwrap(); // a root marker; git itself may fail here, then the walk is used
+    std::fs::write(proj.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(proj.join("src/main.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+    (home, proj)
+}
+
+#[test]
+fn init_writes_agents_and_notes_and_the_next_chat_reads_them() {
+    let (port, seen) = fake();
+    let (home, proj) = setup("whole");
+    let out = run(port, &home, &proj, "/init\ny\nNo, terminal only\n\n/new\nhello\n");
+    assert!(out.contains("no AGENTS.md · /init learns it"), "{}", out);
+    assert!(out.contains("AGENTS.md (new)"), "{}", out);
+    assert!(out.contains("Save AGENTS.md and notes? [Y/e/n]"), "{}", out);
+    assert!(out.contains("question 1/2: Is a GUI planned?"), "{}", out);
+    assert!(out.contains("1 answer added to the notes"), "{}", out);
+    let agents = std::fs::read_to_string(proj.join("AGENTS.md")).unwrap();
+    assert!(agents.starts_with(hurairah::init::MARKER));
+    assert!(agents.contains("test with `cargo test`"));
+    let notes = std::fs::read_to_string(proj.join(".hurairah/notes.md")).unwrap();
+    assert!(notes.contains("main.rs is the entry point."));
+    assert!(notes.contains("Is a GUI planned? → No, terminal only"));
+    assert!(!notes.contains("Which Rust version?")); // skipped
+    assert_eq!(std::fs::read_to_string(proj.join(".hurairah/.gitignore")).unwrap(), "*\n");
+    assert!(proj.join(".hurairah/map.jsonl").exists());
+    // the chat after /new starts with the project block
+    let chat = seen.lock().unwrap().iter().rev().find(|b| b.contains("hello")).cloned().unwrap();
+    assert!(chat.contains("# Project\\nRoot: "), "{}", chat);
+    assert!(chat.contains("test with `cargo test`"));
+    assert!(chat.contains("Is a GUI planned? → No, terminal only"));
+    // nothing changed: a second /init says so without asking the model
+    let n = seen.lock().unwrap().len();
+    let out = run(port, &home, &proj, "/init\n");
+    assert!(out.contains("nothing changed since the last /init"), "{}", out);
+    assert!(out.contains("AGENTS.md ~"), "{}", out);
+    assert_eq!(seen.lock().unwrap().len(), n + 2); // only /v1/models and /props
+}
+
+#[test]
+fn a_foreign_agents_md_stays_and_no_writes_nothing() {
+    let (port, _) = fake();
+    let (home, proj) = setup("foreign");
+    std::fs::write(proj.join("AGENTS.md"), "# Mine\nhand written\n").unwrap();
+    let out = run(port, &home, &proj, "/init\nn\n");
+    assert!(out.contains("nothing written"), "{}", out);
+    assert!(!proj.join(".hurairah/notes.md").exists());
+    let out = run(port, &home, &proj, "/init again\ny\n\n\n");
+    assert!(out.contains("yours stays as it is"), "{}", out);
+    assert!(out.contains("- hand written"), "{}", out);
+    assert_eq!(std::fs::read_to_string(proj.join("AGENTS.md")).unwrap(), "# Mine\nhand written\n");
+    assert!(std::fs::read_to_string(proj.join(".hurairah/AGENTS.draft.md")).unwrap().contains("# Demo"));
+    assert!(proj.join(".hurairah/notes.md").exists());
+}
+
+#[test]
+fn e_keeps_drafts_and_apply_writes_them() {
+    let (port, _) = fake();
+    let (home, proj) = setup("drafts");
+    let out = run(port, &home, &proj, "/init\ne\n\n\n");
+    assert!(out.contains("/init apply"), "{}", out);
+    assert!(!proj.join("AGENTS.md").exists());
+    std::fs::write(proj.join(".hurairah/AGENTS.draft.md"), "# Demo, edited\n").unwrap();
+    let out = run(port, &home, &proj, "/init apply\n/init status\n");
+    assert!(out.contains("wrote AGENTS.md"), "{}", out);
+    assert!(out.contains("last /init: "), "{}", out);
+    assert!(std::fs::read_to_string(proj.join("AGENTS.md")).unwrap().contains("# Demo, edited"));
+    assert!(!proj.join(".hurairah/AGENTS.draft.md").exists());
+}
+
+#[test]
+fn off_keeps_the_project_out_of_the_chat() {
+    let (port, seen) = fake();
+    let (home, proj) = setup("off");
+    std::fs::write(proj.join("AGENTS.md"), "# Mine\n").unwrap();
+    let _ = run(port, &home, &proj, "/init off\n/new\nhello\n");
+    let chat = seen.lock().unwrap().iter().rev().find(|b| b.contains("hello")).cloned().unwrap();
+    assert!(!chat.contains("# Project"));
+    let _ = run(port, &home, &proj, "/init on\nhello again\n");
+    let chat = seen.lock().unwrap().iter().rev().find(|b| b.contains("hello again")).cloned().unwrap();
+    assert!(chat.contains("# Project"));
+}

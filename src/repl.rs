@@ -13,6 +13,9 @@ use crate::research::steps::Engine;
 use crate::research::store::{self, now_secs, Store};
 use crate::session;
 use crate::project::{self, Project};
+
+mod init_ui;
+use init_ui::{InitDone, InitPending};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use crate::learn::{self, flow, ui::{self as learn_ui, LearnArg}};
@@ -196,6 +199,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     // the Repl puts whether notes are on in this line (notes_desc)
     all.push(item("/notes", "toggle notes (Notes.md during research)", true));
     all.push(item("/learn", "lessons from your corrections: list, remove, on/off", false));
+    all.push(item("/init", "learn this project: AGENTS.md and notes (again, status, apply, on/off)", true));
     all.push(item("/resume", "go back to a saved chat", false));
     all.push(item("/clear", "clear the screen and start a new chat", true));
     all.push(item("/new", "new chat (the screen stays)", true));
@@ -256,6 +260,7 @@ pub enum Command {
     Cmd(Option<CommandMode>), // None: toggle between off and ask
     Todo(Option<bool>),       // None: toggle
     Learn(LearnArg),
+    Init(crate::init::InitArg),
     Research(ResearchArg),
     Resume(Option<String>), // None: list the saved chats
     Clear,
@@ -312,6 +317,7 @@ pub fn command(line: &str) -> Option<Command> {
         },
         "/research" => Command::Research(research_arg(rest)),
         "/learn" => Command::Learn(learn_ui::learn_arg(rest)),
+        "/init" => Command::Init(crate::init::init_arg(rest)),
         "/resume" => Command::Resume(arg),
         "/clear" => Command::Clear,
         "/new" => Command::New,
@@ -477,6 +483,8 @@ enum Ev {
     ToolEnd(Call, String, String), // a tool that ran on its own thread: the call, what the model gets, the line shown
     LearnSay(String),              // @learn: what it is doing now
     LearnEnd(Box<flow::Input>, Result<flow::Draft, String>),
+    InitSay(String),        // /init: what it is doing now
+    InitEnd(Box<InitDone>),
 }
 
 // @learn running on its own thread
@@ -1011,7 +1019,10 @@ impl Repl {
         if let Some(p) = &self.project {
             self.project = Some(project::load(&p.root));
         }
-        self.project_block = self.project.as_ref().map(|p| p.block()).unwrap_or_default();
+        self.project_block = match &self.project {
+            Some(p) if self.sw.project => p.block(),
+            _ => String::new(),
+        };
         let sys = system_text(SYSTEM, &self.project_block);
         if !sys.is_empty() {
             self.messages.push(msg("system", &sys));
@@ -1218,16 +1229,20 @@ impl Repl {
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
-            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_)) {
+            if !self.tty && matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_)) {
                 if let Some(line) = pending.pop_front() {
                     let b = std::mem::replace(&mut busy, Step::Idle);
-                    busy = self.learn_line(b, &line, &tx);
+                    busy = self.on_line(b, &line, &tx);
                     continue;
                 }
                 if input_closed {
-                    // nobody left to answer: nothing is saved
-                    if let Step::Review(b) | Step::EditNote(b) = std::mem::replace(&mut busy, Step::Idle) {
-                        self.learn_discard(&b.0, "no answer came");
+                    // nobody left to answer: nothing is saved (answers already given are kept)
+                    match std::mem::replace(&mut busy, Step::Idle) {
+                        Step::Review(b) | Step::EditNote(b) => self.learn_discard(&b.0, "no answer came"),
+                        Step::InitAsk(p) => {
+                            self.init_answers(*p);
+                        }
+                        _ => {}
                     }
                     return;
                 }
@@ -1289,7 +1304,7 @@ impl Repl {
                                     }
                                     continue;
                                 }
-                                Step::Learning(l) => {
+                                Step::Learning(l) | Step::Initing(l) => {
                                     if k == Key::CtrlC && !l.cancel.swap(true, Ordering::Relaxed) {
                                         out(&format!("\r\x1b[2K{}· stopping…{}", DIM, RESET));
                                     }
@@ -1297,7 +1312,7 @@ impl Repl {
                                 }
                                 _ => {}
                             }
-                            if let Step::Review(_) = &busy {
+                            if let Step::Review(_) | Step::InitReview(_) = &busy {
                                 let ans = match k {
                                     Key::Cr | Key::Lf => "",
                                     Key::Char('y') | Key::Char('Y') => "y",
@@ -1307,12 +1322,18 @@ impl Repl {
                                 };
                                 out("\n");
                                 let b = std::mem::replace(&mut busy, Step::Idle);
-                                match self.learn_line(b, ans, &tx) {
+                                match self.on_line(b, ans, &tx) {
                                     Step::EditNote(b) => {
                                         ed = Editor { buf: b.0.note.clone(), ..Default::default() };
                                         screen = Screen::default();
                                         screen.draw(&ed, &[]);
                                         busy = Step::EditNote(b);
+                                    }
+                                    Step::InitAsk(p) => {
+                                        ed = Editor::default();
+                                        screen = Screen::default();
+                                        screen.draw(&ed, &[]);
+                                        busy = Step::InitAsk(p);
                                     }
                                     Step::Idle => next = Some(Step::Idle),
                                     s => busy = s,
@@ -1336,6 +1357,14 @@ impl Repl {
                                     let items = self.items(&ed.buf);
                                     screen.draw(&ed, &items);
                                 }
+                                Edit::Interrupt if matches!(busy, Step::InitAsk(_)) => {
+                                    screen.clear_menu(&ed);
+                                    out("\n");
+                                    ed = Editor::default();
+                                    if let Step::InitAsk(p) = std::mem::replace(&mut busy, Step::Idle) {
+                                        next = Some(self.init_answers(*p));
+                                    }
+                                }
                                 Edit::Interrupt if matches!(busy, Step::EditNote(_)) => {
                                     screen.clear_menu(&ed);
                                     out("\n");
@@ -1355,10 +1384,16 @@ impl Repl {
                                     tmp.sel = 0;
                                     screen.draw(&tmp, &[]);
                                     out("\n");
-                                    if let Step::EditNote(_) = &busy {
+                                    if let Step::EditNote(_) | Step::InitAsk(_) = &busy {
                                         let b = std::mem::replace(&mut busy, Step::Idle);
-                                        match self.learn_line(b, &line, &tx) {
+                                        match self.on_line(b, &line, &tx) {
                                             Step::Idle => next = Some(Step::Idle),
+                                            Step::InitAsk(p) => {
+                                                ed = Editor::default();
+                                                screen = Screen::default();
+                                                screen.draw(&ed, &[]);
+                                                busy = Step::InitAsk(p);
+                                            }
                                             s => busy = s,
                                         }
                                         continue;
@@ -1418,6 +1453,16 @@ impl Repl {
                 Ev::LearnSay(say) => {
                     if let Step::Learning(l) = &mut busy {
                         self.learn_say(l, &say);
+                    }
+                }
+                Ev::InitSay(say) => {
+                    if let Step::Initing(l) = &mut busy {
+                        self.learn_say(l, &say);
+                    }
+                }
+                Ev::InitEnd(done) => {
+                    if let Step::Initing(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.init_done(l, *done));
                     }
                 }
                 Ev::LearnEnd(inp, res) => {
@@ -1568,6 +1613,7 @@ impl Repl {
                 self.save_switches();
             }
             Command::Learn(a) => self.learn_command(a),
+            Command::Init(a) => return self.init_command(a, _tx),
             Command::Research(ResearchArg::Text(q)) => {
                 out(&format!("{}/research only turns research on or off now; to research, write: @research {}{}\n", d, q, r));
             }
@@ -1746,6 +1792,19 @@ impl Repl {
                 }
                 Step::Review(Box::new((draft, inp)))
             }
+        }
+    }
+
+    // a typed line while a lesson or /init waits for one
+    fn on_line(&mut self, s: Step, line: &str, tx: &Sender<Ev>) -> Step {
+        match s {
+            // a command while /init asks its questions: the questions end there and the command runs
+            Step::InitAsk(p) if line.trim_start().starts_with('/') => {
+                self.init_answers(*p);
+                self.submit(line, tx)
+            }
+            Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line),
+            other => self.learn_line(other, line, tx),
         }
     }
 
@@ -2591,6 +2650,9 @@ enum Step {
     Learning(Learning),
     Review(Box<(flow::Draft, flow::Input)>),   // a lesson draft, waiting for y, e or n
     EditNote(Box<(flow::Draft, flow::Input)>), // the line being typed is the new note
+    Initing(Learning),             // /init running on its own thread
+    InitReview(Box<InitPending>),  // AGENTS.md and notes, waiting for y, e or n
+    InitAsk(Box<InitPending>),     // the line being typed answers one of /init's questions
     Quit,
 }
 

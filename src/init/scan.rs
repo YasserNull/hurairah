@@ -221,6 +221,10 @@ pub fn scan(root: &Path, old: &[FileInfo]) -> Scan {
     let mut s = Scan::default();
     let mut langs: BTreeMap<String, usize> = BTreeMap::new();
     for path in list(root) {
+        // the model gets AGENTS.md on its own (OLD AGENTS.md), and /init writes it: not part of the map
+        if path == "AGENTS.md" {
+            continue;
+        }
         if is_build_file(&path) {
             s.build_files.push(path.clone());
         }
