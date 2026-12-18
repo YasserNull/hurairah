@@ -207,6 +207,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
+    all.push(item("/advisor", "questions and a better prompt after each prompt", true));
     all.push(item("/jasosa", "toggle @jasosa: the model fixes itself with note records", true));
     // the Repl puts whether notes are on in this line (notes_desc)
     all.push(item("/notes", "toggle notes (Notes.md during research)", true));
@@ -230,6 +231,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/advisor" => (sw.advisor, "the advisor (questions, then a better prompt)"),
         "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
         "/learn" => {
             return Some(if sw.learn {
@@ -281,6 +283,7 @@ pub enum Command {
     Approval(Option<bool>),   // None: toggle
     Todo(Option<bool>),       // None: toggle
     Jasosa(Option<bool>),     // None: toggle
+    Advisor(Option<bool>),    // None: toggle
     Learn(LearnArg),
     Init(crate::init::InitArg),
     Research(ResearchArg),
@@ -336,6 +339,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(m) => Command::Cmd(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        "/advisor" => match arg.as_deref().map(on_off) {
+            None => Command::Advisor(None),
+            Some(Some(b)) => Command::Advisor(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/jasosa" => match arg.as_deref().map(on_off) {
             None => Command::Jasosa(None),
@@ -1878,6 +1886,12 @@ impl Repl {
                     CommandMode::Auto => "on and automatic: the model runs shell commands here without asking",
                 };
                 out(&format!("{}running commands {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Advisor(on) => {
+                self.sw.advisor = on.unwrap_or(!self.sw.advisor);
+                let what = if self.sw.advisor { "on: after each prompt the model asks questions, then rewrites the prompt with your answers; you pick which is sent" } else { "off" };
+                out(&format!("{}advisor {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Jasosa(on) => {

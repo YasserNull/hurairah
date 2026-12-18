@@ -1,0 +1,38 @@
+// the advisor's pure parts: the questions the model writes, and the answers
+use hurairah::advisor::*;
+
+#[test]
+fn questions_are_read_in_the_form_and_bad_ones_dropped() {
+    let t = "Q: Which language?\nA: Rust\nB) Python\nC. Go\n\n**Q: Who reads it?**\nA: me\nB: a team\nD: skipped letter\n\nQ: one option only\nA: x";
+    let qs = parse_questions(t);
+    assert_eq!(qs.len(), 2, "{:?}", qs);
+    assert_eq!((qs[0].text.as_str(), qs[0].options.clone()), ("Which language?", vec!["Rust".to_string(), "Python".into(), "Go".into()]));
+    assert_eq!(qs[1].options, vec!["me", "a team"]); // D is not the next letter
+    assert!(parse_questions("NONE").is_empty());
+    assert!(parse_questions("just words").is_empty());
+    // at most 5 questions, 5 options
+    let many: String = (0..8).map(|i| format!("Q: q{}\nA: a\nB: b\nC: c\nD: d\nE: e\nF: f\n\n", i)).collect();
+    let qs = parse_questions(&many);
+    assert_eq!((qs.len(), qs[0].options.len()), (MAX_QUESTIONS, MAX_OPTIONS));
+}
+
+#[test]
+fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
+    let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a"))));
+    assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
+    assert!(!format!("{:?}", questions_request("x", None)).contains("The chat so far"));
+    let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())]));
+    assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
+}
+
+#[test]
+fn the_rewrite_is_cleaned_and_a_letter_picks_an_option() {
+    assert_eq!(clean_prompt("  \"Write it in Rust.\"  ").as_deref(), Some("Write it in Rust."));
+    assert_eq!(clean_prompt("```\nWrite it.\n```").as_deref(), Some("Write it."));
+    assert_eq!(clean_prompt("  "), None);
+    let q = Question { text: "q".into(), options: vec!["Rust".into(), "Python".into()] };
+    assert_eq!(answer_of(&q, " b "), "Python");
+    assert_eq!(answer_of(&q, "A"), "Rust");
+    assert_eq!(answer_of(&q, "c"), "c"); // no option C: it is the user's own
+    assert_eq!(answer_of(&q, "Go please"), "Go please");
+}

@@ -7,6 +7,7 @@
 //   learn on|off             (/learn and @learn: lessons from the user's corrections)
 //   learn text on|off        (saved lessons as text added to the prompt when their keywords match)
 //   learn notes on|off       (saved lessons as engine note records, given to the server)
+//   advisor on|off           (/advisor: questions and a better prompt after each prompt; off by default)
 //   jasosa on|off            (@jasosa: the model fixes an answer by itself with note records)
 // A missing file, line or value keeps the default: everything on, commands asked.
 
@@ -54,13 +55,14 @@ pub struct Switches {
     pub learn_notes: bool,
     pub project: bool, // /init on|off: the project's AGENTS.md and notes go into the chat
     pub approval: bool, // /approval on: everything that would ask for a yes is approved without asking
+    pub advisor: bool,  // /advisor on: each prompt gets questions and a rewrite before it is sent
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
 }
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false }
     }
 }
 
@@ -100,6 +102,7 @@ impl Switches {
                 "learn" => s.learn = on_off(v).unwrap_or(s.learn),
                 "project" => s.project = on_off(v).unwrap_or(s.project),
                 "approval" => s.approval = on_off(v).unwrap_or(s.approval),
+                "advisor" => s.advisor = on_off(v).unwrap_or(s.advisor),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 _ => {}
             }
@@ -110,7 +113,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -120,7 +123,8 @@ impl Switches {
             w(self.learn_notes),
             w(self.project),
             w(self.approval),
-            w(self.jasosa)
+            w(self.jasosa),
+            w(self.advisor)
         )
     }
 
