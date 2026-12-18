@@ -3,6 +3,7 @@
 //                                   -> {trace, exact, think_end, steps: [{step, part, offset, text}]}
 //   POST /v1/jasosa/record          {trace, step, note, action: note|both, threshold} -> {candidate, note_tokens, bad}
 //   POST /v1/jasosa/check           {candidate, prompts: [{id, prompt}], regress, max_tokens, reasoning_effort}
+//                                   (the server's regression set, then these prompts)
 //                                   -> SSE: {total}, one {id, fired, same, before?, after?} per question,
 //                                      {result: {same, changed, fired, total}}, [DONE]
 //   POST /v1/jasosa/lessons/save    {candidate, id} -> {id}
@@ -173,6 +174,13 @@ pub fn parse_reply(v: &Json) -> Result<Reply, String> {
     }
     parts.extend(split.feed(Delta::Content(text(m, "content"))));
     split.flush(&mut parts);
+    // a tool call is part of what the model did: the judge sees it as a line
+    for c in m.get("tool_calls").and_then(Json::as_arr).unwrap_or(&[]) {
+        let f = c.get("function");
+        let name = f.map(|f| text(f, "name")).unwrap_or_default();
+        let args = f.map(|f| text(f, "arguments")).unwrap_or_default();
+        parts.push(Delta::Content(format!("\n[calls the tool {} with {}]", name, args)));
+    }
     let mut out = Reply::default();
     for d in parts {
         match d {
@@ -243,12 +251,19 @@ pub fn parse_check_event(data: &str) -> Result<Option<CheckEvent>, String> {
 pub fn check(
     ep: &Endpoint,
     candidate: &str,
+    prompts: &[(String, String)],
     effort: Option<&str>,
     max_tokens: u64,
     cancel: Arc<AtomicBool>,
     mut on: impl FnMut(&CheckEvent),
 ) -> Result<CheckEvent, String> {
-    let mut kv = vec![("candidate", Json::str(candidate)), ("regress", Json::Bool(true)), ("max_tokens", Json::Num(max_tokens as f64))];
+    let qs = prompts.iter().map(|(id, p)| Json::obj(vec![("id", Json::str(id)), ("prompt", Json::str(p))])).collect();
+    let mut kv = vec![
+        ("candidate", Json::str(candidate)),
+        ("prompts", Json::Arr(qs)),
+        ("regress", Json::Bool(true)),
+        ("max_tokens", Json::Num(max_tokens as f64)),
+    ];
     if let Some(e) = effort {
         kv.push(("reasoning_effort", Json::str(e)));
     }

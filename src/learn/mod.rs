@@ -14,6 +14,7 @@
 pub mod server;
 pub mod rewrite;
 pub mod locate;
+pub mod check;
 
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
