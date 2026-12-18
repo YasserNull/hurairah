@@ -1,0 +1,5 @@
+Below are some files of the project with their outlines (line number: the line that defines something). Files with no outline are listed by path only.
+- parts: for each file worth a word, "path" and "role": what it is for, in one short line.
+- facts: things a developer must know to work here that these outlines show (structure, entry points, conventions, how parts connect). Short, one per item. None already in KNOWN.
+- read: paths from this batch worth reading in full to understand the project (entry points, core logic, config). At most 4.
+- unknowns: questions these files raise that the code alone will not answer (plans, why something is done a certain way, missing pieces).

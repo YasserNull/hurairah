@@ -1,0 +1,5 @@
+Below is one whole file of the project (or its start, when it is long).
+- summary: what it does, in one or two short lines.
+- facts: things a developer must know from this file: how to build, run or test, conventions, important types or functions and what they do, limits, gotchas. Short, one per item. None already in KNOWN.
+- commands: shell commands this file shows for building, testing, running or checking the project, each with "cmd", "kind" (build, test, run, lint or other) and "why". Only commands the file really shows or that its build system plainly implies.
+- unknowns: questions this file raises that the code alone will not answer.

@@ -1,0 +1,5 @@
+Now write what this project needs from everything in KNOWN.
+- agents_md: the AGENTS.md file for the project root, in Markdown, for people and coding agents who start working here. Sections that fit this project, usually: what it is, layout (folders and their roles), build/test/run commands, conventions, things to watch out for. Short and concrete, every line backed by KNOWN. No invented commands. When OLD AGENTS.md is given, keep what is still true in it and its style.
+- notes: your own private notes for later chats here, at most 1200 characters: the few things you would most need to remember while thinking about a change (where things live, traps, what is unfinished). Plain lines, no headings.
+- questions: up to 5 questions for the user about what the code could not tell you (plans, intent, preferences), most useful first. Each one short and answerable in a line.
+- commands: the build, test, run and lint commands to check, each with "cmd", "kind" and "why". Only ones backed by KNOWN.
