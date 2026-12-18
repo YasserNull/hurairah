@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/experts", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/raw", "/experts", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/experts", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/raw", "/experts", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/experts", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/experts", "/exit"]);
@@ -105,7 +105,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 17);
+    assert_eq!(ed.sel, 18);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -179,12 +179,12 @@ fn switches_file() {
     let d = Switches::parse("");
     assert_eq!(
         d,
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true, raw: false }
     );
     let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\nproject off\napproval on\njasosa off\nadvisor on\n");
     assert_eq!(
         s,
-        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, advisor: true, experts: true }
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, advisor: true, experts: true, raw: false }
     );
     // the two learn layers are apart from the main switch
     let l = Switches::parse("learn notes off\n");
@@ -303,7 +303,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(17));
+    assert_eq!(selected(&m, ed.sel), Some(18));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels
@@ -519,4 +519,14 @@ fn up_and_down_go_through_the_lines_sent_before() {
     // a fresh line keeps the history
     let ed2 = ed.fresh();
     assert_eq!(ed2.hist.len(), 3);
+}
+
+#[test]
+fn raw_is_a_switch_and_its_menu_line_says_what_it_does() {
+    assert_eq!(command("/raw"), Some(Command::Raw(None)));
+    assert_eq!(command("/raw on"), Some(Command::Raw(Some(true))));
+    assert_eq!(command("/raw off"), Some(Command::Raw(Some(false))));
+    assert_eq!(Switches::default().raw, false);
+    assert!(Switches::parse("raw on\n").raw);
+    assert!(Switches::parse("raw on\n").text().contains("raw on"));
 }

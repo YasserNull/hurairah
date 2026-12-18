@@ -209,6 +209,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
+    all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/advisor", "questions and a better prompt after each prompt", true));
     all.push(item("/jasosa", "toggle @jasosa: the model fixes itself with note records", true));
@@ -234,6 +235,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
         "/advisor" => (sw.advisor, "the advisor (questions, then a better prompt)"),
         "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
@@ -289,6 +291,7 @@ pub enum Command {
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
     Experts(Option<bool>),    // None: toggle
+    Raw(Option<bool>),        // None: toggle
     Learn(LearnArg),
     Init(crate::init::InitArg),
     Research(ResearchArg),
@@ -344,6 +347,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(m) => Command::Cmd(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        "/raw" => match arg.as_deref().map(on_off) {
+            None => Command::Raw(None),
+            Some(Some(b)) => Command::Raw(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/experts" => match arg.as_deref().map(on_off) {
             None => Command::Experts(None),
@@ -999,6 +1007,7 @@ struct Answer {
     chunks: u64,                        // thinking and text pieces streamed
     hidden_thinking: bool,              // thinking now, with /thinking off
     live: bool,                         // the live line is on screen
+    md: crate::render::Md,              // the answer's markdown, drawn a line at a time (not with /raw)
     req: Json,                          // the request, as sent
 }
 
@@ -1950,6 +1959,12 @@ impl Repl {
                 out(&format!("{}running commands {}{}\n", d, what, r));
                 self.save_switches();
             }
+            Command::Raw(on) => {
+                self.sw.raw = on.unwrap_or(!self.sw.raw);
+                let what = if self.sw.raw { "on: the answer is shown as the model wrote it" } else { "off: markdown is drawn in colour (code boxes, bold headings, + and - in diffs)" };
+                out(&format!("{}raw {}{}\n", d, what, r));
+                self.save_switches();
+            }
             Command::Experts(on) => {
                 self.sw.experts = on.unwrap_or(!self.sw.experts);
                 let what = if self.sw.experts { "on: the model may use the programmer expert, and @experts/programmer works" } else { "off: no experts; the model is not told they exist" };
@@ -2752,6 +2767,7 @@ impl Repl {
             chunks: 0,
             hidden_thinking: false,
             live: false,
+            md: crate::render::Md::default(),
             req: sent,
         }
     }
@@ -2821,7 +2837,12 @@ impl Repl {
                     out(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
                     a.in_reasoning = false;
                 }
-                out(&t);
+                // the answer drawn as markdown on a terminal; raw, or a pipe, gets the text as it is
+                if self.sw.raw || !self.tty {
+                    out(&t);
+                } else {
+                    out(&a.md.feed(&t));
+                }
                 a.content.push_str(&t);
                 a.any_output = true;
                 a.ends_nl = t.ends_with('\n');
@@ -2854,6 +2875,13 @@ impl Repl {
         }
         if a.in_reasoning {
             out(r);
+        }
+        if !self.sw.raw && self.tty {
+            let rest = a.md.flush();
+            if !rest.is_empty() {
+                out(&rest);
+                a.ends_nl = false;
+            }
         }
         if a.any_output && !a.ends_nl {
             out("\n");
