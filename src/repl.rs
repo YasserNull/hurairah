@@ -1968,15 +1968,13 @@ impl Repl {
             out(&format!("{}no answer in this chat to learn from yet{}\n", d, r));
             return Step::Idle;
         }
-        // The lesson is asked inside the whole chat (the next request's start, so the cache holds). The
-        // last few replies are the ones it may be about: the one the model's quote is in gets checked.
+        // The lesson is asked inside the whole chat (the next request's start, so the cache holds). Any
+        // reply may be the one it is about: the one the model's quote is in gets checked.
         let note = tools::system_note(&self.sw, self.mode);
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort.as_deref(), Some(&defs));
-        let mut idxs: Vec<usize> = (0..self.messages.len()).filter(|&i| self.is_answer(i)).collect();
-        let keep = idxs.len().saturating_sub(3);
-        idxs.drain(..keep);
+        let idxs: Vec<usize> = (0..self.messages.len()).filter(|&i| self.is_answer(i)).collect();
         let targets: Vec<flow::Target> = idxs.iter().map(|&i| self.target_at(i, &note, &defs)).collect();
         let last = targets.last().cloned().unwrap_or_else(|| flow::Target { question: String::new(), thinking: String::new(), answer: String::new(), req: Json::Null });
         let judge_effort = self.judge_effort();

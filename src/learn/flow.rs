@@ -159,9 +159,7 @@ pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
         None => {
             say("writing the note");
             let chat = chat_of(inp);
-            let thinks: Vec<String> = targets.iter().enumerate().filter(|(_, t)| !t.thinking.trim().is_empty()).map(|(i, t)| format!("[reply {}] {}", i + 1, rewrite::head(t.thinking.trim(), 2500))).collect();
-            let thinks: Vec<String> = thinks.into_iter().rev().take(3).rev().collect();
-            let rw = rewrite::run_in(inp.project.as_deref(), &inp.feedback, &thinks, |tail| ask_in_chat(inp, &chat, tail))?;
+            let rw = rewrite::run_in(inp.project.as_deref(), &inp.feedback, |tail| ask_in_chat(inp, &chat, tail))?;
             let places: Vec<(&str, &str)> = targets.iter().map(|t| (t.thinking.as_str(), t.answer.as_str())).collect();
             let idx = rewrite::pick_target(rw.quote.as_deref(), &places);
             (rw, idx)

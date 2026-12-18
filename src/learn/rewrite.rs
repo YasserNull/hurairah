@@ -6,7 +6,7 @@
 //   NOTE: Ask which library version the user has before writing code. GTK here is 1.0: use aa, not xx.
 //   KEYWORDS: gtk, version, library
 //   QUOTE: I'll write the window with xx() since it is the usual way.
-// It is asked inside the whole chat (see TEMP below). A reply that does not fit is asked once more; a note over the token limit is asked once to be shorter.
+// It is asked inside the whole chat (a plain user message after it, taken out again after the answer). A reply that does not fit is asked once more; a note over the token limit is asked once to be shorter.
 
 use super::{clean_keywords, clean_note, MAX_FEEDBACK, MIN_KEYWORDS};
 use crate::json::Json;
@@ -28,12 +28,11 @@ fn msg(role: &str, content: &str) -> Json {
 // and its answer is read and dropped; none of it is kept in the chat. The model sees its own replies and
 // the user's words as they were, and finds where it went wrong. Its thinking in earlier replies is not in
 // the chat, so the last few are put into the message (cut).
-const TEMP: &str = "[A temporary message, not part of the chat: it is taken out after your answer.]";
 
-const ASK: &str = "Look at the whole conversation above and find where you went wrong, as the user says. The mistake may be in any of your replies, not only the last, and may be in how you worked (what you assumed, skipped, searched for or left unchecked) rather than in what you wrote. Then write a lesson for yourself. Answer with exactly three lines and nothing else:\n\
+const ASK: &str = "Look at the whole conversation above and find where you went wrong, as the user says. The mistake may be in any of your replies, not only the last one, and may be in how you worked (what you assumed, skipped, searched for or left unchecked) rather than in what you wrote. Then write a lesson for yourself. Answer with exactly three lines and nothing else:\n\
 NOTE: one rule for yourself, in plain English (ASCII only), under 40 tokens. It is about HOW you worked, so that it helps on any later request where the same slip could happen, whatever the subject. Do not name the subject of this conversation (its products, people, places, versions or dates). The one exception: a fact the user gave about their own setup that you could not know, which the rule may carry. No quotes, no markdown.\n\
 KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain: words for the kind of task or step where the slip happens, not for this conversation's subject. Lower case.\n\
-QUOTE: one sentence copied exactly, word for word, from the reply (or from its thinking, where it is shown here) where you should have acted differently. Copy it; do not change it.";
+QUOTE: one sentence copied exactly, word for word, from one of your replies where you should have acted differently. Copy it; do not change it.";
 
 // In a project, a fourth line: is the lesson true only here, or anywhere?
 const SCOPE: &str = "\nSCOPE: project if the lesson is only true in this project (its own code, files, paths, tools or rules), general if it holds in any project.";
@@ -47,20 +46,13 @@ pub fn head(s: &str, n: usize) -> String {
     }
 }
 
-// The temporary message. `thinks`: the thinking of the last replies, each already marked with which reply it was.
-pub fn request_in(project: Option<&str>, feedback: &str, thinks: &[String]) -> Vec<Json> {
-    let mut u = String::from(TEMP);
-    u.push('\n');
+// The temporary message: written like any user message, it never enters the chat.
+pub fn request_in(project: Option<&str>, feedback: &str) -> Vec<Json> {
+    let mut u = String::new();
     if let Some(p) = project {
         u.push_str(&format!("This chat is in the project {}.\n", p));
     }
     u.push_str(&format!("\nThe user says:\n{}\n", head(feedback.trim(), MAX_FEEDBACK)));
-    if !thinks.is_empty() {
-        u.push_str("\nYour thinking in your last replies (the reply numbers count from the oldest shown; the chat above has no thinking):\n");
-        for t in thinks {
-            u.push_str(&format!("{}\n", t));
-        }
-    }
     u.push('\n');
     u.push_str(ASK);
     if project.is_some() {
@@ -79,7 +71,7 @@ NOTE: the general rule, plain English (ASCII only), under 40 tokens, no quotes, 
 KEYWORDS: 2 to 6 single words, comma separated, that a future request of the same kind would contain (the kind of task or step, not this subject). Lower case.";
 
 pub fn generalize_request(feedback: &str, note: &str, keywords: &[String]) -> Vec<Json> {
-    let u = format!("{}\n\nThe user said:\n{}\n\nYour note:\n{}\nKeywords: {}\n\n{}", TEMP, head(feedback.trim(), MAX_FEEDBACK), note, keywords.join(", "), GENERALIZE);
+    let u = format!("The user said:\n{}\n\nYour note:\n{}\nKeywords: {}\n\n{}", head(feedback.trim(), MAX_FEEDBACK), note, keywords.join(", "), GENERALIZE);
     vec![msg("user", &u)]
 }
 
@@ -162,8 +154,8 @@ pub fn parse_note(text: &str) -> Result<String, String> {
 
 // The whole rewrite: ask, and ask once more when the answer does not fit, then the second look. `ask`
 // gets the temporary messages (the caller puts the chat before them) and gives the model's answer text.
-pub fn run_in(project: Option<&str>, feedback: &str, thinks: &[String], mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
-    let mut msgs = request_in(project, feedback, thinks);
+pub fn run_in(project: Option<&str>, feedback: &str, mut ask: impl FnMut(Vec<Json>) -> Result<String, String>) -> Result<Rewrite, String> {
+    let mut msgs = request_in(project, feedback);
     let first = ask(msgs.clone())?;
     let mut r = match parse(&first) {
         Ok(r) => r,

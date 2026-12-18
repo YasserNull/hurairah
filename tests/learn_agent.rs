@@ -408,7 +408,6 @@ fn the_lesson_is_asked_in_the_whole_chat_and_about_the_reply_it_quotes() {
     // the chat comes first, as it was sent; then the temporary message; it is not kept in the chat
     let (p1, p2, p3) = (ask.find("write GTK code").unwrap(), ask.find("and now qt code").unwrap(), ask.find("Look at the whole conversation above").unwrap());
     assert!(p1 < p2 && p2 < p3, "{}", ask);
-    assert!(ask.contains("[reply 1] The user wants GTK code. I will write it with xx.") && ask.contains("[reply 2]"), "{}", ask);
     let chat2 = g.iter().filter(|(_, p, b)| p == "/v1/chat/completions" && b.contains("\"stream\":true")).count();
     assert_eq!(chat2, 2, "no third chat request: the question is not a chat turn");
 }

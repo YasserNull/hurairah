@@ -98,14 +98,13 @@ fn rewrite_lines() {
     assert_eq!(rewrite::parse_note("NOTE: shorter one").unwrap(), "shorter one");
     // a reply that does not fit is asked once more, with what was wrong
     let mut n = 0;
-    let thinks = vec!["[reply 1] I will write it with xx.".to_string()];
-    let r = rewrite::run_in(None, "you should have asked", &thinks, |m| {
+    let r = rewrite::run_in(None, "you should have asked", |m| {
         n += 1;
         if n == 1 {
             // one temporary message: the user's words, the thinking, and what to answer
             assert_eq!(m.len(), 1);
             let u = m[0].get("content").and_then(Json::as_str).unwrap();
-            assert!(u.contains("not part of the chat") && u.contains("The user says:\nyou should have asked") && u.contains("[reply 1] I will write it with xx.") && u.contains("QUOTE:"), "{}", u);
+            assert!(u.contains("The user says:\nyou should have asked") && u.contains("QUOTE:") && !u.contains("temporary"), "{}", u);
             assert!(!u.contains("SCOPE:"));
             Ok("I think you mean...".into())
         } else if n == 2 {
@@ -121,7 +120,7 @@ fn rewrite_lines() {
     .unwrap();
     assert_eq!((n, r.note.as_str()), (3, "Ask first."));
     // in a project the message also asks for the scope
-    let m = rewrite::request_in(Some("demo"), "f", &[]);
+    let m = rewrite::request_in(Some("demo"), "f");
     assert!(m[0].get("content").and_then(Json::as_str).unwrap().contains("This chat is in the project demo") && m[0].get("content").and_then(Json::as_str).unwrap().contains("SCOPE: project if"));
     // the second look can widen the note and its keywords; an answer that is no note leaves it as it was
     let ask = |third: &'static str| {
@@ -131,13 +130,13 @@ fn rewrite_lines() {
             Ok(if n == 1 { "NOTE: Search for Root Winlator tips.\nKEYWORDS: root, winlator\nQUOTE: q".to_string() } else { third.to_string() })
         }
     };
-    let r = rewrite::run_in(None, "f", &[], ask("NOTE: Keep every word of the request in the search.\nKEYWORDS: search, request, words")).unwrap();
+    let r = rewrite::run_in(None, "f", ask("NOTE: Keep every word of the request in the search.\nKEYWORDS: search, request, words")).unwrap();
     assert_eq!((r.note.as_str(), r.keywords.join(",").as_str(), r.quote.as_deref()), ("Keep every word of the request in the search.", "search,request,words", Some("q")));
     for bad in ["same", "Same.", "I do not know", "NOTE: only a note", "NOTE: x\nKEYWORDS: one"] {
-        let r = rewrite::run_in(None, "f", &[], ask(bad)).unwrap();
+        let r = rewrite::run_in(None, "f", ask(bad)).unwrap();
         assert_eq!(r.note, "Search for Root Winlator tips.", "{}", bad);
     }
-    let e = rewrite::run_in(None, "f", &[], |_| Ok("no".into())).unwrap_err();
+    let e = rewrite::run_in(None, "f", |_| Ok("no".into())).unwrap_err();
     assert!(e.contains("usable note"), "{}", e);
     // the reply the quote is from: the latest that has it, in its thinking or its text; else the last
     let places = [("I will search for a year.", "Answer one."), ("Let me think.", "Answer two."), ("other", "other")];
@@ -247,10 +246,10 @@ fn project_lessons_have_their_own_names() {
 #[test]
 fn in_a_project_the_rewrite_asks_for_the_scope() {
     use hurairah::learn::rewrite;
-    let m = rewrite::request_in(Some("app"), "f", &[]);
+    let m = rewrite::request_in(Some("app"), "f");
     let all = format!("{:?}", m);
     assert!(all.contains("SCOPE: project if") && all.contains("in the project app"), "{}", all);
-    let plain = format!("{:?}", rewrite::request_in(None, "f", &[]));
+    let plain = format!("{:?}", rewrite::request_in(None, "f"));
     assert!(!plain.contains("SCOPE:"), "{}", plain);
     let r = rewrite::parse("NOTE: n\nKEYWORDS: a, b\nSCOPE: project\n").unwrap();
     assert_eq!(r.project, Some(true));

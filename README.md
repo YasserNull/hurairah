@@ -142,10 +142,11 @@ When an answer goes wrong, say what was wrong after `@learn`, as long as you lik
 question and answer and your text, and when it is not sure you pick: `[c correction · t topic]`. A dim line says
 which: `· correction (the model read it so)`.
 
-For a correction hurairah asks inside the whole chat: it adds one temporary user message after the chat (your words,
-the thinking of the last 3 replies, what to answer), takes the model's answer and removes the message, so the chat and
-its server cache are unchanged. The model finds the reply where it went wrong (its quote picks which of the last 3
-replies the lesson is traced and saved against; else the last):
+For a correction hurairah asks inside the whole chat, as if you had sent one more ordinary message: the chat goes
+out exactly as it is, then one user message (your words, and a request to say where it went wrong and write a rule).
+The model's answer is kept and the message is dropped, so the chat and its server cache are as before. The model
+finds the reply where it went wrong, in any part of the chat; its quote picks which reply the lesson is traced and
+saved against (else the last):
 
 1. The model writes the correction as one short rule in its own words (under ~40 tokens) about how it worked (what
    it assumed, skipped or left unchecked), not about the conversation's subject, with 2 to 6 keywords for the kind
