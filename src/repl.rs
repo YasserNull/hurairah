@@ -2997,12 +2997,13 @@ impl Repl {
                 }
                 let mut fired: Vec<&String> = Vec::new();
                 let (lessons, root) = if stats.notes.is_empty() { (vec![], None) } else { (self.lessons_all(), self.project_root()) };
-                for rec in &stats.notes {
+                for (i, rec) in stats.notes.iter().enumerate() {
                     if !fired.contains(&rec) {
                         fired.push(rec);
+                        let at = stats.note_steps.get(i).copied().flatten().map(|s| format!(" (step {})", s)).unwrap_or_default();
                         // the server names the record; the user knows the lesson (P1 for "a1b2c3d4-P1")
                         let id = lessons.iter().find(|l| l.record.as_ref().map(|x| &x.id == rec).unwrap_or(false)).map(|l| l.id.clone()).unwrap_or_else(|| rec.clone());
-                        out(&format!("{}· Note {} went into the thinking{}\n", dim, id, r));
+                        out(&format!("{}· Note {} went into the thinking{}{}\n", dim, id, at, r));
                         learn::log(&learn::dir_of(&id, root.as_deref()), "used", vec![("id", Json::str(&id)), ("layer", Json::str("note"))]);
                     }
                 }

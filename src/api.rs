@@ -37,6 +37,7 @@ pub struct Stats {
     pub write_ms: Option<f64>,     // time spent writing them
     pub write_per_s: Option<f64>,  // writing speed, tokens per second
     pub notes: Vec<String>,        // BadPolyStrata: the saved lessons whose note went into the thinking
+    pub note_steps: Vec<Option<u64>>, // the step each of them went in at, in the same order as `notes`
 }
 
 impl Stats {
@@ -279,13 +280,26 @@ pub fn parse_stats(v: &Json) -> Stats {
         tokens: num(u, "completion_tokens").or_else(|| num(t, "predicted_n")).map(|n| n as u64),
         write_ms: num(t, "predicted_ms"),
         write_per_s: num(t, "predicted_per_second").filter(|n| *n > 0.0),
-        notes: v
-            .get("strata_jasosa")
-            .and_then(|j| j.get("notes"))
-            .and_then(|n| n.as_arr())
-            .map(|a| a.iter().filter_map(|n| n.get("lesson").and_then(|x| x.as_str()).map(|x| x.to_string())).collect())
-            .unwrap_or_default(),
+        notes: jasosa_notes(&v).into_iter().map(|(id, _)| id).collect(),
+        note_steps: jasosa_notes(&v).into_iter().map(|(_, step)| step).collect(),
     }
+}
+
+// the saved lessons whose note went into the thinking on this reply: (lesson id, step)
+fn jasosa_notes(v: &Json) -> Vec<(String, Option<u64>)> {
+    v.get("strata_jasosa")
+        .and_then(|j| j.get("notes"))
+        .and_then(|n| n.as_arr())
+        .map(|a| {
+            a.iter()
+                .filter_map(|n| {
+                    let id = n.get("lesson").and_then(|x| x.as_str())?.to_string();
+                    let step = n.get("step").and_then(|x| x.as_f64()).filter(|s| *s >= 0.0).map(|s| s as u64);
+                    Some((id, step))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
