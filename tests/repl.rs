@@ -383,3 +383,33 @@ fn notes_toggle() {
     assert_eq!(texts(&menu("/notes o", &levels(), None, true)), vec!["/notes on", "/notes off"]);
     assert!(notes_desc(true).contains("on") && notes_desc(false).contains("off"));
 }
+
+#[test]
+fn project_block_goes_after_the_system_text() {
+    use hurairah::repl::{saved_project_block, system_text};
+    assert_eq!(system_text("be short", ""), "be short");
+    assert_eq!(system_text("", "# Project\nRoot: /x"), "# Project\nRoot: /x");
+    let s = system_text("be short\n", "# Project\nRoot: /x\n\n## Notes\nuse make");
+    assert_eq!(s, "be short\n\n# Project\nRoot: /x\n\n## Notes\nuse make");
+    assert_eq!(saved_project_block(&s).unwrap(), "# Project\nRoot: /x\n\n## Notes\nuse make");
+    assert_eq!(saved_project_block("# Project\nRoot: /y").unwrap(), "# Project\nRoot: /y");
+    assert_eq!(saved_project_block("be short"), None);
+}
+
+#[test]
+fn the_banner_line_says_what_the_project_gave() {
+    use hurairah::project::Project;
+    use hurairah::repl::project_line;
+    let mut p = Project {
+        root: "/code/x".into(),
+        id: String::new(),
+        agents: None,
+        agents_cut: false,
+        notes: String::new(),
+        notes_cut: false,
+    };
+    assert_eq!(project_line(&p), "project /code/x · no AGENTS.md · /init learns it");
+    p.agents = Some(("AGENTS.md".into(), "a".repeat(400)));
+    p.notes = "n".repeat(40);
+    assert_eq!(project_line(&p), "project /code/x · AGENTS.md ~100 tokens · notes ~10 tokens");
+}

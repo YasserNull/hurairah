@@ -12,6 +12,7 @@ use crate::research::run::{Config, Event, Outcome, RealWeb, Run};
 use crate::research::steps::Engine;
 use crate::research::store::{self, now_secs, Store};
 use crate::session;
+use crate::project::{self, Project};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use crate::learn::{self, flow, ui::{self as learn_ui, LearnArg}};
@@ -672,6 +673,46 @@ pub struct Repl {
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
+    project: Option<Project>, // the project hurairah runs in: AGENTS.md and notes go into the system message
+    project_block: String,    // what this chat's system message got from it; fixed for the chat (cache)
+}
+
+// The system message: include/system.txt, then the project block. The block stays the same for the
+// whole chat, so the start of every request is the same and the server's cache keeps it.
+pub fn system_text(sys: &str, project_block: &str) -> String {
+    let (s, b) = (sys.trim(), project_block.trim());
+    match (s.is_empty(), b.is_empty()) {
+        (_, true) => s.to_string(),
+        (true, false) => b.to_string(),
+        (false, false) => format!("{}\n\n{}", s, b),
+    }
+}
+
+// the project part of a saved chat's system message, so /resume keeps what the chat started with
+pub fn saved_project_block(system: &str) -> Option<String> {
+    let i = if system.starts_with("# Project\nRoot: ") { 0 } else { system.find("\n\n# Project\nRoot: ")? + 2 };
+    Some(system[i..].trim().to_string())
+}
+
+// rough tokens: about four characters each
+fn approx_tokens(text: &str) -> usize {
+    (text.chars().count() + 3) / 4
+}
+
+// under the banner: "project ~/code/x · AGENTS.md ~900 tokens · notes ~120 tokens", or how to start
+pub fn project_line(p: &Project) -> String {
+    let mut parts = vec![format!("project {}", p.root.display())];
+    match &p.agents {
+        Some((name, text)) => parts.push(format!("{} ~{} tokens{}", name, approx_tokens(text), if p.agents_cut { " (cut)" } else { "" })),
+        None => parts.push("no AGENTS.md".into()),
+    }
+    if !p.notes.is_empty() {
+        parts.push(format!("notes ~{} tokens", approx_tokens(&p.notes)));
+    }
+    if !p.has_context() {
+        parts.push("/init learns it".into());
+    }
+    parts.join(" · ")
 }
 
 fn msg(role: &str, content: &str) -> Json {
@@ -921,6 +962,8 @@ impl Repl {
             prompt_used: 0,
             last_req: None,
             jasosa: None,
+            project: None,
+            project_block: String::new(),
         };
         r.reset();
         r
@@ -936,6 +979,13 @@ impl Repl {
     // /props says whether the server takes note records (BadPolyStrata jasosa)
     pub fn jasosa(mut self, model: Option<String>) -> Repl {
         self.jasosa = model;
+        self
+    }
+
+    // the project of the folder hurairah started in (main passes project::here())
+    pub fn project(mut self, p: Option<Project>) -> Repl {
+        self.project = p;
+        self.reset();
         self
     }
 
@@ -957,9 +1007,14 @@ impl Repl {
         self.created = now_secs();
         self.chats = None;
         self.messages.clear();
-        let sys = SYSTEM.trim();
+        // read again: /init during the last chat counts from this one
+        if let Some(p) = &self.project {
+            self.project = Some(project::load(&p.root));
+        }
+        self.project_block = self.project.as_ref().map(|p| p.block()).unwrap_or_default();
+        let sys = system_text(SYSTEM, &self.project_block);
         if !sys.is_empty() {
-            self.messages.push(msg("system", sys));
+            self.messages.push(msg("system", &sys));
         }
     }
 
@@ -1050,8 +1105,18 @@ impl Repl {
                 return;
             }
         };
-        // the saved turns under today's system prompt
+        // the saved turns under today's system prompt, with the project part the chat started with
         self.reset();
+        let saved_sys = c.messages.first().filter(|m| m.get("role").and_then(Json::as_str) == Some("system")).and_then(|m| m.get("content")).and_then(Json::as_str).unwrap_or("");
+        let block = saved_project_block(saved_sys).unwrap_or_default();
+        if block != self.project_block {
+            self.project_block = block;
+            let sys = system_text(SYSTEM, &self.project_block);
+            self.messages.retain(|m| m.get("role").and_then(Json::as_str) != Some("system"));
+            if !sys.is_empty() {
+                self.messages.insert(0, msg("system", &sys));
+            }
+        }
         self.messages.extend(c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).cloned());
         self.chat = Some(c.file.clone());
         self.created = c.created;
@@ -1119,6 +1184,9 @@ impl Repl {
         }
         if !info.is_empty() {
             out(&format!("{}{}{}\n", d, info.join(" · "), r));
+        }
+        if let Some(p) = &self.project {
+            out(&format!("{}{}{}\n", d, project_line(p), r));
         }
         if self.tty {
             out(&format!("{}type / for commands, ctrl+c stops an answer or a research, ctrl+d quits{}\n\n", d, r));
