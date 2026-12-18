@@ -83,3 +83,34 @@ fn text_lessons_match_whole_keywords() {
     let small: Vec<Lesson> = (0..5).map(|i| lesson(&format!("L{}", i), "short", &["gtk"], i)).collect();
     assert_eq!(learn::pick(&small, "gtk").len(), 3);
 }
+
+#[test]
+fn rewrite_lines() {
+    use hurairah::learn::rewrite;
+    let r = rewrite::parse("Sure.\n**NOTE:** Ask the GTK version first; GTK 1.0 has no xx, use aa.\n- KEYWORDS: GTK, Version, gui\nQUOTE: \"I'll call xx() to make the window.\"\n").unwrap();
+    assert_eq!(r.note, "Ask the GTK version first; GTK 1.0 has no xx, use aa.");
+    assert_eq!(r.keywords, vec!["gtk", "version", "gui"]);
+    assert_eq!(r.quote.as_deref(), Some("I'll call xx() to make the window."));
+    assert!(rewrite::parse("NOTE: x\nKEYWORDS: gtk").is_err(), "two keywords at least");
+    assert!(rewrite::parse("KEYWORDS: a, b").is_err());
+    assert_eq!(rewrite::parse("NOTE: n\nKEYWORDS: a b\n").unwrap().quote, None);
+    assert!(rewrite::parse("ملاحظة: x").is_err());
+    assert_eq!(rewrite::parse_note("NOTE: shorter one").unwrap(), "shorter one");
+    // a reply that does not fit is asked once more, with what was wrong
+    let mut n = 0;
+    let r = rewrite::run("q", "think", "ans", "you should have asked", |m| {
+        n += 1;
+        if n == 1 {
+            assert_eq!(m.len(), 2);
+            assert!(m[1].get("content").and_then(Json::as_str).unwrap().contains("you should have asked"));
+            Ok("I think you mean...".into())
+        } else {
+            assert_eq!(m.len(), 4);
+            Ok("NOTE: Ask first.\nKEYWORDS: gtk, version\nQUOTE: x".into())
+        }
+    })
+    .unwrap();
+    assert_eq!((n, r.note.as_str()), (2, "Ask first."));
+    let e = rewrite::run("q", "", "a", "f", |_| Ok("no".into())).unwrap_err();
+    assert!(e.contains("usable note"), "{}", e);
+}

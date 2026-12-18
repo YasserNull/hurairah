@@ -12,6 +12,7 @@
 // the model's words: it is data, shown as it is, and capped.
 
 pub mod server;
+pub mod rewrite;
 
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
