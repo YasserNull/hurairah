@@ -1,4 +1,32 @@
-# Todo: lessons (@learn, /learn)
+# Todo: projects, /init and topics
+
+How it works for the user is in README.md, under Projects, Lessons and Topics.
+
+## Done (on dev)
+
+- `20adbd7` project: the root, `.hurairah/` and what the chat reads from it (`src/project.rs`).
+- `320ea0f` repl: the project's `AGENTS.md` and notes in the system message.
+- `60c9a7a` init: scan a project by code into `.hurairah/map.jsonl`.
+- `0705f42` init: the model reads the project and drafts `AGENTS.md` and notes.
+- `9d8730a` init: `/init` in the REPL, with a review, questions and refresh.
+- `add5b06` init: check the build and test commands before the review.
+- `b48af74` learn: lessons kept for one project (P1...), and the chat names its records.
+- `ac94792` init: project lessons from `/init` questions (`src/init/probe.rs`); saving moved to `learn::flow::keep`.
+- `c618068` learn: correction or topic (`src/learn/kind.rs`).
+- `6045ba3` research: learn mode for topics (`src/research/topic.rs`, `src/repl/topic_ui.rs`).
+
+## Left
+
+- Try all of it on a real model. Everything is tested against fake servers only.
+- Topics: tested with a fake model and a fake outside world (`tests/research_topic.rs`) and through the program with
+  a fake server whose search finds nothing (`tests/topic_agent.rs`); a real round on the web is untried.
+- Topic test programs run with `sh -c` from their folder; the command and paths are checked, but there is no
+  sandbox: a program can still do what its code does. `/command ask` is the safe setting.
+- Topics live per place (a project's, else the home's): a topic learned outside a project is not used inside one.
+- A topic's quiz lessons are reviewed at the end of a run only; drafts of a run that crashed stay in `drafts.jsonl`.
+- Project lessons ask each question without `AGENTS.md` but with the notes, so facts that are in the notes pass.
+
+# Earlier: lessons (@learn, /learn)
 
 Design doc (approved "build with your picks"): https://claude.ai/artifact/CrSazDjzqyKcTt4aQn7qUS
 How it works for the user is in README.md, under Lessons. Engine side: BadPolyStrata branch `jasosa`
@@ -25,7 +53,7 @@ How it works for the user is in README.md, under Lessons. Engine side: BadPolySt
 - The checks need repeatable greedy runs: run the engine with fixed `STRATA_GPU_EXPERTS`.
 - A reply that called tools has several legs; the record is keyed in the last one, and a note only fires there.
 - After `/resume`, @learn rebuilds the request from the chat, not the exact one that was sent.
-- Research does not use lessons yet (chat only).
+- Research does not use lessons yet (chat only); research and topics get the project's notes.
 
 # Earlier: switchable tools the model calls itself
 

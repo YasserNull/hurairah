@@ -44,8 +44,10 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
-- `/learn`: lessons from your corrections (`/learn on|off`, `/learn list`, `/learn remove L3`,
-  `/learn text on|off`, `/learn notes on|off`). See Lessons below.
+- `/learn`: lessons from your corrections and topics learned in depth (`/learn on|off`, `/learn list`,
+  `/learn remove L3`, `/learn remove T1`, `/learn text on|off`, `/learn notes on|off`). See Lessons and Topics below.
+- `/init`: learn the project hurairah runs in and write its `AGENTS.md` and notes (`/init again`, `/init status`,
+  `/init apply`, `/init on|off`). See Projects below.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
   `$HURAIRAH_HOME/sessions/`).
@@ -87,6 +89,42 @@ chat switches to the text form.
 When the server sends the answer inside the thinking (a template whose end-of-thinking mark it does not know),
 the text after `</think>` is shown as the answer, and a reply that came only as thinking is used as the answer.
 
+## Projects (/init)
+
+hurairah runs in a project: the nearest folder above the one it started in that has `.git`, else that folder
+(`$HOME` and `/` are never a project). Everything it keeps about a project is in `<root>/.hurairah/`, which git
+ignores by its own `.gitignore`. A chat in a project starts with the project in its system message: the root,
+`AGENTS.md` (or `CLAUDE.md`, cut to 6000 characters) and `.hurairah/notes.md` (at most 1200), the same for the whole
+chat so the server's prompt cache keeps it. The banner says what it has:
+`project ~/code/x · AGENTS.md ~900 tokens · notes ~120 tokens`, or `/init learns it`.
+
+`/init` learns the project, on its own thread (Ctrl+C stops it and keeps what was learned):
+
+1. A scan by code, no model: the files (`git ls-files`, else a walk that skips `target/`, `node_modules/`...),
+   their language, size, hash and an outline of the lines that define things, in `.hurairah/map.jsonl`.
+2. The model reads the outlines a few files at a time, then up to 20 whole files (README and build files first),
+   and drafts `AGENTS.md`, notes, up to 5 questions for you and the build and test commands it found. What it
+   learns is kept in `.hurairah/knowledge.json` after every step; a later `/init` reads only what changed.
+3. Up to three build, test and lint commands are run in the root by the `/command` rules (off runs none, ask asks
+   before each, 5 minutes each; commands that change things outside a build are never offered). The results go at
+   the end of the notes: `` `cargo test` works (exit 0, 3.2s) ``.
+4. A review shows `AGENTS.md` (whole when new, as a diff when it changes) and the notes:
+   `Save AGENTS.md and notes? [Y/e/n]`. `y` writes them, `e` keeps both as drafts in `.hurairah/` to edit
+   (`/init apply` writes them), `n` writes nothing. An `AGENTS.md` hurairah did not write is never replaced: the draft
+   goes to `.hurairah/AGENTS.draft.md`.
+5. The questions the code could not answer, one at a time; answers go at the end of the notes (Enter skips one,
+   Ctrl+C or a `/command` stops asking).
+6. With `/learn on`, project lessons: the model writes up to 8 short questions that `AGENTS.md` and the notes
+   answer, each with the fact that answers it. Each is asked as a normal chat request without `AGENTS.md` (the root
+   and the notes only, at the chat's thinking level), and the model, thinking off, judges the answer against the
+   fact. Each wrong answer goes through `@learn` as if you had corrected it with the fact, kept for this project.
+   One review lists the drafts (note, keywords, question and fact, each check's result):
+   `Save as this project's lessons? [Y all · numbers like 1 3 · n none]`. Ctrl+C stops it and keeps what is done.
+
+`/init again` starts over, `/init status` shows the last run and what changed since, `/init on|off` keeps the
+project out of chats (kept with the other switches). A chat with no question yet takes the new files at once;
+otherwise from the next chat (`/new`).
+
 ## Lessons (@learn)
 
 When an answer goes wrong, say what was wrong after `@learn`, as long as you like:
@@ -95,7 +133,12 @@ When an answer goes wrong, say what was wrong after `@learn`, as long as you lik
 @learn you should have asked my GTK version first; I have 1.0, xx does not exist there, use aa
 ```
 
-hurairah then works on the last answer of the chat:
+`@learn` takes a correction or a topic to learn (see Topics). The first rule that applies decides: `+fix` or
+`+topic` in the message; no answer in the chat yet means a topic; otherwise the model (thinking off) reads the last
+question and answer and your text, and when it is not sure you pick: `[c correction · t topic]`. A dim line says
+which: `· correction (the model read it so)`.
+
+For a correction hurairah works on the last answer of the chat:
 
 1. The model writes the correction as one short note in its own words (under ~40 tokens), with 2 to 6 keywords
    and the sentence of its reply where it should have acted differently.
@@ -124,6 +167,45 @@ Saved lessons are used in two ways, each with its own switch:
 `/learn off` turns all of it off (and `@learn` says so). Lessons are in `~/.hurairah/lessons/lessons.json`, with a
 log of what was learned, used, refused or removed in `log.jsonl`. Note text is stored as data, at most 240
 characters, plain text with no chat-template markers. `/learn remove L3` removes the record on the server too.
+
+In a project the model also says whether a lesson is true only there; the review shows where it will be kept and
+`p` switches it. A project's lessons are `P1`, `P2`... in `<project>/.hurairah/lessons/` and are used only there. On
+the server their records are named with the project's id (`a1b2c3d4-P1`), and each chat request names the records
+it may use (the general ones and this project's), so another project's lessons never fire.
+
+## Topics (@learn +topic)
+
+`@learn +topic tokio` (or a topic the model recognizes as one) learns it in depth, in rounds, with the deep research
+below. It needs `/research on`; with research off it says so and does not start.
+
+Each round:
+
+1. The model plans subtopics, least known first; up to 3 a round.
+2. Each one is a research run, with exact quotes and their sources.
+3. The model turns the notes into claims, and code marks each one: `verified` (two or more sites agree, or a test
+   program passed), `sourced` (two or more quotes from one site), `single` (one quote) or `contradicted` (sources
+   disagree, or the test program failed).
+4. Claims a program can check get one in `code/NN`, run by the `/command` rules: off runs none, ask asks before
+   each run, 60 s each, from its folder only (paths and commands that leave it are refused), up to 3 fixes when it
+   fails.
+5. Once 2 or 3 repositories were found, they are compared in `compare.md`.
+6. The model quizzes itself on the round's verified and sourced claims, asked without them; each wrong answer
+   becomes a lesson draft through `@learn`'s checks.
+
+After 3 rounds with nothing new it asks `keep going? [y/N]`. Ctrl+C stops it: a summary (rounds, claims by mark,
+programs, quiz), then the review of the drafts: `Save as lessons? [Y all · numbers like 1 3 · n none]`.
+
+The topic's folder is `<project>/.hurairah/learn/<topic>/` in a project, else `~/.hurairah/learn/<topic>/`:
+`knowledge.md` (every claim with its quotes, sources and test), `guide.md` (the verified and sourced claims, short),
+`compare.md`, `quiz.jsonl`, `drafts.jsonl`, `claims.jsonl`, `state.json`, `code/` and the research runs in
+`research/`. All of it is written after every round, so the same topic again (`@learn +topic tokio`) asks and goes on
+in its folder.
+
+Topics are `T1`, `T2`...: `/learn list` shows them, `/learn remove T1` asks, then removes the entry and its folder.
+When a message has a topic's keywords, the verified lines of its `guide.md` (at most 1500 characters) go before it:
+`· Topic T1 used`.
+
+Research and topics get only the project's notes in their system message, never `AGENTS.md`.
 
 ## Deep research
 
@@ -247,13 +329,17 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
 - `src/session.rs`: saved chats for `/resume`.
+- `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
+- `src/init/`: `/init`: `scan.rs` the files by code, `steps.rs` the model's steps, `probe.rs` project lessons from
+  questions, `mod.rs` writing, review helpers and the build checks.
+- `src/repl/`: `init_ui.rs` `/init` in the REPL, `topic_ui.rs` topics in the REPL.
 - `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,
   `rewrite.rs` the note, `locate.rs` the step, `check.rs` the checks, `flow.rs` @learn from start to review,
-  `ui.rs` what is shown.
+  `ui.rs` what is shown, `kind.rs` correction or topic.
 - `src/research/`: deep research: `run.rs` the loop, `todo.rs` the to-do list, `steps.rs` the model's steps,
-  `store.rs` the folder,
+  `store.rs` the folder, `topic.rs` learn mode for topics,
   `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `clean.rs` (repeated lines,
   copied pages), `chunk.rs`, `bm25.rs` (which parts match the question), `url.rs`, `proc.rs`.
 - `include/system.txt`: the system prompt, built into the program. Empty means none is sent.
-- `include/research/`: the prompts of each research step.
+- `include/research/`, `include/init/`, `include/topic/`: the prompts of each step.
 - `tests/`: tests, run with `cargo test`. They need no server and no internet (fake ones run on 127.0.0.1).
