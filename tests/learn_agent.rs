@@ -96,11 +96,16 @@ fn route(method: &str, path: &str, body: &str, judge_record: bool, judge_text: b
                 // the text lesson alone
                 return reply("", "Which version of GTK do you use? With 1.0 I would use aa.", "");
             }
-            // the chat: a wrong answer with its thinking
+            // the chat: a wrong answer with its thinking; with the saved records loaded, the note fires
+            let fin = if body.contains(r#""strata_jasosa":{"lessons":"all","notes":"3:0"}"#) {
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3},"strata_jasosa":{"notes":[{"lesson":"L1","step":1}],"spy":{"acted":1,"seen":4}}}"#
+            } else {
+                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#
+            };
             sse(&[
                 r#"{"choices":[{"delta":{"reasoning_content":"The user wants GTK code. I will write it with xx."}}]}"#,
                 r#"{"choices":[{"delta":{"content":"Use xx() to draw."}}]}"#,
-                r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                fin,
             ])
         }
         _ => http("404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#),
@@ -230,11 +235,29 @@ fn a_saved_lesson_goes_before_a_matching_message() {
     let gtk = chats.iter().find(|b| b.contains("make a window")).expect("the gtk question");
     assert!(gtk.contains("Lessons from this user's earlier corrections (follow them where they apply):\\n- Ask which GTK version"), "{}", gtk);
     assert!(gtk.contains("not xx.\\n\\nhow do I make a window") || gtk.contains("not xx.\\nhow do I make a window"), "{}", gtk);
-    assert!(!gtk.contains("\"lessons\""), "{}", gtk);
+    assert!(!gtk.contains("\"lessons\":\"Lessons"), "{}", gtk); // the local key never goes out
     // the lesson stays with its message, so the next request starts the same (the prompt cache holds)
     let qt = chats.iter().find(|b| b.contains("and in qt?")).expect("the qt question");
     assert!(qt.matches("Lessons from this user's").count() == 1, "{}", qt);
     let last = chats.iter().find(|b| b.contains("and gtk again?")).expect("the last question");
     assert!(last.matches("Lessons from this user's").count() == 1, "{}", last); // only the earlier one
+    let _ = std::fs::remove_dir_all(&h);
+}
+
+#[test]
+fn saved_note_records_ride_with_each_chat_request() {
+    let (port, seen) = fake(true, true);
+    let h = home("notes");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\ny\n/new\nwrite some code\n/learn notes off\nwrite more code\n");
+    assert!(out.contains("Saved L1 (note record + text)"), "{}", out);
+    assert_eq!(out.matches("· Note L1 went into the thinking").count(), 1, "{}", out);
+    let seen = seen.lock().unwrap();
+    let chats: Vec<&String> = seen.iter().filter(|s| s.1 == "/v1/chat/completions" && s.2.contains("\"stream\":true")).map(|s| &s.2).collect();
+    assert_eq!(chats.len(), 3, "{:?}", chats);
+    assert!(!chats[0].contains("strata_jasosa"), "{}", chats[0]); // nothing saved yet
+    assert!(chats[1].contains(r#""strata_jasosa":{"lessons":"all","notes":"3:0"}"#), "{}", chats[1]);
+    assert!(!chats[2].contains("strata_jasosa"), "{}", chats[2]); // /learn notes off
+    let log = std::fs::read_to_string(h.join("lessons").join("log.jsonl")).unwrap();
+    assert!(log.contains(r#""layer":"note""#), "{}", log);
     let _ = std::fs::remove_dir_all(&h);
 }

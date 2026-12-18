@@ -53,7 +53,7 @@ fn chunks() {
     );
     // PolyStrata's whole finish chunk: usage with cached_tokens, timings in llama.cpp's names
     let polystrata = r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500,"prompt_tokens_details":{"cached_tokens":200}},"timings":{"cache_n":200,"prompt_n":1000,"prompt_ms":1250.0,"prompt_per_second":800.0,"predicted_n":300,"predicted_ms":7500.0,"predicted_per_second":40.0}}"#;
-    let s = Stats { prompt: Some(1200), cached: Some(200), prompt_ms: Some(1250.0), read_per_s: Some(800.0), tokens: Some(300), write_ms: Some(7500.0), write_per_s: Some(40.0) };
+    let s = Stats { prompt: Some(1200), cached: Some(200), prompt_ms: Some(1250.0), read_per_s: Some(800.0), tokens: Some(300), write_ms: Some(7500.0), write_per_s: Some(40.0), ..Default::default() };
     assert_eq!(s.read(), Some(1000));
     assert_eq!(parse_chunk(polystrata).unwrap(), vec![Delta::Done { finish: Some("stop".into()), stats: s }]);
     // usage alone: the cached part comes from prompt_tokens_details; a null speed is no speed

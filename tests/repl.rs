@@ -222,7 +222,7 @@ fn live_line_while_waiting_and_thinking() {
 fn stats_line_from_the_server_and_from_the_clock() {
     let ck = Clock { first: Some(1.6), writing: Some(1.2), total: 2.8, chunks: 38, think_chunks: 16 };
     // PolyStrata and llama-server: everything from usage and timings
-    let st = Stats { prompt: Some(3200), cached: Some(200), prompt_ms: Some(1500.0), read_per_s: Some(2000.0), tokens: Some(22), write_ms: Some(1100.0), write_per_s: Some(20.0) };
+    let st = Stats { prompt: Some(3200), cached: Some(200), prompt_ms: Some(1500.0), read_per_s: Some(2000.0), tokens: Some(22), write_ms: Some(1100.0), write_per_s: Some(20.0), ..Default::default() };
     assert_eq!(
         stats_line(&st, Some(32768), &ck, Some("stop")),
         "read 3000 tok at 2000 tok/s (+200 cached) · wrote 22 tok at 20.0 tok/s (~16 thinking) · context 3222/32768 (9%) · 2.8s"

@@ -1512,6 +1512,15 @@ impl Repl {
 
     // ---- @learn and /learn ----
 
+    // Note records are sent with each chat request once one is saved for the loaded model. The engine
+    // then answers at temperature 0 (its records need repeatable runs); /learn notes off stops it.
+    fn notes_live(&self) -> bool {
+        match &self.jasosa {
+            Some(j) if self.sw.learn && self.sw.learn_notes => learn::load(&learn::dir()).iter().any(|l| l.record.as_ref().map(|r| &r.model == j).unwrap_or(false)),
+            _ => false,
+        }
+    }
+
     // the text lessons whose keywords are in the message, said on screen and logged; None: no lesson
     fn lessons_for(&self, line: &str) -> Option<String> {
         if !self.sw.learn || !self.sw.learn_text {
@@ -2064,7 +2073,13 @@ impl Repl {
         // past the limit of calls for one message, no tools: the model answers with what it has
         let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
-        let req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
+        let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
+        if self.notes_live() {
+            // the saved note records of this model go into the thinking where their step comes up
+            if let Json::Obj(kv) = &mut req {
+                kv.push(("strata_jasosa".to_string(), Json::obj(vec![("lessons", Json::str("all")), ("notes", Json::str(learn::check::NOTES))])));
+            }
+        }
         let (ep, mode) = (self.ep.clone(), self.mode);
         let c = cancel.clone();
         let sent = req.clone();
@@ -2223,6 +2238,14 @@ impl Repl {
                 };
                 if let Some(p) = stats.prompt {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
+                }
+                let mut fired: Vec<&String> = Vec::new();
+                for id in &stats.notes {
+                    if !fired.contains(&id) {
+                        fired.push(id);
+                        out(&format!("{}· Note {} went into the thinking{}\n", dim, id, r));
+                        learn::log(&learn::dir(), "used", vec![("id", Json::str(id)), ("layer", Json::str("note"))]);
+                    }
                 }
                 let text = api::reply_text(&a.content, &a.think, finish.as_deref());
                 if calls.is_empty() && a.content.trim().is_empty() && !text.is_empty() {
