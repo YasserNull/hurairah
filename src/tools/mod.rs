@@ -503,6 +503,17 @@ fn content(m: &Json) -> String {
 // The messages for one request: the system prompt gets the tool note, and in text mode calls become
 // CALL lines and results become RESULT messages. `cut`: the context is nearly full, so all tool results
 // but the last two are cut to their first lines.
+// What a message keeps only for this program: the reply's thinking ("reasoning", for /learn).
+// It never goes back to the server, where a chat template could put it in the prompt.
+pub const LOCAL_KEYS: [&str; 1] = ["reasoning"];
+
+pub fn without_local(m: &Json) -> Json {
+    match m {
+        Json::Obj(kv) => Json::Obj(kv.iter().filter(|(k, _)| !LOCAL_KEYS.contains(&k.as_str())).cloned().collect()),
+        other => other.clone(),
+    }
+}
+
 pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
     let msg = |r: &str, c: &str| Json::obj(vec![("role", Json::str(r)), ("content", Json::str(c))]);
     let results: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| role(m) == "tool").map(|(i, _)| i).collect();
@@ -535,7 +546,7 @@ pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
         };
         if mode == Mode::Native {
             if old.contains(&i) {
-                let mut m2 = m.clone();
+                let mut m2 = without_local(m);
                 if let Json::Obj(kv) = &mut m2 {
                     for (k, v) in kv.iter_mut() {
                         if k == "content" {
@@ -545,7 +556,7 @@ pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
                 }
                 out.push(m2);
             } else {
-                out.push(m.clone());
+                out.push(without_local(m));
             }
             continue;
         }

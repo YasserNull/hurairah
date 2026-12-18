@@ -240,3 +240,23 @@ fn head_and_tail() {
     let t = tools::head_tail(&s, 10);
     assert!(t.starts_with("aaaaaaaaaa\n[... 80 bytes") && t.ends_with("bbbbbbbbbb"));
 }
+
+#[test]
+fn reasoning_stays_here() {
+    use hurairah::repl::with_reasoning;
+    let m = |r: &str, c: &str| Json::obj(vec![("role", Json::str(r)), ("content", Json::str(c))]);
+    let a = with_reasoning(m("assistant", "use aa"), "\nthe user has GTK\n", "use aa");
+    assert_eq!(a.get("reasoning").and_then(Json::as_str), Some("the user has GTK"));
+    // no thinking, or thinking that became the answer: nothing added
+    assert!(with_reasoning(m("assistant", "x"), "  ", "x").get("reasoning").is_none());
+    assert!(with_reasoning(m("assistant", "x"), "x", "x").get("reasoning").is_none());
+    // saved with the chat, never sent
+    let chat = vec![m("system", "s"), m("user", "q"), a.clone()];
+    for mode in [Mode::Native, Mode::Text] {
+        let w = tools::wire(&chat, "", mode, false);
+        assert!(w.iter().all(|x| x.get("reasoning").is_none()), "{:?}", mode);
+        assert_eq!(w[2].get("content").and_then(Json::as_str), Some("use aa"));
+    }
+    let cut = tools::wire(&chat, "", Mode::Native, true);
+    assert!(cut[2].get("reasoning").is_none());
+}

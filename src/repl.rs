@@ -632,10 +632,30 @@ pub struct Repl {
     turn_calls: usize,        // tool calls for the user's last message
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
+    last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
 }
 
 fn msg(role: &str, content: &str) -> Json {
     Json::obj(vec![("role", Json::str(role)), ("content", Json::str(content))])
+}
+
+// The longest thinking kept with a reply (characters). /learn needs it to find where the reply went wrong.
+pub const MAX_REASONING: usize = 200_000;
+
+// A reply with the thinking that led to it, kept as "reasoning": saved with the chat, never sent back
+// (tools::wire drops it). No thinking, or thinking that became the answer, adds nothing.
+pub fn with_reasoning(m: Json, think: &str, answer: &str) -> Json {
+    let t = think.trim_matches('\n');
+    if t.trim().is_empty() || t.trim() == answer.trim() || t.chars().count() > MAX_REASONING {
+        return m;
+    }
+    match m {
+        Json::Obj(mut kv) => {
+            kv.push(("reasoning".to_string(), Json::str(t)));
+            Json::Obj(kv)
+        }
+        other => other,
+    }
 }
 
 // With /auto-scroll off, what an answer or a research prints is held here, so a terminal that jumps
@@ -739,6 +759,7 @@ struct Answer {
     chunks: u64,                        // thinking and text pieces streamed
     hidden_thinking: bool,              // thinking now, with /thinking off
     live: bool,                         // the live line is on screen
+    req: Json,                          // the request, as sent
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -859,6 +880,7 @@ impl Repl {
             turn_calls: 0,
             todo: vec![],
             prompt_used: 0,
+            last_req: None,
         };
         r.reset();
         r
@@ -884,6 +906,7 @@ impl Repl {
         self.turn_calls = 0;
         self.todo.clear();
         self.prompt_used = 0;
+        self.last_req = None;
         self.chat = None;
         self.created = now_secs();
         self.chats = None;
@@ -1558,6 +1581,7 @@ impl Repl {
         let req = api::chat_request_tools(&self.model.id, &messages, self.effort.as_deref(), Some(&defs));
         let (ep, mode) = (self.ep.clone(), self.mode);
         let c = cancel.clone();
+        let sent = req.clone();
         thread::spawn(move || {
             let t2 = tx.clone();
             let mut calls = TextCalls::new(mode);
@@ -1598,6 +1622,7 @@ impl Repl {
             chunks: 0,
             hidden_thinking: false,
             live: false,
+            req: sent,
         }
     }
 
@@ -1724,7 +1749,8 @@ impl Repl {
                     out(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
                 }
                 if calls.is_empty() {
-                    self.messages.push(msg("assistant", &text));
+                    self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
+                    self.last_req = Some(std::mem::replace(&mut a.req, Json::Null));
                     self.save();
                     return Step::Idle;
                 }
@@ -1733,7 +1759,8 @@ impl Repl {
                     self.mode = Mode::Text;
                     out(&format!("{}· the server did not parse this model's tool calls, so it writes them as text from now on{}\n", dim, r));
                 }
-                self.messages.push(tools::assistant(&a.content, &calls));
+                self.messages.push(with_reasoning(tools::assistant(&a.content, &calls), &a.think, &a.content));
+                self.last_req = None;
                 self.queue.extend(calls);
                 self.save();
                 self.next_call(tx)
