@@ -261,3 +261,13 @@ fn saved_note_records_ride_with_each_chat_request() {
     assert!(log.contains(r#""layer":"note""#), "{}", log);
     let _ = std::fs::remove_dir_all(&h);
 }
+
+#[test]
+fn the_regression_line_says_why_it_did_not_run() {
+    let (port, _) = fake(false, true);
+    let h = home("regress");
+    let out = run(port, &h, "write GTK code\n@learn ask my GTK version first\nn\n/learn notes off\n@learn ask my GTK version first\nn\n");
+    assert!(out.contains("regression: not run · the note record did not pass"), "{}", out);
+    assert!(out.contains("regression: not run · no note record to run it with"), "{}", out);
+    let _ = std::fs::remove_dir_all(&h);
+}

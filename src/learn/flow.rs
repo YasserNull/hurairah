@@ -143,6 +143,14 @@ pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
     stopped(&inp.cancel)?;
 
     // 3. the regression set, only for a record that passed
+    d.regress = Outcome::Skipped(
+        match &d.record {
+            Outcome::Skipped(_) => "no note record to run it with",
+            Outcome::Failed(_) => "the note record could not be checked",
+            Outcome::Done(_) => "the note record did not pass",
+        }
+        .into(),
+    );
     if d.record_ok() {
         let cand = d.candidate.clone().unwrap_or_default();
         let prompts: Vec<(String, String)> = inp.saved.iter().filter(|l| !l.prompt.trim().is_empty()).map(|l| (l.id.clone(), l.prompt.clone())).collect();
