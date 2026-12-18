@@ -36,6 +36,20 @@ fn with_messages(req: &Json, messages: Vec<Json>) -> Json {
     }
 }
 
+// The request with tools turned off (tool_choice "none"): a check needs an answer in words for the judge, and
+// a tool call (a grep for the function, say) is not one. Only for a request that offers tools.
+pub fn words_only(req: &Json) -> Json {
+    let has_tools = req.get("tools").and_then(Json::as_arr).map(|a| !a.is_empty()).unwrap_or(false);
+    match req {
+        Json::Obj(kv) if has_tools => {
+            let mut kv: Vec<(String, Json)> = kv.iter().filter(|(k, _)| k != "tool_choice").cloned().collect();
+            kv.push(("tool_choice".into(), Json::str("none")));
+            Json::Obj(kv)
+        }
+        other => other.clone(),
+    }
+}
+
 // the text lesson put before the last user message, as it goes before a message in the chat
 pub fn with_text(req: &Json, block: &str) -> Json {
     let mut ms: Vec<Json> = req.get("messages").and_then(Json::as_arr).unwrap_or(&[]).to_vec();
@@ -113,7 +127,7 @@ fn shown(r: &Reply) -> String {
 // the record alone, on the request as it was sent
 pub fn record(c: &Ctx, req: &Json, candidate: &str, question: &str, feedback: &str) -> Result<Layer, String> {
     let j = Json::obj(vec![("lessons", Json::Arr(vec![])), ("candidate", Json::str(candidate)), ("notes", Json::str(NOTES))]);
-    let r = server::ask(c.ep, req, Some(j), c.cancel.clone())?;
+    let r = server::ask(c.ep, &words_only(req), Some(j), c.cancel.clone())?;
     let fired = r.fired.iter().any(|(id, _)| id == candidate);
     if !fired {
         return Ok(Layer { pass: false, fired, reason: "the note did not go into the thinking".into(), answer: shown(&r) });
@@ -124,7 +138,7 @@ pub fn record(c: &Ctx, req: &Json, candidate: &str, question: &str, feedback: &s
 
 // the text lesson alone
 pub fn text(c: &Ctx, req: &Json, block: &str, question: &str, feedback: &str) -> Result<Layer, String> {
-    let r = server::ask(c.ep, &with_text(req, block), None, c.cancel.clone())?;
+    let r = server::ask(c.ep, &words_only(&with_text(req, block)), None, c.cancel.clone())?;
     let (pass, reason) = judge(c, question, feedback, &r)?;
     Ok(Layer { pass, fired: true, reason, answer: shown(&r) })
 }

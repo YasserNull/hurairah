@@ -173,3 +173,16 @@ fn the_correction_after_learn() {
     assert_eq!(learn_mention("you were wrong @learn +penalty use aa"), Some(("you were wrong use aa".into(), true)));
     assert_eq!(learn_mention("mail@learn.com is mine"), None);
 }
+
+#[test]
+fn checks_turn_tools_off() {
+    use hurairah::json::{parse, Json};
+    use hurairah::learn::check::words_only;
+    let with = parse(r#"{"model":"m","messages":[],"tools":[{"type":"function"}],"tool_choice":"auto"}"#).unwrap();
+    let w = words_only(&with);
+    assert_eq!(w.get("tool_choice").and_then(Json::as_str), Some("none"));
+    assert_eq!(w.dump().matches("tool_choice").count(), 1);
+    assert!(w.get("tools").is_some()); // the tools stay listed: the server drops them for "none"
+    let without = parse(r#"{"model":"m","messages":[],"tools":[]}"#).unwrap();
+    assert!(words_only(&without).get("tool_choice").is_none());
+}
