@@ -1,7 +1,12 @@
 use hurairah::api::Delta;
 use hurairah::json::{self, Json};
+use hurairah::research::fetch::{FetchError, Fetched};
+use hurairah::research::run::Web;
+use hurairah::research::search::{Backend, Hit};
 use hurairah::settings::{CommandMode, Switches};
-use hurairah::tools::{self, command, todo, Call, Calls, Format, Mode, TextCalls};
+use hurairah::tools::{self, command, search, todo, Call, Calls, Format, Mode, TextCalls};
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -163,17 +168,6 @@ fn chat_in_text_form() {
     assert_eq!(cut[4].get("content").unwrap().as_str(), Some("Mon"));
 }
 
-
-
-
-#[test]
-fn head_and_tail() {
-    assert_eq!(tools::head_tail("short", 10), "short");
-    let s = "a".repeat(50) + &"b".repeat(50);
-    let t = tools::head_tail(&s, 10);
-    assert!(t.starts_with("aaaaaaaaaa\n[... 80 bytes") && t.ends_with("bbbbbbbbbb"));
-}
-
 #[test]
 fn todo_list() {
     let a = json::parse(r#"{"items":[{"text":"search","done":true},{"text":"compare"},"answer"]}"#).unwrap();
@@ -208,4 +202,41 @@ fn command_runs() {
     // nothing comes from stdin
     let r = command::run("cat; echo done", Duration::from_secs(5), &no).unwrap();
     assert_eq!(r.output, "done\n");
+}
+
+struct Fake;
+
+impl Web for Fake {
+    fn search(&mut self, _b: &Backend, _q: &str, _t: &Path, _c: &AtomicBool) -> Result<Vec<Hit>, String> {
+        let h = |u: &str, t: &str| Hit { url: u.into(), title: t.into(), snippet: format!("about {}", t), from: "web" };
+        Ok(vec![h("http://a/1", "One"), h("http://a/2", "Two"), h("http://a/3", "Three")])
+    }
+    fn fetch(&mut self, url: &str, dest: &Path, _m: u64, _c: &AtomicBool) -> Result<Fetched, FetchError> {
+        let filler = "Nothing to see in this part of the page. ".repeat(60);
+        let body = format!("<html><body><p>{}</p><p>A large language model (LLM) is a model trained on text.</p><p>{}</p></body></html>", filler, filler);
+        fs::write(dest, body).unwrap();
+        Ok(Fetched { status: 200, ctype: "text/html".into(), url: url.into(), path: dest.to_path_buf(), size: 0 })
+    }
+    fn clone_repo(&mut self, _u: &str, _d: &Path, _c: &AtomicBool) -> Result<(), String> {
+        Err("no".into())
+    }
+}
+
+#[test]
+fn search_reads_best_parts() {
+    let tmp = std::env::temp_dir().join(format!("hurairah-search-{}", std::process::id()));
+    let f = search::run(&mut Fake, "what is a large language model", None, &tmp, &AtomicBool::new(false)).unwrap();
+    assert_eq!((f.hits, f.read), (3, 2));
+    assert!(f.text.starts_with("Results:\n1. One <http://a/1>"));
+    assert!(f.text.contains("trained on text"), "{}", f.text);
+    assert!(f.text.len() <= search::MAX + 500);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn head_and_tail() {
+    assert_eq!(tools::head_tail("short", 10), "short");
+    let s = "a".repeat(50) + &"b".repeat(50);
+    let t = tools::head_tail(&s, 10);
+    assert!(t.starts_with("aaaaaaaaaa\n[... 80 bytes") && t.ends_with("bbbbbbbbbb"));
 }

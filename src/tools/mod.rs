@@ -9,6 +9,7 @@
 // The chat is stored in the native form; `wire` turns it into the text form when needed.
 
 pub mod command;
+pub mod search;
 pub mod todo;
 
 use crate::api::Delta;
