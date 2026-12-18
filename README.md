@@ -33,6 +33,9 @@ Type a prompt and press Enter; the answer streams back. Thinking shows dimmed ab
 it). Until the first word comes, a line shows the prompt being read (`reading the prompt 1500/3000 tokens (50%)`)
 or that it waits for the model, with the seconds, so it never looks stuck.
 
+Editing the line: Left/Right move the cursor, and typing, Backspace and Ctrl+W (the word before it) work there;
+Enter sends the whole line. Ctrl+U clears it.
+
 Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Enter to take one):
 
 - `/effort <level>`: the thinking level (`/think` still works). Grey when the server lists no levels for the model; until you pick one, the server's default is used.

@@ -440,3 +440,38 @@ fn approval_questions_are_lists_like_the_menu() {
     assert_eq!(choice_key(Key::Char('n'), 0, 3, &l), (0, Some(Key::Char('n'))));
     assert_eq!(choice_key(Key::CtrlC, 0, 3, &l), (0, Some(Key::CtrlC)));
 }
+
+#[test]
+fn left_and_right_move_the_cursor_to_edit() {
+    let mut ed = Editor::default();
+    typed(&mut ed, "hexo wrld");
+    // back to after "hex": backspace takes the x, and "ll" goes in its place
+    for _ in 0..6 {
+        assert_eq!(ed.key(Key::Left, &[]), Edit::Changed);
+    }
+    assert_eq!(ed.key(Key::Backspace, &[]), Edit::Changed);
+    typed(&mut ed, "ll");
+    assert_eq!(ed.buf, "hello wrld");
+    for _ in 0..3 {
+        assert_eq!(ed.key(Key::Right, &[]), Edit::Changed);
+    }
+    typed(&mut ed, "o");
+    assert_eq!(ed.buf, "hello world");
+    // ctrl+w takes the word before the cursor and keeps what is after
+    assert_eq!(ed.key(Key::CtrlW, &[]), Edit::Changed);
+    assert_eq!(ed.buf, "hello rld");
+    // at the ends the keys do nothing; Arabic moves one letter at a time
+    let mut ed = Editor::default();
+    assert_eq!(ed.key(Key::Left, &[]), Edit::Nothing);
+    typed(&mut ed, "سلم");
+    ed.key(Key::Left, &[]);
+    typed(&mut ed, "ا");
+    assert_eq!(ed.buf, "سلام");
+    assert_eq!(ed.key(Key::Right, &[]), Edit::Changed);
+    assert_eq!(ed.key(Key::Right, &[]), Edit::Nothing);
+    // Enter sends the whole line wherever the cursor is, and the next line starts at the end
+    ed.key(Key::Left, &[]);
+    assert_eq!(ed.key(Key::Cr, &[]), Edit::Submit("سلام".into()));
+    typed(&mut ed, "x");
+    assert_eq!((ed.buf.as_str(), ed.back), ("x", 0));
+}

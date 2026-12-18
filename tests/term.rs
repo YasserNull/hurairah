@@ -28,3 +28,8 @@ fn escapes() {
     assert_eq!(keys(b"\x1bz"), vec![Key::Esc, Key::Char('z')]);
     assert_eq!(keys(b"\x1b\x1b[A"), vec![Key::Esc, Key::Up]);
 }
+
+#[test]
+fn left_and_right() {
+    assert_eq!(keys(b"\x1b[D\x1b[C\x1bOD\x1bOC"), vec![Key::Left, Key::Right, Key::Left, Key::Right]);
+}

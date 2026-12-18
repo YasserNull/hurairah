@@ -62,6 +62,8 @@ pub enum Key {
     Tab,
     Up,
     Down,
+    Left,
+    Right,
     Esc,
     CtrlC,
     CtrlD,
@@ -130,6 +132,8 @@ impl Decoder {
                 out.push(match &seq[1..] {
                     b"[A" | b"OA" => Key::Up,
                     b"[B" | b"OB" => Key::Down,
+                    b"[C" | b"OC" => Key::Right,
+                    b"[D" | b"OD" => Key::Left,
                     b"[200~" => Key::PasteStart,
                     b"[201~" => Key::PasteEnd,
                     _ => Key::Other,

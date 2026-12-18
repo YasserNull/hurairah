@@ -394,11 +394,25 @@ pub enum Edit {
 pub struct Editor {
     pub buf: String,
     pub sel: usize,
+    // the cursor, as characters from the end: 0 is the end, so a line set from outside starts there
+    pub back: usize,
     paste: bool,
     skip_lf: bool,
 }
 
 impl Editor {
+    // the byte where the cursor is
+    pub fn at(&self) -> usize {
+        let n = self.buf.chars().count();
+        let k = n - self.back.min(n);
+        self.buf.char_indices().nth(k).map(|(i, _)| i).unwrap_or(self.buf.len())
+    }
+
+    fn put(&mut self, c: char) {
+        let i = self.at();
+        self.buf.insert(i, c);
+    }
+
     pub fn key(&mut self, k: Key, items: &[Item]) -> Edit {
         let after_cr = std::mem::take(&mut self.skip_lf);
         if self.paste {
@@ -406,13 +420,13 @@ impl Editor {
             match k {
                 Key::PasteEnd => self.paste = false,
                 Key::Cr => {
-                    self.buf.push('\n');
+                    self.put('\n');
                     self.skip_lf = true;
                 }
                 Key::Lf if after_cr => {}
-                Key::Lf => self.buf.push('\n'),
-                Key::Tab => self.buf.push('\t'),
-                Key::Char(c) => self.buf.push(c),
+                Key::Lf => self.put('\n'),
+                Key::Tab => self.put('\t'),
+                Key::Char(c) => self.put(c),
                 _ => return Edit::Nothing,
             }
             self.sel = 0;
@@ -424,26 +438,46 @@ impl Editor {
                 Edit::Nothing
             }
             Key::Char(c) => {
-                self.buf.push(c);
+                self.put(c);
                 self.sel = 0;
                 Edit::Changed
             }
             Key::Backspace => {
-                self.buf.pop();
+                let i = self.at();
+                if let Some((j, _)) = self.buf[..i].char_indices().last() {
+                    self.buf.replace_range(j..i, "");
+                }
                 self.sel = 0;
                 Edit::Changed
             }
+            // the word before the cursor
             Key::CtrlW => {
-                let t = self.buf.trim_end().len();
-                self.buf.truncate(t);
-                let cut = self.buf.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
-                self.buf.truncate(cut);
+                let i = self.at();
+                let head = self.buf[..i].trim_end();
+                let cut = head.rfind(char::is_whitespace).map(|j| j + head[j..].chars().next().unwrap().len_utf8()).unwrap_or(0);
+                self.buf.replace_range(cut..i, "");
                 self.sel = 0;
                 Edit::Changed
             }
             Key::CtrlU | Key::Esc => {
                 self.buf.clear();
+                self.back = 0;
                 self.sel = 0;
+                Edit::Changed
+            }
+            Key::Left => {
+                let n = self.buf.chars().count();
+                if self.back >= n {
+                    return Edit::Nothing;
+                }
+                self.back += 1;
+                Edit::Changed
+            }
+            Key::Right => {
+                if self.back == 0 {
+                    return Edit::Nothing;
+                }
+                self.back -= 1;
                 Edit::Changed
             }
             Key::Up if selected(items, self.sel).is_some() => {
@@ -457,6 +491,7 @@ impl Editor {
             Key::Tab if selected(items, self.sel).is_some() => {
                 let it = &items[selected(items, self.sel).unwrap()];
                 self.buf = if it.submit { format!("{}{}", it.before, it.text) } else { format!("{}{} ", it.before, it.text) };
+                self.back = 0;
                 self.sel = 0;
                 Edit::Changed
             }
@@ -464,6 +499,7 @@ impl Editor {
                 if let Some(i) = selected(items, self.sel) {
                     let it = &items[i];
                     self.sel = 0;
+                    self.back = 0;
                     if !it.submit {
                         self.buf = format!("{}{} ", it.before, it.text);
                         return Edit::Changed;
@@ -471,6 +507,7 @@ impl Editor {
                     self.buf.clear();
                     return Edit::Submit(it.text.clone());
                 }
+                self.back = 0;
                 if self.buf.trim().is_empty() {
                     self.buf.clear();
                     return Edit::Changed;
@@ -487,6 +524,7 @@ impl Editor {
                     Edit::Interrupt
                 } else {
                     self.buf.clear();
+                    self.back = 0;
                     self.sel = 0;
                     Edit::Changed
                 }
@@ -3216,9 +3254,10 @@ impl Screen {
         let text = shown(&ed.buf);
         s.push_str(&text);
         let w = PROMPT_WIDTH + text.chars().count();
-        // after exactly `cols` cells the cursor waits at the last column (deferred wrap)
-        let row = if w > 0 && w.is_multiple_of(cols) { w / cols - 1 } else { w / cols };
-        let col = w - row * cols;
+        let cw = PROMPT_WIDTH + shown(&ed.buf[..ed.at()]).chars().count();
+        // after exactly `cols` cells the cursor waits at the last column (deferred wrap); a cursor inside
+        // the line at such a place is at the start of the next row
+        let (row, col) = if cw == w && w > 0 && w.is_multiple_of(cols) { (w / cols - 1, cols) } else { (cw / cols, cw % cols) };
         let sel = selected(items, ed.sel);
         for (i, it) in items.iter().enumerate() {
             let line: String = format!("  {:<10} {}", it.text, it.desc).chars().take(cols.saturating_sub(1)).collect();
@@ -3231,8 +3270,11 @@ impl Screen {
             };
             s.push_str(&format!("\r\n{}{}{}", look, line, RESET));
         }
-        if !items.is_empty() {
-            s.push_str(&format!("\x1b[{}A", items.len()));
+        // back up from the end of the text (or the menu under it) to the cursor's row
+        let end = if w > 0 && w.is_multiple_of(cols) { w / cols - 1 } else { w / cols };
+        let lift = items.len() + end - row;
+        if lift > 0 {
+            s.push_str(&format!("\x1b[{}A", lift));
         }
         s.push('\r');
         if col > 0 {
