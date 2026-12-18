@@ -40,9 +40,8 @@ Type `/` at the start of the line for the commands (Up/Down to pick, Tab or Ente
 - `/auto-scroll`: on by default. Off (`/auto-scroll off`), what an answer or a research prints is held until it
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
   what is held so far.
-- `/research <question>`: deep research on the web (below).
-- `@research` inside a message does the same with the rest of the message: `Hello , @research what is llm?`.
-  Typing `@` at the start of a word shows what can be mentioned (only `@research` for now); Tab or Enter takes it.
+- `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
+  All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
@@ -56,12 +55,43 @@ Ctrl+C stops an answer or a research, or clears the line. Ctrl+D on an empty lin
 
 Without a terminal it reads one prompt or command per line: `printf 'hello\n' | hurairah`.
 
+## Tools
+
+The model has four tools and calls them itself when a request needs them; you do not have to name them.
+`what is the newest rust version?` searches, `run ls -la` runs the command, and one message can ask for several:
+`run time --help, then search what time does and compare`.
+
+- `search`: one web search; reads the best parts of the top two pages. Line: `· Searched "rust 1.97"`.
+- `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;
+  the model gets the exit code and the first and last 4 KB of the output. Line: `· Ran ls -la · exit 0 · 0.1s`.
+  Before each one it asks `run? ls -la  [enter yes · n no · a yes for this chat]`; `/command auto` stops asking,
+  `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the
+  question, so a command only runs with `/command auto`.
+- `research`: the deep research below; its report goes back to the model, which writes the answer.
+- `todo`: the model's own to-do list for a request with several steps, printed as it changes.
+
+`@search`, `@command` and `@research` in a message point the model at a tool (the message is sent as typed);
+typing `@` shows them, greyed when off. A tool that is off is not offered, and the model is told it exists and how
+to turn it on, so `@search what is llm` with search off gets an answer saying so.
+
+At most 8 tool calls per message; when the context is over 80% full, older tool results are cut to a few lines.
+
+How the calls travel: when the model's chat template knows tools (read from `/props`), they go as OpenAI `tools`
+and come back as `tool_calls`. Otherwise, or when the server refuses tools (llama-server needs `--jinja`), the tools
+are described in the system message and the model writes `CALL <tool> <json>` lines; results go back as
+`RESULT <tool>` messages. Call markup the server did not parse (`<tool_call>...</tool_call>`) is run too, and the
+chat switches to the text form.
+
+When the server sends the answer inside the thinking (a template whose end-of-thinking mark it does not know),
+the text after `</think>` is shown as the answer, and a reply that came only as thinking is used as the answer.
+
 ## Deep research
 
-`/research <question>` searches the web and reads for as long as it takes: whole pages and the pages they link to,
+A research (`@research <question>`, or the model's own pick) searches the web and reads for as long as it takes: whole pages and the pages they link to,
 docs, PDF and EPUB books, zip and tar archives, and whole code repositories.
 
-It works from a to-do list that the model writes for the question, not from a fixed recipe. The list has a goal,
+It works from a to-do list that the model writes for the question, not from a fixed recipe (with `/todo off`, a
+fixed plan: search, read, answer, and no review of the list). The list has a goal,
 what counts as found, a size, smaller aims, and steps with a priority, each one of: search (and read the best
 results), read (one named link), collect (names, keywords or facts later steps need), verify (a second, independent
 source), compare (weigh the notes, no reading) and answer. A step can hold sub-steps, one level deep. After every
@@ -128,8 +158,8 @@ To-do (quick): what an LLM is
 The `│` lines are the model's thinking (only with `/thinking` on), the `›` lines what it writes. Between steps the status line shows the last
 step's read and write speed, and at the end a line sums up the model's steps and tokens.
 
-`/research` has no sub-commands: every word after it is the question. With `@research`, the question is the whole
-message with `@research` taken out. Ctrl+C stops it and shows what was found so
+The model starts a research itself when a question needs one, or when the message has `@research`; it writes the
+question. Ctrl+C stops it and shows what was found so
 far; asking again starts a new research.
 
 Everything is kept in a folder under `~/.hurairah/research/` (or `$HURAIRAH_HOME/research/`), named by date and
