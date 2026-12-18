@@ -41,6 +41,10 @@ const INV: &str = "\x1b[7m";
 const RESET: &str = "\x1b[0m";
 const GREY: &str = "\x1b[90m";
 const PROMPT: &str = "\x1b[1;36m›\x1b[0m ";
+// the input's band: the line typed in and the lines above and below it, on a grey ground with light text
+// so it reads on dark and light terminals alike. Only while typing: a line sent stays, without it.
+const BAND: &str = "\x1b[48;5;236;38;5;255m";
+const BAND_PROMPT: &str = "\x1b[1;36m›\x1b[22;38;5;255m ";
 const PROMPT_WIDTH: usize = 2;
 
 // ---------- the / menu (pure, tested) ----------
@@ -1602,6 +1606,7 @@ impl Repl {
                                 Edit::Interrupt => {
                                     screen.clear_menu(&ed);
                                     out(&format!("\n{}(ctrl+d or /exit quits){}\n", DIM, RESET));
+                                    screen = Screen::default();
                                     screen.draw(&ed, &[]);
                                 }
                                 Edit::Exit => return,
@@ -1609,7 +1614,7 @@ impl Repl {
                                     // leave the line on screen as typed, without the menu
                                     let mut tmp = Editor { buf: line.clone(), ..Default::default() };
                                     tmp.sel = 0;
-                                    screen.draw(&tmp, &[]);
+                                    screen.clear_menu(&tmp);
                                     out("\n");
                                     if let Step::EditNote(_) | Step::InitAsk(_) | Step::ProbeReview(_) = &busy {
                                         let b = std::mem::replace(&mut busy, Step::Idle);
@@ -3293,6 +3298,12 @@ struct Screen {
 
 impl Screen {
     fn draw(&mut self, ed: &Editor, items: &[Item]) {
+        self.draw_as(ed, items, true)
+    }
+
+    // The row above the input, the input (it may wrap) and, in the band, the row under it; then the menu.
+    // `up` is from the row above to the cursor, so the next draw starts there.
+    fn draw_as(&mut self, ed: &Editor, items: &[Item], band: bool) {
         if self.cols == 0 {
             self.cols = term::size().1;
         }
@@ -3302,14 +3313,26 @@ impl Screen {
             s.push_str(&format!("\x1b[{}A", self.up));
         }
         s.push_str("\x1b[J");
-        s.push_str(PROMPT);
         let text = shown(&ed.buf);
-        s.push_str(&text);
+        if band {
+            s.push_str(&format!("{}\x1b[K{}\r\n{}{}{}", BAND, RESET, BAND, BAND_PROMPT, text));
+        } else {
+            s.push_str(&format!("\r\n{}{}", PROMPT, text));
+        }
         let w = PROMPT_WIDTH + text.chars().count();
         let cw = PROMPT_WIDTH + shown(&ed.buf[..ed.at()]).chars().count();
         // after exactly `cols` cells the cursor waits at the last column (deferred wrap); a cursor inside
         // the line at such a place is at the start of the next row
         let (row, col) = if cw == w && w > 0 && w.is_multiple_of(cols) { (w / cols - 1, cols) } else { (cw / cols, cw % cols) };
+        let end = if w > 0 && w.is_multiple_of(cols) { w / cols - 1 } else { w / cols };
+        if band {
+            // the rest of the last row grey too; not when the text ends at the edge (the erase would take its
+            // last letter), where the row is full already
+            if !(w > 0 && w.is_multiple_of(cols)) {
+                s.push_str("\x1b[K");
+            }
+            s.push_str(&format!("{}\r\n{}\x1b[K{}", RESET, BAND, RESET));
+        }
         let sel = selected(items, ed.sel);
         for (i, it) in items.iter().enumerate() {
             let line: String = format!("  {:<10} {}", it.text, it.desc).chars().take(cols.saturating_sub(1)).collect();
@@ -3322,9 +3345,8 @@ impl Screen {
             };
             s.push_str(&format!("\r\n{}{}{}", look, line, RESET));
         }
-        // back up from the end of the text (or the menu under it) to the cursor's row
-        let end = if w > 0 && w.is_multiple_of(cols) { w / cols - 1 } else { w / cols };
-        let lift = items.len() + end - row;
+        // back up from the end of the text (or the band's row and the menu under it) to the cursor's row
+        let lift = items.len() + if band { 1 } else { 0 } + end - row;
         if lift > 0 {
             s.push_str(&format!("\x1b[{}A", lift));
         }
@@ -3332,12 +3354,13 @@ impl Screen {
         if col > 0 {
             s.push_str(&format!("\x1b[{}C", col.min(cols - 1)));
         }
-        self.up = row;
+        self.up = row + 1;
         out(&s);
     }
 
+    // the line as it is, without the menu or the band: before it is sent, or the input is left
     fn clear_menu(&mut self, ed: &Editor) {
-        self.draw(ed, &[]);
+        self.draw_as(ed, &[], false);
     }
 }
 
