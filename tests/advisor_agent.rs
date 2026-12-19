@@ -45,6 +45,9 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
             };
             let r = if path.starts_with("/v1/models") {
                 http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#)
+            } else if path.starts_with("/slots/") {
+                // the cache erase at the start and at /new: a server without it
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
             } else if path.starts_with("/props") {
                 http("application/json", "{}")
             } else if body.contains(r#""stream":true"#) {

@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, reply_text, Split, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
+use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, reply_text, Split, parse_erase, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -313,4 +313,13 @@ fn the_engines_own_loop_guard_is_named_apart() {
     let s = hurairah::api::parse_stats(&v);
     assert_eq!(s.repeats[0].label(), "text in the answer (engine)");
     assert_eq!(s.repeats[1].label(), "idea in the thinking (engine)");
+}
+
+#[test]
+fn erase_answer_like_llama_server() {
+    // llama-server and BadPolyStrata answer POST /slots/0?action=erase the same way
+    assert_eq!(parse_erase(r#"{"id_slot":0,"n_erased":12002}"#), Ok(12002));
+    assert_eq!(parse_erase(r#"{"id_slot":0,"n_erased":0,"n_bytes":0}"#), Ok(0));
+    assert!(parse_erase(r#"{"error":{"message":"no"}}"#).is_err());
+    assert!(parse_erase("not json").is_err());
 }

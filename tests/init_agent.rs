@@ -163,7 +163,7 @@ fn init_writes_agents_and_notes_and_the_next_chat_reads_them() {
     let out = run(port, &home, &proj, "/init\n");
     assert!(out.contains("nothing changed since the last /init"), "{}", out);
     assert!(out.contains("AGENTS.md ~"), "{}", out);
-    assert_eq!(seen.lock().unwrap().len(), n + 2); // only /v1/models and /props
+    assert_eq!(seen.lock().unwrap().len(), n + 3); // only /v1/models, /props and the cache erase at the start
 }
 
 #[test]

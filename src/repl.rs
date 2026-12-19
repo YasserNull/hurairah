@@ -1545,6 +1545,11 @@ impl Repl {
         v
     }
 
+    // POST /slots/0?action=erase: the server's cached conversations go (a server without it: false, said nowhere)
+    fn erase_server_cache(&self) -> bool {
+        api::erase_cache(&self.ep).is_ok()
+    }
+
     fn resume(&mut self, arg: Option<String>) {
         let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
         let now = now_secs();
@@ -1621,6 +1626,8 @@ impl Repl {
             self.cols = term::size().1;
         }
         spawn_input(tx.clone(), self.tty);
+        // a new session: nothing an earlier one left in the server's cache is reused
+        self.erase_server_cache();
         self.banner();
         self.event_loop(tx, rx);
         if self.tty {
@@ -2232,7 +2239,8 @@ impl Repl {
                     out("\x1b[H\x1b[2J\x1b[3J");
                 }
                 self.reset();
-                out(&format!("{}new chat (the last one is in /resume){}\n\n", d, r));
+                let cleared = if self.erase_server_cache() { " · the server's prompt cache is cleared" } else { "" };
+                out(&format!("{}new chat (the last one is in /resume){}{}\n\n", d, cleared, r));
             }
             Command::Resume(arg) => self.resume(arg),
             Command::AutoScroll(on) => {

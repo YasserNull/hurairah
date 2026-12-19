@@ -736,3 +736,42 @@ fn no_planner_no_turn_for_a_to_do_list() {
     assert!(!out.contains("no to-do list was written"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn a_new_session_and_new_clear_the_servers_prompt_cache() {
+    // the start of hurairah and every /new or /clear ask the server to drop its cached conversations
+    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let p = paths.clone();
+    let (port, _got) = server(Box::new(move |path, _body, _n| {
+        p.lock().unwrap().push(path.to_string());
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if path.starts_with("/slots/0?action=erase") {
+            return http("200 OK", "application/json", r#"{"id_slot":0,"n_erased":42}"#);
+        }
+        sse(&[content("hello"), done("stop")])
+    }));
+    let out = run(port, "/new\n/clear\n");
+    let paths = paths.lock().unwrap();
+    let erased = paths.iter().filter(|p| p.as_str() == "/slots/0?action=erase").count();
+    assert_eq!(erased, 3, "{:?}", paths);
+    assert!(out.contains("the server's prompt cache is cleared"), "{}", out);
+}
+
+#[test]
+fn a_server_without_erase_is_not_a_problem() {
+    // a server that has no /slots answers 404: the new chat starts all the same, and nothing is said of it
+    let (port, _got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if path.starts_with("/slots/") {
+            return http("404 Not Found", "application/json", r#"{"error":{"message":"not found"}}"#);
+        }
+        sse(&[content("hello"), done("stop")])
+    }));
+    let out = run(port, "/new\n");
+    assert!(out.contains("new chat (the last one is in /resume)"), "{}", out);
+    assert!(!out.contains("prompt cache"), "{}", out);
+}

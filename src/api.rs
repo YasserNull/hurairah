@@ -119,6 +119,24 @@ pub fn models(ep: &Endpoint) -> Result<Vec<Model>, String> {
     parse_models(&body)
 }
 
+/// llama-server's POST /slots/0?action=erase: a new chat asks the server to reuse nothing of the earlier ones
+/// (BadPolyStrata drops its cached conversations; named pins stay). -> the tokens it let go.
+pub fn erase_cache(ep: &Endpoint) -> Result<u64, String> {
+    let r = http::request(ep, "POST", "/slots/0?action=erase", Some("{}"), Arc::new(AtomicBool::new(false)))
+        .map_err(|e| format!("cannot reach {}: {}", ep.host(), e))?;
+    let status = r.status;
+    let body = r.text().map_err(|e| format!("reading the erase answer: {}", e))?;
+    if status != 200 {
+        return Err(error_text(status, &body));
+    }
+    parse_erase(&body)
+}
+
+pub fn parse_erase(body: &str) -> Result<u64, String> {
+    let v = json::parse(body).map_err(|e| format!("erase: {}", e))?;
+    v.get("n_erased").and_then(|n| n.as_f64()).map(|n| n.max(0.0) as u64).ok_or_else(|| "erase: no n_erased".to_string())
+}
+
 pub fn parse_models(body: &str) -> Result<Vec<Model>, String> {
     let v = json::parse(body).map_err(|e| format!("/v1/models: {}", e))?;
     let data = v.get("data").and_then(|d| d.as_arr()).ok_or("/v1/models: no data list")?;
