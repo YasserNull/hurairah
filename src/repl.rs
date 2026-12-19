@@ -897,6 +897,8 @@ pub struct Repl {
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
     capped: bool,             // the limit of tool calls for it was hit: no call runs again, the model answers
+    repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
+    backs: usize,             // times in a row hurairah went back to before a repeat
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1204,6 +1206,8 @@ impl Repl {
             queue: VecDeque::new(),
             turn_calls: 0,
             capped: false,
+            repeats: crate::repeat::Log::default(),
+            backs: 0,
             skill_ok: false,
             empty_calls: 0,
             spy_calls: 0,
@@ -1252,6 +1256,8 @@ impl Repl {
     fn reset(&mut self) {
         self.commands_ok = false;
         self.queue.clear();
+        self.repeats.clear();
+        self.backs = 0;
         self.turn_calls = 0;
         self.capped = false;
         self.empty_calls = 0;
@@ -1934,6 +1940,8 @@ impl Repl {
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
         self.drive = None;
+        self.repeats.clear();
+        self.backs = 0;
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
             return self.learn_start(feedback, both, tx);
         }
@@ -3132,7 +3140,12 @@ impl Repl {
                     let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
                     out(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
                 }
+                if calls.is_empty() && self.repeats.answer_repeats(&text) {
+                    return self.go_back("the same answer word for word as earlier in this request", &crate::repeat::answer_note(), tx);
+                }
                 if calls.is_empty() {
+                    self.repeats.add_answer(&text);
+                    self.backs = 0;
                     self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
                     self.last_req = Some(std::mem::replace(&mut a.req, Json::Null));
                     self.save();
@@ -3151,6 +3164,16 @@ impl Repl {
                     self.save();
                     return Step::Idle;
                 }
+                // every call of this answer repeats an earlier one with nothing changed since: go back to before it
+                let reps: Vec<Option<usize>> = calls.iter().map(|c| self.repeats.earlier(&c.name, &c.args)).collect();
+                if let (Some(c), Some(Some(n))) = (calls.first(), reps.first()) {
+                    if reps.iter().all(|x| x.is_some()) {
+                        let what = format!("{} again with the same arguments as call {}, and nothing changed since", c.name, n);
+                        let note = crate::repeat::call_note(&c.name, &c.args, *n);
+                        return self.go_back(&what, &note, tx);
+                    }
+                }
+                self.backs = 0;
                 if a.text_calls && self.mode == Mode::Native {
                     // the server left the model's calls in the text: from now on the model writes them as text
                     self.mode = Mode::Text;
@@ -3264,6 +3287,13 @@ impl Repl {
                 self.add_result(&call, "the arguments were not valid JSON. Call again with a JSON object.");
                 continue;
             }
+            // a call that repeats an earlier one of this request (other calls of its answer are new): not run
+            if let Some(n) = self.repeats.earlier(&name, &call.args) {
+                self.tool_line(&format!("{} not run · the same call as call {}, and nothing changed since", name, n));
+                self.add_result(&call, &crate::repeat::result_text(n));
+                continue;
+            }
+            self.repeats.add(&name, &call.args);
             match name.as_str() {
                 "expert" => {
                     let want = call.arg("name").unwrap_or_default();
@@ -3442,6 +3472,25 @@ impl Repl {
     fn tool_line(&self, l: &str) {
         crate::debuglog::log("tool", vec![("line", crate::debuglog::text(l))]);
         out(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
+    }
+
+    // A repeat (see repeat.rs): the answer is not kept, the model gets a note at the end of the request saying
+    // what it was about to repeat, and it is asked again. A second repeat in a row ends the message.
+    fn go_back(&mut self, what: &str, note: &str, tx: &Sender<Ev>) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        self.backs += 1;
+        if self.backs > crate::repeat::MAX_BACKS {
+            out(&format!("{}· {} once more after going back: this message ends here{}\n\n", dim, what, r));
+            self.queue.clear();
+            self.messages.push(msg("assistant", "(stopped: it repeated the same step)"));
+            self.drive = None;
+            self.save();
+            return Step::Idle;
+        }
+        out(&format!("{}· {}: went back to before it and asked again{}\n", dim, what, r));
+        crate::debuglog::log("repeat", vec![("what", Json::str(what))]);
+        tools::tail_note(&mut self.messages, note);
+        Step::Answering(self.ask(tx.clone()))
     }
 
     fn add_result(&mut self, call: &Call, text: &str) {

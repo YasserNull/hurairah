@@ -237,7 +237,7 @@ fn at_most_eight_tool_calls_per_message() {
             return r;
         }
         if body.contains(r#""tools":["#) {
-            let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step\"]}}"}}}}]}}}}]}}"#, n);
+            let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step {}\"]}}"}}}}]}}}}]}}"#, n, n);
             sse(&[call, done("tool_calls")])
         } else {
             sse(&[content("final answer"), done("stop")])
@@ -261,7 +261,7 @@ fn a_model_that_calls_past_the_limit_ends_the_message() {
         if n > 20 {
             return sse(&[content("runaway"), done("stop")]);
         }
-        let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step\"]}}"}}}}]}}}}]}}"#, n);
+        let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step {}\"]}}"}}}}]}}}}]}}"#, n, n);
         sse(&[call, done("tool_calls")])
     }));
     let out = run(port, "/steps off\ngo\n");
@@ -274,6 +274,78 @@ fn a_model_that_calls_past_the_limit_ends_the_message() {
     assert!(got[8].contains("limit of 8 tool calls for this message is reached"), "{}", got[8]);
     assert!(got[9].contains("limit of 8 tool calls for this message is reached"), "{}", got[9]);
     assert!(!got[7].contains("limit of 8 tool calls"), "{}", got[7]);
+}
+
+fn command_call(n: usize, command: &str) -> String {
+    let args = hurairah::json::Json::str(&format!(r#"{{"command": "{}"}}"#, command)).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"command","arguments":{}}}}}]}}}}]}}"#, n, args)
+}
+
+#[test]
+fn the_same_command_again_goes_back_and_asks_with_a_note() {
+    // the model runs a command, then writes the same call again (as in a greedy loop): hurairah does not run it,
+    // drops that answer and asks again with a note that says what it was about to repeat
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if body.contains("You were about to call command again") {
+            return sse(&[content("The tree is clean."), done("stop")]);
+        }
+        sse(&[content("Let me just do one command at a time."), command_call(n, "echo repeat-me"), done("tool_calls")])
+    }));
+    let out = run(port, "/steps off\n/command auto\ngo\n");
+    assert!(out.contains("went back to before it and asked again"), "{}", out);
+    assert!(out.contains("The tree is clean."), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 3, "{}", got.len());
+    // the third request has the note, the first call and its result, and not the repeated answer
+    assert!(got[2].contains("same arguments as call 1"), "{}", got[2]);
+    assert_eq!(got[2].matches(r#""tool_calls""#).count(), 1, "{}", got[2]);
+    assert_eq!(out.matches("Ran echo repeat-me").count(), 1, "{}", out);
+}
+
+#[test]
+fn a_repeat_after_going_back_ends_the_message() {
+    // a model that writes the same call whatever it is told: one go back, then the message ends
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if n > 10 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        sse(&[command_call(n, "echo stuck"), done("tool_calls")])
+    }));
+    let out = run(port, "/steps off\n/command auto\ngo\n");
+    assert!(out.contains("once more after going back: this message ends here"), "{}", out);
+    assert!(!out.contains("runaway"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_repeated_call_beside_a_new_one_is_not_run() {
+    // one answer with a repeated call and a new one: the new one runs, the repeat gets a result that points back
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[command_call(1, "echo first-one"), done("tool_calls")]),
+            2 => {
+                let a = command_call(2, "echo first-one");
+                let b = command_call(3, "echo second-one").replace(r#""index":0"#, r#""index":1"#);
+                sse(&[a, b, done("tool_calls")])
+            }
+            _ => sse(&[content("all done"), done("stop")]),
+        }
+    }));
+    let out = run(port, "/steps off\n/command auto\ngo\n");
+    assert!(out.contains("all done"), "{}", out);
+    assert!(out.contains("the same call as call 1"), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 3);
+    assert!(got[2].contains("second-one\\n") && got[2].contains("not run: the same call"), "{}", got[2]);
 }
 
 #[test]
@@ -367,4 +439,27 @@ fn steps_off_leaves_the_list_to_the_model() {
     let out = run(port, "/steps off\nmake the thing\n");
     assert!(out.contains("The plan is ready.") && !out.contains("· step 1/3"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_step_answered_word_for_word_as_the_last_one_is_asked_again() {
+    // greedy decoding can give a step the same answer as the step before: hurairah goes back once with a note
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "part one"}, {"text": "part two"}]"#), done("tool_calls")]),
+            2 => sse(&[content("The plan is ready."), done("stop")]),
+            _ if body.contains("same answer, word for word") => sse(&[content("Wrote part two."), done("stop")]),
+            _ => sse(&[content("Wrote a part."), done("stop")]),
+        }
+    }));
+    let out = run(port, "make the thing\n");
+    assert!(out.contains("the same answer word for word as earlier in this request: went back"), "{}", out);
+    assert!(out.contains("Wrote part two."), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 5, "{}", got.len());
+    // the repeated answer is not in the request that is asked again
+    assert_eq!(got[4].matches("Wrote a part.").count(), 1, "{}", got[4]);
 }
