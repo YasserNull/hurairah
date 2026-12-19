@@ -103,8 +103,11 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
      someone who has done this work many times would (`advisor · questions expert: 4 areas: ...`; nothing is
      listed per topic).
   2. The advisor turns those areas into questions with options. The model decides how many questions and how
-     many options each has (an open question, like a name, has none); each ends with a `Your answer:` row: move
-     onto it and type right there, Enter sends it and the next question comes.
+     many options each has, by the question (two, many, or combinations of options that fit together; an open
+     question, like a name, has none). No option bundles two features: something the work may or may not
+     include is its own yes/no question. The option the model recommends shows `(Recommended)` and is picked
+     when the question shows, so Enter takes it (an empty piped line too). Each question ends with a
+     `Your answer:` row: move onto it and type right there, Enter sends it and the next question comes.
   3. Once a round is answered the questions expert looks again (`is the prompt enough now? (round 2 of at most 3)`):
      it names the detail areas your answers opened, the advisor writes their questions with every earlier answer
      kept (never a question twice), and it stops at "enough" or after 3 rounds.

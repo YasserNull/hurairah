@@ -1670,6 +1670,9 @@ impl Repl {
             // piped mode: take the next line once idle
             if matches!(busy, Step::Idle) && !self.tty {
                 if let Some(line) = pending.pop_front() {
+                    if line.trim().is_empty() {
+                        continue; // an empty line is only an answer to an advisor's question (its recommended option)
+                    }
                     match self.submit(&line, &tx) {
                         Step::Quit => return,
                         s => busy = s,
@@ -1684,6 +1687,9 @@ impl Repl {
             let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
             if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_))) {
                 if let Some(line) = pending.pop_front() {
+                    if line.trim().is_empty() && !matches!(busy, Step::AdviseAsk(_) | Step::AdviseReview(_)) {
+                        continue;
+                    }
                     let b = std::mem::replace(&mut busy, Step::Idle);
                     busy = self.on_line(b, &line, &tx);
                     continue;
@@ -4171,7 +4177,12 @@ impl Repl {
     // the chat's commands, Ctrl+C declines and stops the answer
     // an approval question as a list like the / menu (on a terminal; a pipe gets the text question)
     pub(super) fn show_choice(&mut self, question: &str, opts: &[(&str, &str)]) {
-        self.pick = 0;
+        self.show_choice_at(question, opts, 0);
+    }
+
+    // the choice with row `pick` picked when it shows (Enter takes it)
+    pub(super) fn show_choice_at(&mut self, question: &str, opts: &[(&str, &str)], pick: usize) {
+        self.pick = pick.min(opts.len().saturating_sub(1));
         out(&format!("{}\n", question));
         self.draw_choice(opts, false);
     }
@@ -4379,7 +4390,7 @@ fn spawn_input(tx: Sender<Ev>, tty: bool) {
         } else {
             for line in io::stdin().lock().lines() {
                 match line {
-                    Ok(l) if l.trim().is_empty() => continue,
+                    // an empty line goes too: it takes the recommended option of an advisor's question
                     Ok(l) => {
                         if tx.send(Ev::Line(l)).is_err() {
                             return;

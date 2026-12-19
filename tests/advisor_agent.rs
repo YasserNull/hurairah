@@ -245,3 +245,16 @@ fn the_skills_expert_names_the_skills_and_where_each_new_one_is_saved() {
     let out = run(port, "/advisor on\nmake a tool\na\na\ny\n");
     assert!(out.contains("skills expert: none needed") && !out.contains("@skill/"), "{}", out);
 }
+
+// The option the model recommends shows with its mark and is picked; an empty line (Enter) takes it, and the
+// answer the prompt expert gets has no mark.
+#[test]
+fn the_recommended_option_is_taken_by_enter() {
+    let (port, got) = fake("Q: Which language?\nA: Rust\nB: Python (Recommended)\n\nQ: Who uses it?\nA: only me\nB: a team");
+    let out = run(port, "/advisor on\nmake a tool\n\na\ny\n");
+    assert!(out.contains("  B Python (Recommended)"), "{}", out);
+    assert!(out.contains("ANSWERED"), "{}", out);
+    let g = got.lock().unwrap();
+    let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
+    assert!(rw.contains("Which language? -> Python\\n") && !rw.contains("Python (Recommended)"), "{}", &rw[rw.find("answered").unwrap_or(0)..][..300.min(rw.len())]);
+}

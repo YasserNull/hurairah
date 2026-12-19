@@ -23,7 +23,12 @@ impl AdvisePending {
     // what is typed on it (its end, when it is longer than the row)
     fn rows(&self, cols: usize) -> Vec<(String, String)> {
         let q = &self.qs[self.idx];
-        let mut v: Vec<(String, String)> = q.options.iter().enumerate().map(|(i, o)| (((b'A' + i as u8) as char).to_string(), o.clone())).collect();
+        let mut v: Vec<(String, String)> = q
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (((b'A' + i as u8) as char).to_string(), if q.recommended == Some(i) { format!("{} {}", o, advisor::RECOMMENDED) } else { o.clone() }))
+            .collect();
         let name = format!("{}:", advisor::YOURS);
         // choice_rows: the mark and a space, the name, a space, the text, and a cell left free
         let room = cols.saturating_sub(name.chars().count() + 4);
@@ -154,7 +159,9 @@ impl Repl {
         let head = format!("{}{} ({}/{}){}", b, q, p.idx + 1, p.qs.len(), r);
         let rows = p.rows(self.cols.max(20));
         if self.tty {
-            self.show_choice(&head, &as_refs(&rows));
+            // the recommended option is picked when the question shows: Enter takes it
+            let at = p.qs[p.idx].recommended.unwrap_or(0);
+            self.show_choice_at(&head, &as_refs(&rows), at);
         } else {
             out(&format!("{}\n", head));
             for (n, w) in &rows {

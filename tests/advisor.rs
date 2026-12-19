@@ -44,7 +44,7 @@ fn the_rewrite_is_cleaned_and_a_letter_picks_an_option() {
     assert_eq!(clean_prompt("  \"Write it in Rust.\"  ").as_deref(), Some("Write it in Rust."));
     assert_eq!(clean_prompt("```\nWrite it.\n```").as_deref(), Some("Write it."));
     assert_eq!(clean_prompt("  "), None);
-    let q = Question { text: "q".into(), options: vec!["Rust".into(), "Python".into()] };
+    let q = Question { text: "q".into(), options: vec!["Rust".into(), "Python".into()], recommended: None };
     assert_eq!(answer_of(&q, " b "), "Python");
     assert_eq!(answer_of(&q, "A"), "Rust");
     assert_eq!(answer_of(&q, "c"), "c"); // no option C: it is the user's own
@@ -138,7 +138,7 @@ fn a_later_round_asks_only_what_is_new() {
     let r = format!("{:?}", more_areas_request("make a tool", &["system: which OS".to_string()], &[("Which OS?".into(), "Linux".into())], 2));
     assert!(r.contains("round 2 of at most 3") && r.contains("- system: which OS") && r.contains("Which OS? -> Linux") && r.contains("answer only: ENOUGH") && r.contains("never one the answers already settle") && r.contains("You are the questions expert"), "{}", r);
     assert!(parse_questions("ENOUGH").is_empty());
-    let asked = vec![Question { text: "Which OS?".into(), options: vec![] }];
+    let asked = vec![Question { text: "Which OS?".into(), options: vec![], recommended: None }];
     let got = parse_questions("Q: which  os?\nA: x\n\nQ: Which shell?\nA: bash\nB: zsh\n\nQ: Which shell?\nA: sh");
     let new = new_questions(&asked, got);
     assert_eq!(new.len(), 1);
@@ -165,4 +165,20 @@ fn the_areas_are_read_and_turned_into_a_questions_request() {
     assert!(r.contains("Never put two features, parts or extras together in one option") && r.contains("one per feature, with exactly two options, yes and no"), "{}", r);
     let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())]));
     assert!(r.contains("Asked already") && r.contains("Which OS? -> Linux") && r.contains("never ask one of these again"), "{}", r);
+}
+
+#[test]
+fn the_recommended_option_is_marked_read_and_taken_by_an_empty_line() {
+    let qs = parse_questions("Q: Which input?\nA: touch\nB: keyboard and mouse (Recommended)\nC: gamepad (recommended)\n\nQ: Sound?\nA: Yes [Recommended]\nB: No\n\nQ: Name?");
+    assert_eq!(qs[0].options, vec!["touch", "keyboard and mouse", "gamepad"]);
+    assert_eq!(qs[0].recommended, Some(1)); // only the first mark counts
+    assert_eq!((qs[1].options[0].as_str(), qs[1].recommended), ("Yes", Some(0)));
+    assert_eq!(qs[2].recommended, None);
+    assert_eq!(answer_of(&qs[0], ""), "keyboard and mouse");
+    assert_eq!(answer_of(&qs[0], "a"), "touch");
+    assert_eq!(answer_of(&qs[2], ""), "");
+    // a word that only looks like it stays
+    assert_eq!(parse_questions("Q: x\nA: not recommended here")[0].options, vec!["not recommended here"]);
+    let r = format!("{:?}", area_questions_request("make a tool", &["a: b".to_string()], &[]));
+    assert!(r.contains("end that option with (Recommended)") && r.contains("at most one per question"), "{}", r);
 }

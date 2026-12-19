@@ -21,6 +21,25 @@ pub const MAX_ROUNDS: usize = 3; // rounds of questions: after each, the advisor
 pub struct Question {
     pub text: String,
     pub options: Vec<String>, // A, B, C... (YOURS is added by the screen, never here)
+    pub recommended: Option<usize>, // the option the model marked (Recommended): picked when the question shows
+}
+
+pub const RECOMMENDED: &str = "(Recommended)";
+
+// an option's text without a "(Recommended)" mark at its end, and whether it had one
+fn strip_recommended(t: &str) -> (String, bool) {
+    let l = t.trim_end().trim_end_matches(['*', '.']).trim_end();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(body) = l.strip_suffix(close) {
+            if let Some(i) = body.rfind(open) {
+                if body[i + 1..].trim().eq_ignore_ascii_case("recommended") {
+                    let rest = body[..i].trim_end().trim_end_matches(['-', '—', ',', ':']).trim_end();
+                    return (rest.to_string(), true);
+                }
+            }
+        }
+    }
+    (t.to_string(), false)
 }
 
 fn msg(c: &str) -> Vec<Json> {
@@ -116,7 +135,7 @@ pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, 
         }
     }
     u.push_str(
-        "\nTurn the areas into questions for the user. Each area gets every question it needs (one or more): every point in it that is open and would change the result is its own question; do not leave one out because the list is getting long. The most important first, in the language of the message. Give each question every real, different answer worth offering as an option, not only the first few that come to mind, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). The number of options follows the question, never a habit: two when there are two answers, many when there are many, and, where the user may well want several of them together, the combinations that make sense as options of their own (two of them together, all of them). Never put two features, parts or extras together in one option: every option is one choice about one thing. Something the work may or may not include (a feature, an extra, an optional part) is never an option of a bigger question: it is a question of its own, one per feature, with exactly two options, yes and no in the language of the message; put these after the main questions. A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Use exactly this form, one item per line, a blank line between questions, and nothing else (as many option lines as the question has):\nQ: the question\nA: an option\nB: another option",
+        "\nTurn the areas into questions for the user. Each area gets every question it needs (one or more): every point in it that is open and would change the result is its own question; do not leave one out because the list is getting long. The most important first, in the language of the message. Give each question every real, different answer worth offering as an option, not only the first few that come to mind, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). The number of options follows the question, never a habit: two when there are two answers, many when there are many, and, where the user may well want several of them together, the combinations that make sense as options of their own (two of them together, all of them). Never put two features, parts or extras together in one option: every option is one choice about one thing. Something the work may or may not include (a feature, an extra, an optional part) is never an option of a bigger question: it is a question of its own, one per feature, with exactly two options, yes and no in the language of the message; put these after the main questions. A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Where one option is the better choice for this request (from the message and the answers so far), end that option with (Recommended): at most one per question, none where only the user can tell. Use exactly this form, one item per line, a blank line between questions, and nothing else (as many option lines as the question has):\nQ: the question\nA: an option\nB: another option (Recommended)",
     );
     msg(&u)
 }
@@ -160,7 +179,7 @@ pub fn parse_questions(text: &str) -> Vec<Question> {
         if let Some(q) = l.strip_prefix("Q:").or_else(|| l.strip_prefix("Q.")) {
             let q = q.trim().trim_matches('*').trim();
             if !q.is_empty() {
-                out.push(Question { text: q.to_string(), options: vec![] });
+                out.push(Question { text: q.to_string(), options: vec![], recommended: None });
             }
             continue;
         }
@@ -171,8 +190,12 @@ pub fn parse_questions(text: &str) -> Vec<Question> {
             let want = (b'A' + q.options.len() as u8) as char;
             if c.to_ascii_uppercase() == want && matches!(sep, ':' | ')' | '.') {
                 let t = l[c.len_utf8() + sep.len_utf8()..].trim().trim_matches('*').trim();
+                let (t, rec) = strip_recommended(t);
                 if !t.is_empty() && q.options.len() < MAX_OPTIONS {
-                    q.options.push(t.to_string());
+                    if rec && q.recommended.is_none() {
+                        q.recommended = Some(q.options.len());
+                    }
+                    q.options.push(t);
                 }
             }
         }
@@ -327,9 +350,13 @@ pub fn clean_prompt(text: &str) -> Option<String> {
     if t.is_empty() { None } else { Some(t.to_string()) }
 }
 
-// the answer to a question typed in a pipe: a letter picks an option, anything else is the user's own
+// the answer to a question typed in a pipe: a letter picks an option, an empty line the recommended one,
+// anything else is the user's own
 pub fn answer_of(q: &Question, line: &str) -> String {
     let l = line.trim();
+    if l.is_empty() {
+        return q.recommended.and_then(|i| q.options.get(i).cloned()).unwrap_or_default();
+    }
     let mut ch = l.chars();
     if let (Some(c), None) = (ch.next(), ch.next()) {
         let i = c.to_ascii_uppercase() as i32 - 'A' as i32;
