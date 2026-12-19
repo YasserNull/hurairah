@@ -70,6 +70,8 @@ struct Drive {
     n: usize,     // steps (and check turns) this request has had
     ran: bool,    // a command ran during this step's turns (its check)
     asked: bool,  // the model was asked once to run the check it skipped
+    cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
+    resumed: bool, // it was given one more turn to finish after such an end
 }
 
 // ---------- the / menu (pure, tested) ----------
@@ -3243,7 +3245,7 @@ impl Repl {
                     // would bring the same call back (the same context gives the same call), so the message ends
                     let said = a.content.trim().to_string();
                     let what = format!("the model called a tool again after the limit of {} calls", tools::MAX_CALLS);
-                    return self.end_turn(&what, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said });
+                    return self.end_turn(&what, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
                 }
                 self.backs = 0;
                 if a.text_calls && self.mode == Mode::Native {
@@ -3300,6 +3302,20 @@ impl Repl {
         let mut n = 0;
         if let Some(dr) = self.drive.take() {
             n = dr.n;
+            // the step's turn ended before it was done: one more turn to finish it, from where it stopped (a new
+            // turn: the call limit starts again); cut short again, the steps stop and the step stays open
+            if dr.cut {
+                let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
+                let total = self.todo.len();
+                if dr.resumed || n >= todo::MAX_STEPS {
+                    out(&format!("{}· step {}/{} stopped again before it was done: the steps stop here{}\n\n", dim, i + 1, total, r));
+                    return None;
+                }
+                out(&format!("{}· step {}/{}: its turn stopped before it was done, going on with it{}\n", dim, i + 1, total, r));
+                let prompt = todo::continue_prompt(i, total, &dr.text);
+                self.drive = Some(Drive { n: n + 1, cut: false, resumed: true, ..dr });
+                return Some(self.submit_now(&prompt, tx));
+            }
             // no command ran in this step's turn: the model is asked once to run its check (with commands on)
             if !dr.ran && !dr.asked && self.sw.command.on() && n < todo::MAX_STEPS {
                 let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
@@ -3321,7 +3337,7 @@ impl Repl {
         let text = self.todo[i].text.clone();
         let total = self.todo.len();
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
@@ -3424,7 +3440,7 @@ impl Repl {
                 Some(c) => c,
                 None if self.stuck => {
                     let what = format!("{} calls in a row repeated earlier ones", crate::repeat::MAX_RUN);
-                    return self.end_turn(&what, &crate::repeat::run_note());
+                    return self.end_turn(&what, &crate::repeat::run_note(), tx);
                 }
                 None => return Step::Answering(self.ask(tx.clone())),
             };
@@ -3696,7 +3712,7 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         self.backs += 1;
         if self.backs > crate::repeat::MAX_BACKS {
-            return self.end_turn(&format!("{} once more after going back", what), "(stopped: it repeated the same answer)");
+            return self.end_turn(&format!("{} once more after going back", what), "(stopped: it repeated the same answer)", tx);
         }
         out(&format!("{}· {}: went back to before it and asked again{}\n", dim, what, r));
         crate::debuglog::log("repeat", vec![("what", Json::str(what))]);
@@ -3705,16 +3721,24 @@ impl Repl {
     }
 
     // A turn that cannot go on (the call limit, repeats): its last message closes the turn's messages, and the
-    // turn ends here.
-    fn end_turn(&mut self, what: &str, said: &str) -> Step {
+    // turn ends here. A step of /steps is not dropped: it gets one more turn to finish (next_step).
+    fn end_turn(&mut self, what: &str, said: &str, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
-        out(&format!("{}· {}: this message ends here{}\n\n", dim, what, r));
         crate::debuglog::log("end_turn", vec![("what", Json::str(what))]);
         self.queue.clear();
         self.messages.push(msg("assistant", said));
-        self.drive = None;
-        self.end_jobs();
         self.save();
+        if let Some(dr) = self.drive.as_mut() {
+            out(&format!("{}· {}: this turn ends here{}\n", dim, what, r));
+            dr.cut = true;
+            if let Some(s) = self.next_step(tx) {
+                return s;
+            }
+            self.drive = None;
+        } else {
+            out(&format!("{}· {}: this message ends here{}\n\n", dim, what, r));
+        }
+        self.end_jobs();
         Step::Idle
     }
 

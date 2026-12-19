@@ -595,3 +595,45 @@ fn a_dev_server_runs_as_a_job_and_is_stopped_when_the_answer_ends() {
     // and the server is gone
     assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err(), "the server still runs");
 }
+
+// a to-do list of two parts, then whatever `step` gives for request n (3 on)
+fn two_step_server(step: fn(usize) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
+    server(Box::new(move |path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "part one"}, {"text": "part two"}]"#), done("tool_calls")]),
+            2 => sse(&[content("The plan is ready."), done("stop")]),
+            _ if n > 20 => sse(&[content("runaway"), done("stop")]),
+            _ => step(n),
+        }
+    }))
+}
+
+#[test]
+fn a_step_cut_short_by_repeats_goes_on_in_a_turn_of_its_own() {
+    // step 1's turn ends after three repeated calls: the step is not dropped, it gets one more turn, then step 2
+    let (port, got) = two_step_server(|n| match n {
+        3..=6 => sse(&[command_call(n, "echo stuck"), done("tool_calls")]),
+        7 => sse(&[content("Wrote part one."), done("stop")]),
+        _ => sse(&[content("Wrote part two."), done("stop")]),
+    });
+    let out = run(port, "/command auto\nmake the thing\n");
+    for l in ["this turn ends here", "· step 1/2: its turn stopped before it was done, going on with it", "Wrote part one.", "· step 2/2: part two", "Wrote part two."] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    assert!(!out.contains("this message ends here") && !out.contains("runaway"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[6].contains("stopped before it was done") && got[6].contains("do not run again what already ran"), "{}", got[6]);
+}
+
+#[test]
+fn a_step_cut_short_twice_stops_the_steps_and_stays_open() {
+    let (port, got) = two_step_server(|n| sse(&[command_call(n, "echo stuck"), done("tool_calls")]));
+    let out = run(port, "/command auto\nmake the thing\n");
+    assert!(out.contains("· step 1/2 stopped again before it was done: the steps stop here"), "{}", out);
+    assert!(!out.contains("step done: part one") && !out.contains("step 2/2") && !out.contains("runaway"), "{}", out);
+    // 3 runs it, 4-6 repeat it, 7 is the step's second turn, 7-9 repeat it again
+    assert_eq!(got.lock().unwrap().len(), 9);
+}

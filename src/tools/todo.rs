@@ -79,6 +79,16 @@ pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
     )
 }
 
+// the message for a step whose turn stopped before it was done (the call limit, repeats): go on from there
+pub fn continue_prompt(i: usize, total: usize, text: &str) -> String {
+    format!(
+        "Step {} of {} ({}) stopped before it was done. Go on with this step from where it stopped: what was done and what the tools gave back is above, so do not run again what already ran. Finish the step, run its check, and mark it done with the to-do tool.",
+        i + 1,
+        total,
+        text
+    )
+}
+
 // the message for a step whose turn ran no check: run it now, fix until it passes
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
