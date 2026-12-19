@@ -163,4 +163,6 @@ fn steps_one_at_a_time() {
     assert_eq!(next_open(&v), None);
     let p = step_prompt(1, 3, "b");
     assert!(p.starts_with("Step 2 of 3 on the to-do list: b\nDo this step only."), "{}", p);
+    // one unit at a time, and a line with a reason the code does not show gets a comment saying it
+    assert!(p.contains("its one unit of code") && p.contains("short comment with that reason"), "{}", p);
 }
