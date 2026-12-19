@@ -19,3 +19,4 @@ pub mod skills;
 pub mod debuglog;
 pub mod render;
 pub mod repeat;
+pub mod looplog;

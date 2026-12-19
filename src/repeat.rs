@@ -111,6 +111,11 @@ impl Log {
         }
     }
 
+    // the last call seen, as its name and arguments (for a report)
+    pub fn last_call(&self) -> Option<String> {
+        self.calls.last().map(|c| c.key.clone())
+    }
+
     // the result of call n (from 1), if it was kept
     pub fn result_of(&self, n: usize) -> Option<&str> {
         self.calls.get(n.checked_sub(1)?)?.result.as_deref()

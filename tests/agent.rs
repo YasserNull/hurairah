@@ -301,7 +301,8 @@ fn the_same_command_again_gets_its_earlier_result_back() {
         sse(&[content("Let me just do one command at a time."), command_call(n, "echo repeat-me"), done("tool_calls")])
     }));
     let out = run(port, "/steps off\n/command auto\ngo\n");
-    assert!(out.contains("its result went back to the model"), "{}", out);
+    assert!(out.contains("repeat caught · tool call: command with the same arguments as call 1"), "{}", out);
+    assert!(out.contains("the details of each repeat go to") && out.contains("loop.md"), "{}", out);
     assert!(out.contains("The folders are there."), "{}", out);
     assert!(!out.contains("this message ends here"), "{}", out);
     assert_eq!(out.matches("Ran echo repeat-me").count(), 1, "{}", out);
@@ -351,7 +352,7 @@ fn a_repeated_call_beside_a_new_one_is_not_run() {
     }));
     let out = run(port, "/steps off\n/command auto\ngo\n");
     assert!(out.contains("all done"), "{}", out);
-    assert!(out.contains("the same call as call 1"), "{}", out);
+    assert!(out.contains("repeat caught · tool call: command with the same arguments as call 1"), "{}", out);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 3);
     assert!(got[2].contains("second-one\\n") && got[2].contains("Not run again"), "{}", got[2]);
