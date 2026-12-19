@@ -137,3 +137,32 @@ fn a_failed_advisor_still_sends_the_prompt() {
     assert!(out.contains("ANSWERED"), "{}", out);
     assert!(got.lock().unwrap().iter().any(|b| !b.starts_with("ADVISOR") && b.contains(r#""content":"make a tool""#)));
 }
+
+// The advisor asks at the end of the chat as the next main request sends it: the same messages and tools before
+// its own message, so the server takes the chat up from its cache for the advisor and again for the main request.
+#[test]
+fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
+    use hurairah::json::{self, Json};
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a tool\na\na\ny\nnow add tests\nb\nb\ny\n");
+    assert_eq!(out.matches("ANSWERED").count(), 2, "{}", out);
+    let g = got.lock().unwrap();
+    let parse = |b: &str| json::parse(b.strip_prefix("ADVISOR ").unwrap_or(b)).unwrap();
+    let msgs = |v: &Json| v.get("messages").and_then(Json::as_arr).unwrap().to_vec();
+    let mains: Vec<Json> = g.iter().filter(|b| !b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
+    let advs: Vec<Json> = g.iter().filter(|b| b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
+    assert_eq!((mains.len(), advs.len()), (2, 4), "{:?}", g);
+    // the second prompt's two advisor requests (questions, rewrite) and the main request after them
+    let main = msgs(&mains[1]);
+    for a in &advs[2..] {
+        let am = msgs(a);
+        assert_eq!(am.len(), main.len(), "the chat and one advisor message");
+        assert_eq!(am[..am.len() - 1], main[..main.len() - 1], "the same chat before it");
+        let last = am.last().unwrap();
+        assert_eq!(last.get("role").and_then(Json::as_str), Some("user"));
+        assert!(last.get("content").and_then(Json::as_str).unwrap().starts_with(hurairah::advisor::ADVISOR_NOTE));
+        assert_eq!(a.get("tools").map(|t| t.dump()), mains[1].get("tools").map(|t| t.dump()), "the same tools");
+    }
+    // the chat itself holds no advisor message
+    assert!(main.iter().all(|m| !m.get("content").and_then(Json::as_str).unwrap_or("").contains(hurairah::advisor::ADVISOR_NOTE)));
+}

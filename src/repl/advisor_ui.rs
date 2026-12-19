@@ -37,19 +37,17 @@ fn as_refs(v: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 impl Repl {
-    // the last exchange of the chat, for the questions
-    fn last_exchange(&self) -> Option<(String, String)> {
-        let content = |m: &Json| m.get("content").and_then(Json::as_str).unwrap_or("").to_string();
-        let role = |m: &Json| m.get("role").and_then(Json::as_str).unwrap_or("").to_string();
-        let ai = self.messages.iter().rposition(|m| role(m) == "assistant" && !content(m).trim().is_empty())?;
-        let ui = self.messages[..ai].iter().rposition(|m| role(m) == "user")?;
-        Some((content(&self.messages[ui]), content(&self.messages[ai])))
-    }
-
-    // one request of the advisor's own, on its own thread; the model's text comes back through `done`
+    // the advisor's request, on its own thread: at the end of the chat as the main request will send it (the
+    // same system prompt, tools and messages), so the server reads only the advisor's message and the chat's
+    // next turn is not read again; the model's text comes back through `done`
     fn advise_thread(&self, msgs: Vec<Json>, done: impl FnOnce(Result<String, String>) + Send + 'static) -> Step {
         let cancel = Arc::new(AtomicBool::new(false));
-        let req = api::chat_request(&self.model.id, &msgs, self.judge_effort().as_deref());
+        let note = self.system_text();
+        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let chat = tools::wire(&self.messages, &note, self.mode, full);
+        // the tools the turn's first request will offer (its count of calls starts again at 0)
+        let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        let req = api::chat_request_tools(&self.model.id, &advisor::in_chat(chat, msgs), self.judge_effort().as_deref(), Some(&defs));
         let (ep, c2) = (self.ep.clone(), cancel.clone());
         thread::spawn(move || done(learn::server::ask(&ep, &req, None, c2).map(|v| if v.content.trim().is_empty() { v.reasoning } else { v.content })));
         Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
@@ -57,11 +55,10 @@ impl Repl {
 
     pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         out(&format!("{}advisor · reading your prompt{}\n", self.c(DIM), self.c(RESET)));
-        let before = self.last_exchange();
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let index = if self.sw.skills { Some(crate::skills::index(self.project_root().as_deref())) } else { None };
-        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), &offered, index.as_deref());
+        let msgs = advisor::questions_request(line, None, &offered, index.as_deref()); // the chat is there before it
         let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {

@@ -3,8 +3,9 @@
 // then rewrites the prompt with the answers in it. Greetings, thanks and clear requests get no questions.
 // The model decides how many questions and how many options; the limits here only keep a broken reply
 // from filling the screen. The
-// user sees the new prompt and picks which one is sent. The questions and the rewrite are requests of
-// their own: they are not part of the chat, so the chat holds only the prompt that was sent.
+// user sees the new prompt and picks which one is sent. The questions and the rewrite are asked at the end
+// of the chat as it stands (in_chat()), so the server takes the chat up from its cache and, once the advisor
+// is done, the main request goes on from there too; the chat itself keeps only the prompt that was sent.
 
 use crate::json::Json;
 use crate::term::Key;
@@ -28,6 +29,23 @@ fn head(s: &str, n: usize) -> String {
     let t: String = s.chars().take(n).collect();
     if t.len() < s.len() { t + " [...]" } else { t }
 }
+
+// The advisor's request at the end of the chat: `chat` exactly as the main request sends it (the same system
+// prompt, tools and messages), then the advisor's message. The start is the main request's to the token, so the
+// server reads only the advisor's message, and the chat's next turn goes on from the same place: a request of
+// its own with only the advisor's message would push the chat out of the engine and the whole chat would be
+// read again. The model is told that the message is the advisor's and that it answers in text.
+pub fn in_chat(chat: Vec<Json>, ask: Vec<Json>) -> Vec<Json> {
+    let mut v = chat;
+    for m in ask {
+        let c = m.get("content").and_then(Json::as_str).unwrap_or("").to_string();
+        let text = format!("{}\n\n{}", ADVISOR_NOTE, c);
+        v.push(Json::obj(vec![("role", Json::str("user")), ("content", Json::str(&text))]));
+    }
+    v
+}
+
+pub const ADVISOR_NOTE: &str = "[This message is from the assistant's prompt advisor, not the user, and it is not part of the chat: answer it with text only, in the form it asks for, and call no tool.]";
 
 // `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
 // `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
