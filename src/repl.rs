@@ -928,6 +928,8 @@ pub struct Repl {
     capped: bool,             // the limit of tool calls for it was hit: no call runs again, the model answers
     repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
     backs: usize,             // times in a row hurairah went back to before a repeat
+    repeat_run: usize,        // repeated calls in a row in this turn (each got its earlier result)
+    stuck: bool,              // that run reached repeat::MAX_RUN: the turn ends once the queue is done
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
@@ -1243,6 +1245,8 @@ impl Repl {
             capped: false,
             repeats: crate::repeat::Log::default(),
             backs: 0,
+            repeat_run: 0,
+            stuck: false,
             skill_ok: false,
             skills_yes: vec![],
             index: vec![],
@@ -1301,6 +1305,8 @@ impl Repl {
         self.backs = 0;
         self.turn_calls = 0;
         self.capped = false;
+        self.repeat_run = 0;
+        self.stuck = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
@@ -2033,6 +2039,8 @@ impl Repl {
         self.queue.clear();
         self.turn_calls = 0;
         self.capped = false;
+        self.repeat_run = 0;
+        self.stuck = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         // a step of /steps keeps what the request allowed
@@ -3233,22 +3241,9 @@ impl Repl {
                 if self.capped {
                     // the model was told that no tool runs again for this message and still called one: a refusal
                     // would bring the same call back (the same context gives the same call), so the message ends
-                    out(&format!("{}· the model called a tool again after the limit of {} calls: this message ends here{}\n\n", dim, tools::MAX_CALLS, r));
-                    let said = a.content.trim();
-                    self.messages.push(msg("assistant", if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { said }));
-                    self.drive = None;
-                    self.end_jobs();
-                    self.save();
-                    return Step::Idle;
-                }
-                // every call of this answer repeats an earlier one with nothing changed since: go back to before it
-                let reps: Vec<Option<usize>> = calls.iter().map(|c| self.repeats.earlier(&c.name, &c.args)).collect();
-                if let (Some(c), Some(Some(n))) = (calls.first(), reps.first()) {
-                    if reps.iter().all(|x| x.is_some()) {
-                        let what = format!("{} again with the same arguments as call {}, and nothing changed since", c.name, n);
-                        let note = crate::repeat::call_note(&c.name, &c.args, *n);
-                        return self.go_back(&what, &note, tx);
-                    }
+                    let said = a.content.trim().to_string();
+                    let what = format!("the model called a tool again after the limit of {} calls", tools::MAX_CALLS);
+                    return self.end_turn(&what, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said });
                 }
                 self.backs = 0;
                 if a.text_calls && self.mode == Mode::Native {
@@ -3427,6 +3422,10 @@ impl Repl {
         loop {
             let call = match self.queue.pop_front() {
                 Some(c) => c,
+                None if self.stuck => {
+                    let what = format!("{} calls in a row repeated earlier ones", crate::repeat::MAX_RUN);
+                    return self.end_turn(&what, &crate::repeat::run_note());
+                }
                 None => return Step::Answering(self.ask(tx.clone())),
             };
             let name = call.name.clone();
@@ -3464,12 +3463,19 @@ impl Repl {
                 continue;
             }
             // a call that repeats an earlier one of this request (other calls of its answer are new): not run
+            // a call that repeats an earlier one of this request: not run, it gets the earlier result back
             if let Some(n) = self.repeats.earlier(&name, &call.args) {
-                self.tool_line(&format!("{} not run · the same call as call {}, and nothing changed since", name, n));
-                self.add_result(&call, &crate::repeat::result_text(n));
+                self.repeat_run += 1;
+                if self.repeat_run >= crate::repeat::MAX_RUN {
+                    self.stuck = true;
+                }
+                let earlier = self.repeats.result_of(n).map(|t| t.to_string());
+                self.tool_line(&format!("{} not run · the same call as call {}, and nothing changed since: its result went back to the model", name, n));
+                self.add_result(&call, &crate::repeat::result_text(n, earlier.as_deref()));
                 continue;
             }
-            self.repeats.add(&name, &call.args);
+            self.repeat_run = 0;
+            self.repeats.add_call(&call.id, &name, &call.args);
             match name.as_str() {
                 "expert" => {
                     let want = call.arg("name").unwrap_or_default();
@@ -3690,13 +3696,7 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         self.backs += 1;
         if self.backs > crate::repeat::MAX_BACKS {
-            out(&format!("{}· {} once more after going back: this message ends here{}\n\n", dim, what, r));
-            self.queue.clear();
-            self.messages.push(msg("assistant", "(stopped: it repeated the same step)"));
-            self.drive = None;
-            self.end_jobs();
-            self.save();
-            return Step::Idle;
+            return self.end_turn(&format!("{} once more after going back", what), "(stopped: it repeated the same answer)");
         }
         out(&format!("{}· {}: went back to before it and asked again{}\n", dim, what, r));
         crate::debuglog::log("repeat", vec![("what", Json::str(what))]);
@@ -3704,7 +3704,22 @@ impl Repl {
         Step::Answering(self.ask(tx.clone()))
     }
 
+    // A turn that cannot go on (the call limit, repeats): its last message closes the turn's messages, and the
+    // turn ends here.
+    fn end_turn(&mut self, what: &str, said: &str) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        out(&format!("{}· {}: this message ends here{}\n\n", dim, what, r));
+        crate::debuglog::log("end_turn", vec![("what", Json::str(what))]);
+        self.queue.clear();
+        self.messages.push(msg("assistant", said));
+        self.drive = None;
+        self.end_jobs();
+        self.save();
+        Step::Idle
+    }
+
     fn add_result(&mut self, call: &Call, text: &str) {
+        self.repeats.result(&call.id, text);
         self.messages.push(tools::result(call, text));
     }
 

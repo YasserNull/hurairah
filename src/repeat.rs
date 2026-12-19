@@ -1,7 +1,10 @@
 // Repeats within one request of the user: the same tool call with the same arguments when nothing that could
-// change its result has run since, and the same answer word for word. A model answering greedily (the same
-// context gives the same tokens) that repeats once will repeat again, so hurairah goes back to before the
-// repeat and tells the model what it was about to do again; the context is then different and so is the answer.
+// change its result has run since, and the same answer word for word.
+// - A repeated call is not run: it gets the result the earlier call had, with a line saying it already ran, so
+//   the model sees what came back and goes on (a model often repeats a call whose result it did not take in).
+//   Only MAX_RUN repeated calls in a row, with no new call between, end the turn.
+// - A repeated answer: hurairah goes back to before it and tells the model it was about to write it again
+//   (greedy answers give the same tokens for the same context, so the context must change).
 //
 // What may change a result: command (it can touch anything) and skill (it can save a file). Any other call
 // reads only. A call counts as a repeat when an identical call ran earlier and no call that may change
@@ -9,12 +12,20 @@
 
 use crate::json::{self, Json};
 
-// times in a row hurairah goes back to before a repeat; one more repeat after that ends the message
+// times in a row hurairah goes back to before a repeated answer; one more repeat after that ends the turn
 pub const MAX_BACKS: usize = 1;
+
+// repeated calls in a row (each answered with its earlier result) that end the turn
+pub const MAX_RUN: usize = 3;
+
+// how much of the earlier result a repeated call gets back
+pub const RESULT_CHARS: usize = 4000;
 
 pub struct Seen {
     key: String,
     changes: bool,
+    id: String,
+    result: Option<String>,
 }
 
 #[derive(Default)]
@@ -78,9 +89,31 @@ impl Log {
     }
 
     pub fn add(&mut self, name: &str, args: &str) {
+        self.add_call("", name, args);
+    }
+
+    // the same, with the call's id, so its result can be kept (result())
+    pub fn add_call(&mut self, id: &str, name: &str, args: &str) {
         if watched(name) {
-            self.calls.push(Seen { key: key(name, args), changes: changes(name) });
+            self.calls.push(Seen { key: key(name, args), changes: changes(name), id: id.to_string(), result: None });
         }
+    }
+
+    // the result a call got (the first one given for its id)
+    pub fn result(&mut self, id: &str, text: &str) {
+        if id.is_empty() {
+            return;
+        }
+        if let Some(c) = self.calls.iter_mut().rev().find(|c| c.id == id) {
+            if c.result.is_none() {
+                c.result = Some(text.to_string());
+            }
+        }
+    }
+
+    // the result of call n (from 1), if it was kept
+    pub fn result_of(&self, n: usize) -> Option<&str> {
+        self.calls.get(n.checked_sub(1)?)?.result.as_deref()
     }
 
     // an answer with no calls: true when the same text came earlier in this request (an empty one never counts)
@@ -98,21 +131,28 @@ impl Log {
 }
 
 // shown to the model at the end of the request it is asked again with
-pub fn call_note(name: &str, args: &str, n: usize) -> String {
-    let a: String = args.trim().chars().take(200).collect();
-    format!(
-        "(You were about to call {} again with the same arguments as call {} of this request ({}), and nothing has changed since, so it would give the same result, which is above. Do not call it again: use that result, take a different step, or answer the user.)",
-        name.trim(),
-        n,
-        if a.is_empty() { "{}" } else { a.as_str() }
-    )
-}
-
 pub fn answer_note() -> String {
     "(You were about to write the same answer, word for word, as earlier in this request. Do not repeat it: do this step's own work, or say plainly that it is already done.)".to_string()
 }
 
-// the result a repeated call gets when other calls of the same answer are new (only those run)
-pub fn result_text(n: usize) -> String {
-    format!("not run: the same call with the same arguments as call {} of this request, and nothing has changed since; its result is above.", n)
+// the result a repeated call gets: the earlier call's result, said to be that, and what to do now
+pub fn result_text(n: usize, earlier: Option<&str>) -> String {
+    let head = format!("Not run again: this is the same call with the same arguments as call {} of this request, and nothing has changed since, so the result is the same.", n);
+    let tail = "Use this result and go on with the next part of the task; do not make this call again.";
+    match earlier {
+        Some(e) => {
+            let total = e.chars().count();
+            let mut body: String = e.chars().take(RESULT_CHARS).collect();
+            if total > RESULT_CHARS {
+                body.push_str(&format!("\n[... {} more characters]", total - RESULT_CHARS));
+            }
+            format!("{} Its result was:\n{}\n\n{}", head, body, tail)
+        }
+        None => format!("{} Its result is above. {}", head, tail),
+    }
+}
+
+// the line that ends a turn after MAX_RUN repeated calls in a row
+pub fn run_note() -> String {
+    format!("(stopped: {} calls in a row repeated earlier ones)", MAX_RUN)
 }

@@ -40,3 +40,17 @@ fn jasosa_runs_again_on_purpose_and_clear_forgets() {
     assert_eq!(l.earlier("todo", r#"{"items":["a"]}"#), None);
     assert!(!l.answer_repeats("done"));
 }
+
+#[test]
+fn a_call_keeps_its_first_result_and_a_repeat_gets_it_back() {
+    let mut l = Log::default();
+    l.add_call("c1", "command", r#"{"command": "ls"}"#);
+    l.result("c1", "a\nb\n");
+    l.result("c1", "later text for the same id is not kept");
+    assert_eq!(l.result_of(1), Some("a\nb\n"));
+    assert_eq!(l.result_of(2), None);
+    let t = hurairah::repeat::result_text(1, l.result_of(1));
+    assert!(t.contains("call 1") && t.contains("a\nb\n") && t.contains("do not make this call again"), "{}", t);
+    let long = "x".repeat(hurairah::repeat::RESULT_CHARS + 10);
+    assert!(hurairah::repeat::result_text(1, Some(&long)).contains("[... 10 more characters]"));
+}

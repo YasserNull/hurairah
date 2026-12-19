@@ -288,32 +288,34 @@ fn command_call(n: usize, command: &str) -> String {
 }
 
 #[test]
-fn the_same_command_again_goes_back_and_asks_with_a_note() {
-    // the model runs a command, then writes the same call again (as in a greedy loop): hurairah does not run it,
-    // drops that answer and asks again with a note that says what it was about to repeat
+fn the_same_command_again_gets_its_earlier_result_back() {
+    // the model runs a command, then writes the same call again (it did not take the output in): hurairah does not
+    // run it, gives it the earlier output with a line saying so, and the model goes on
     let (port, got) = server(Box::new(|path, body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
         }
-        if body.contains("You were about to call command again") {
-            return sse(&[content("The tree is clean."), done("stop")]);
+        if body.contains("Not run again") {
+            return sse(&[content("The folders are there."), done("stop")]);
         }
         sse(&[content("Let me just do one command at a time."), command_call(n, "echo repeat-me"), done("tool_calls")])
     }));
     let out = run(port, "/steps off\n/command auto\ngo\n");
-    assert!(out.contains("went back to before it and asked again"), "{}", out);
-    assert!(out.contains("The tree is clean."), "{}", out);
+    assert!(out.contains("its result went back to the model"), "{}", out);
+    assert!(out.contains("The folders are there."), "{}", out);
+    assert!(!out.contains("this message ends here"), "{}", out);
+    assert_eq!(out.matches("Ran echo repeat-me").count(), 1, "{}", out);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 3, "{}", got.len());
-    // the third request has the note, the first call and its result, and not the repeated answer
-    assert!(got[2].contains("same arguments as call 1"), "{}", got[2]);
-    assert_eq!(got[2].matches(r#""tool_calls""#).count(), 1, "{}", got[2]);
-    assert_eq!(out.matches("Ran echo repeat-me").count(), 1, "{}", out);
+    // the repeated call stays in the chat with its result: the earlier output, said to be call 1's
+    assert!(got[2].contains("same arguments as call 1") && got[2].contains("Its result was:"), "{}", got[2]);
+    assert_eq!(got[2].matches(r#""tool_calls""#).count(), 2, "{}", got[2]);
+    assert!(got[2].matches("repeat-me\\n").count() >= 2, "{}", got[2]);
 }
 
 #[test]
-fn a_repeat_after_going_back_ends_the_message() {
-    // a model that writes the same call whatever it is told: one go back, then the message ends
+fn three_repeated_calls_in_a_row_end_the_turn() {
+    // a model that writes the same call whatever it gets back: three repeats, then the turn ends
     let (port, got) = server(Box::new(|path, _body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
@@ -324,9 +326,10 @@ fn a_repeat_after_going_back_ends_the_message() {
         sse(&[command_call(n, "echo stuck"), done("tool_calls")])
     }));
     let out = run(port, "/steps off\n/command auto\ngo\n");
-    assert!(out.contains("once more after going back: this message ends here"), "{}", out);
+    assert!(out.contains("3 calls in a row repeated earlier ones: this message ends here"), "{}", out);
     assert!(!out.contains("runaway"), "{}", out);
-    assert_eq!(got.lock().unwrap().len(), 3);
+    assert_eq!(out.matches("Ran echo stuck").count(), 1, "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 4);
 }
 
 #[test]
@@ -351,7 +354,7 @@ fn a_repeated_call_beside_a_new_one_is_not_run() {
     assert!(out.contains("the same call as call 1"), "{}", out);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 3);
-    assert!(got[2].contains("second-one\\n") && got[2].contains("not run: the same call"), "{}", got[2]);
+    assert!(got[2].contains("second-one\\n") && got[2].contains("Not run again"), "{}", got[2]);
 }
 
 #[test]
