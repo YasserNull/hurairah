@@ -115,7 +115,7 @@ pub fn fix_prompt(step: &str, found: &[Finding], round: usize) -> String {
     }
     s.push_str("Fix each of them in this part, editing only what the finding needs. Where a finding is wrong because the line is there for a reason, keep the line and write that reason in a short comment above it instead. Then run the part's check again with the command tool and fix until it passes. Say in one line per finding what you did.");
     if round >= MAX_ROUNDS {
-        s.push_str(" This is the last review round for this part.");
+        s.push_str(" This is the last round of fixes for this part.");
     }
     s
 }

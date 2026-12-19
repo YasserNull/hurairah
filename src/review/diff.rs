@@ -43,17 +43,31 @@ pub fn take(root: &Path) -> Snapshot {
     s
 }
 
-// the files that differ between two snapshots, in path order: (path, before, after); None is a file not there
+// whether the reviewer reads a file: code and its build files, not prose (Todo.md, Notes.md, index.md, a
+// README), plain text, logs or lock files written by tools
+pub fn is_code(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let lower = name.to_ascii_lowercase();
+    if matches!(scan::lang_of(path), "markdown" | "text") {
+        return false;
+    }
+    if lower.ends_with(".lock") || lower.ends_with(".log") || lower == "package-lock.json" || lower == "pnpm-lock.yaml" {
+        return false;
+    }
+    true
+}
+
+// the code files that differ between two snapshots, in path order: (path, before, after); None is a file not there
 pub fn changed<'a>(before: &'a Snapshot, after: &'a Snapshot) -> Vec<(&'a str, Option<&'a Seen>, Option<&'a Seen>)> {
     let mut v = Vec::new();
     for (p, a) in &after.files {
         let b = before.files.get(p);
-        if b != Some(a) {
+        if b != Some(a) && is_code(p) {
             v.push((p.as_str(), b, Some(a)));
         }
     }
     for (p, b) in &before.files {
-        if !after.files.contains_key(p) {
+        if !after.files.contains_key(p) && is_code(p) {
             v.push((p.as_str(), Some(b), None));
         }
     }

@@ -566,7 +566,7 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
             _ => sse(&[content("Tested: it prints 1."), done("stop")]),
         }
     }));
-    let out = run(port, "/command auto\nwrite the app\n");
+    let out = run(port, "/command auto\n/code-reviewer off\nwrite the app\n");
     for l in ["· tests: 1 file changed, testing them", "Tested: it prints 1."] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
@@ -615,7 +615,7 @@ fn a_dev_server_runs_as_a_job_and_is_stopped_when_the_answer_ends() {
             _ => sse(&[content("The page says hi-from-php."), done("stop")]),
         }
     }));
-    let out = run(port, "/command auto\n/tests off\nmake a php page and try it\n");
+    let out = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake a php page and try it\n");
     for l in ["Started job 1 · php -S", "Job 1 · read", "The page says hi-from-php.", "· stopped the job left running: php -S"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }

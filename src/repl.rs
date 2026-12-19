@@ -17,9 +17,11 @@ use crate::project::{self, Project};
 mod init_ui;
 mod topic_ui;
 mod advisor_ui;
+mod review_ui;
 mod replay;
 pub use replay::replay;
 use advisor_ui::AdvisePending;
+use review_ui::Part;
 use init_ui::{InitDone, InitPending, ProbeDone};
 use topic_ui::{TopicDone, TopicRun};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
@@ -747,6 +749,7 @@ enum Ev {
     AdviseQs(Box<AdvisePending>, Result<(), String>), // /advisor: the questions are in the pending
     AdviseSkills(Box<AdvisePending>, Result<(), String>), // /advisor: the skills expert's picks are in the pending
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
+    ReviewEnd(Result<String, String>), // /code-reviewer: the reviewer's answer on the part just written
 }
 
 // @learn running on its own thread
@@ -965,6 +968,7 @@ pub struct Repl {
     sum_from: Option<Instant>, // when this request started (None: no request going)
     stopped_request: bool,     // the request ended with Ctrl+C
     tested: bool,              // this request had its testing turn
+    part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1184,6 +1188,9 @@ pub struct Summary {
     pub wrote: u64,    // tokens written, thinking included
     pub thinking: u64, // of them, thinking (counted from the stream)
     pub guessed: bool, // some written counts are from the stream, not the server
+    pub reviews: u64,  // code reviews asked (/code-reviewer)
+    pub found: u64,    // findings the reviews sent back to be fixed
+    pub left: u64,     // findings still open after the last round of fixes (in .hurairah/review.md)
 }
 
 impl Summary {
@@ -1368,6 +1375,7 @@ impl Repl {
             sum_from: None,
             stopped_request: false,
             tested: false,
+            part: None,
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1428,6 +1436,7 @@ impl Repl {
         self.todo.clear();
         self.todo_new = false;
         self.drive = None;
+        self.part = None;
         self.prompt_used = 0;
         self.last_req = None;
         self.chat = None;
@@ -2064,6 +2073,11 @@ impl Repl {
                         next = Some(self.advise_text(l, *p, res, &tx));
                     }
                 }
+                Ev::ReviewEnd(res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.review_done(l, res, &tx));
+                    }
+                }
                 Ev::LearnEnd(inp, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.learn_done(l, *inp, res));
@@ -2143,6 +2157,9 @@ impl Repl {
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
             return self.learn_start(feedback, both, tx);
         }
+        // /code-reviewer: the files as they are now, to review what this request changes (a step of /steps
+        // takes its own snapshot when it starts)
+        self.part_start(line);
         if self.sw.advisor && !line.trim().is_empty() {
             return self.advise_start(line, tx);
         }
@@ -3402,6 +3419,12 @@ impl Repl {
                     if let Some(s) = self.next_step(tx) {
                         return s;
                     }
+                    // /code-reviewer with no step driving the work: the answer's changes are reviewed
+                    if self.drive.is_none() {
+                        if let Some(s) = self.review_part(tx) {
+                            return s;
+                        }
+                    }
                     if let Some(s) = self.test_turn(tx) {
                         return s;
                     }
@@ -3471,9 +3494,8 @@ impl Repl {
             return None;
         }
         let (dim, r) = (self.c(DIM), self.c(RESET));
-        let mut n = 0;
         if let Some(dr) = self.drive.take() {
-            n = dr.n;
+            let n = dr.n;
             // the step's turn ended before it was done: one more turn to finish it, from where it stopped (a new
             // turn: the call limit starts again); cut short again, the steps stop and the step stays open
             if dr.cut {
@@ -3481,6 +3503,7 @@ impl Repl {
                 let total = self.todo.len();
                 if dr.resumed || n >= todo::MAX_STEPS {
                     out(&format!("{}· step {}/{} stopped again before it was done: the steps stop here{}\n\n", dim, i + 1, total, r));
+                    self.part = None;
                     return None;
                 }
                 out(&format!("{}· step {}/{}: its turn stopped before it was done, going on with it{}\n", dim, i + 1, total, r));
@@ -3498,13 +3521,36 @@ impl Repl {
                 self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
-            if todo::close(&mut self.todo, &dr.text) {
-                out(&format!("{}· step done: {}{}\n", dim, cut(&dr.text, 80), r));
+            // /code-reviewer: the step's part (its check has run) is reviewed before it is closed; the fix turns
+            // are turns of this step, and the review comes back here once it is over
+            if self.part.is_some() {
+                self.drive = Some(dr);
+                if let Some(s) = self.review_part(tx) {
+                    return Some(s);
+                }
+                let Some(back) = self.drive.take() else { return None };
+                return self.close_and_next(back, tx);
             }
+            return self.close_and_next(dr, tx);
         }
+        self.start_next(0, tx)
+    }
+
+    // /steps: the step that was given is done; the next open one goes
+    fn close_and_next(&mut self, dr: Drive, tx: &Sender<Ev>) -> Option<Step> {
+        if todo::close(&mut self.todo, &dr.text) {
+            out(&format!("{}· step done: {}{}\n", self.c(DIM), cut(&dr.text, 80), self.c(RESET)));
+        }
+        self.start_next(dr.n, tx)
+    }
+
+    // /steps: the next open step goes to the model (n: the turns the steps had so far)
+    fn start_next(&mut self, n: usize, tx: &Sender<Ev>) -> Option<Step> {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
         let i = todo::next_open(&self.todo)?;
         if n >= todo::MAX_STEPS {
             out(&format!("{}· {} steps for one request is the most: stopped here{}\n\n", dim, todo::MAX_STEPS, r));
+            self.part = None;
             return None;
         }
         let text = self.todo[i].text.clone();
@@ -3512,6 +3558,7 @@ impl Repl {
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
+        self.part_start(&text);
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 

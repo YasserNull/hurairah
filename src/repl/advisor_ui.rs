@@ -43,16 +43,7 @@ impl Repl {
     // same system prompt, tools and messages), so the server reads only the advisor's message and the chat's
     // next turn is not read again; the model's text comes back through `done`
     fn advise_thread(&self, msgs: Vec<Json>, done: impl FnOnce(Result<String, String>) + Send + 'static) -> Step {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let note = self.system_text();
-        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
-        let chat = tools::wire(&self.messages, &note, self.mode, full);
-        // the tools the turn's first request will offer (its count of calls starts again at 0)
-        let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
-        let req = api::chat_request_tools(&self.model.id, &advisor::in_chat(chat, msgs), self.judge_effort().as_deref(), Some(&defs));
-        let (ep, c2) = (self.ep.clone(), cancel.clone());
-        thread::spawn(move || done(learn::server::ask(&ep, &req, None, c2).map(|v| if v.content.trim().is_empty() { v.reasoning } else { v.content })));
-        Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
+        self.in_chat_thread(msgs, advisor::ADVISOR_NOTE, done)
     }
 
     pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {

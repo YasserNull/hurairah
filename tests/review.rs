@@ -80,12 +80,18 @@ fn what_a_step_changed_from_two_snapshots() {
     fs::write(d.join("edit.rs"), "fn a() {}\nfn b() { 1 }\n").unwrap();
     fs::remove_file(d.join("gone.rs")).unwrap();
     fs::write(d.join("new.rs"), "fn c() {}\n").unwrap();
+    // prose and tool output are not code: not reviewed
+    fs::write(d.join("Todo.md"), "- [ ] step\n").unwrap();
+    fs::write(d.join("Cargo.lock"), "x\n").unwrap();
+    fs::write(d.join("keep.txt"), "changed\n").unwrap();
     let after = diff::take(&d);
     assert_eq!(diff::paths(&before, &after), ["edit.rs", "gone.rs", "new.rs"]);
+    assert!(diff::is_code("src/a.rs") && diff::is_code("shader.glsl") && diff::is_code("Makefile"));
+    assert!(!diff::is_code("Notes.md") && !diff::is_code("yarn.lock") && !diff::is_code("notes.txt"));
     let t = diff::text(&before, &after, review::MAX_DIFF);
     assert!(t.contains("=== edit.rs\n") && t.contains("+fn b() { 1 }"), "{}", t);
     assert!(t.contains("=== gone.rs (deleted)") && t.contains("=== new.rs (new file)"), "{}", t);
-    assert!(!t.contains("keep.txt"));
+    assert!(!t.contains("keep.txt") && !t.contains("Todo.md"));
     // nothing changed: nothing to review
     assert_eq!(diff::text(&after, &diff::take(&d), review::MAX_DIFF), "");
     let _ = fs::remove_dir_all(&d);
@@ -122,8 +128,8 @@ fn the_fix_turn_lists_the_findings_and_keeps_reasoned_lines() {
     let p = review::fix_prompt("step one", &f, 1);
     assert!(p.contains("1. useless at a.rs:3") && p.contains("write that reason in a short comment"), "{}", p);
     assert!(p.contains("run the part's check again"));
-    assert!(!p.contains("last review round"));
-    assert!(review::fix_prompt("step one", &f, review::MAX_ROUNDS).contains("last review round"));
+    assert!(!p.contains("last round of fixes"));
+    assert!(review::fix_prompt("step one", &f, review::MAX_ROUNDS).contains("last round of fixes"));
     assert_eq!(review::summary(&[]), "nothing to fix");
     assert_eq!(review::summary(&f), "1 finding: 1 useless");
 }
