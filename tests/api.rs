@@ -286,3 +286,20 @@ fn stream_moves_answer_out_of_reasoning() {
     assert_eq!(got[1], Delta::Content("Hi there".into()));
     h.join().unwrap();
 }
+
+#[test]
+fn strata_repeat_on_the_last_chunk_is_read() {
+    let v = hurairah::json::parse(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"strata_repeat":[
+        {"guard":"exact","kind":"answer","at":812,"repeated":"The quick fox.","action":"went back","period":74,"banned":32,"banned_text":" "},
+        {"guard":"idea","kind":"thinking","at":1500,"repeated":"maybe the cache","action":"took the thinking back"},
+        {"guard":"exact"}]}"#).unwrap();
+    let s = hurairah::api::parse_stats(&v);
+    assert_eq!(s.repeats.len(), 2);
+    assert_eq!(s.repeats[0].label(), "text in the answer");
+    assert_eq!((s.repeats[0].at, s.repeats[0].period, s.repeats[0].banned.as_deref()), (812, Some(74), Some(" ")));
+    assert_eq!(s.repeats[1].label(), "idea in the thinking");
+    assert_eq!(s.repeats[1].period, None);
+    // other servers send none
+    let none = hurairah::json::parse(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#).unwrap();
+    assert!(hurairah::api::parse_stats(&none).repeats.is_empty());
+}

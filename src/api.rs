@@ -38,6 +38,38 @@ pub struct Stats {
     pub write_per_s: Option<f64>,  // writing speed, tokens per second
     pub notes: Vec<String>,        // BadPolyStrata: the saved lessons whose note went into the thinking
     pub note_steps: Vec<Option<u64>>, // the step each of them went in at, in the same order as `notes`
+    pub repeats: Vec<ServerRepeat>, // BadPolyStrata: what its repeat guards caught in this answer (strata_repeat)
+}
+
+// One repeat the server's guards caught: which guard (exact: the same tokens again; idea: the same passages again
+// in the thinking), where (thinking, answer, tool call), at which output token, one copy of what was repeated,
+// what was done, and for an exact repeat its length in tokens and the token that was changed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ServerRepeat {
+    pub guard: String,
+    pub kind: String,
+    pub at: u64,
+    pub repeated: String,
+    pub action: String,
+    pub period: Option<u64>,
+    pub banned: Option<String>,
+}
+
+impl ServerRepeat {
+    // the kind of repeat in words, for the screen and loop.md
+    pub fn label(&self) -> String {
+        let place = match self.kind.as_str() {
+            "thinking" => "the thinking",
+            "answer" => "the answer",
+            "tool call" => "a tool call",
+            k => k,
+        };
+        if self.guard == "idea" {
+            format!("idea in {}", place)
+        } else {
+            format!("text in {}", place)
+        }
+    }
 }
 
 impl Stats {
@@ -285,7 +317,31 @@ pub fn parse_stats(v: &Json) -> Stats {
         write_per_s: num(t, "predicted_per_second").filter(|n| *n > 0.0),
         notes: jasosa_notes(&v).into_iter().map(|(id, _)| id).collect(),
         note_steps: jasosa_notes(&v).into_iter().map(|(_, step)| step).collect(),
+        repeats: server_repeats(v),
     }
+}
+
+// strata_repeat on the last chunk: what BadPolyStrata's repeat guards did (none from other servers)
+fn server_repeats(v: &Json) -> Vec<ServerRepeat> {
+    let text = |e: &Json, k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let num = |e: &Json, k: &str| e.get(k).and_then(|x| x.as_f64()).filter(|n| *n >= 0.0).map(|n| n as u64);
+    v.get("strata_repeat")
+        .and_then(|r| r.as_arr())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.get("action").is_some())
+                .map(|e| ServerRepeat {
+                    guard: text(e, "guard"),
+                    kind: text(e, "kind"),
+                    at: num(e, "at").unwrap_or(0),
+                    repeated: text(e, "repeated"),
+                    action: text(e, "action"),
+                    period: num(e, "period"),
+                    banned: e.get("banned_text").and_then(|x| x.as_str()).map(|x| x.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // the saved lessons whose note went into the thinking on this reply: (lesson id, step)

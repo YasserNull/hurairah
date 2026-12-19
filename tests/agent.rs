@@ -638,3 +638,17 @@ fn a_step_cut_short_twice_stops_the_steps_and_stays_open() {
     // 3 runs it, 4-6 repeat it, 7 is the step's second turn, 7-9 repeat it again
     assert_eq!(got.lock().unwrap().len(), 9);
 }
+
+#[test]
+fn a_repeat_the_server_caught_is_named_on_screen() {
+    let (port, _got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let last = r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"strata_repeat":[{"guard":"exact","kind":"answer","at":90,"repeated":"same words","action":"went back to where the repeat began (40 tokens not sent) and changed its first token (rewind 1 of 3)","period":20,"banned_text":"x"}]}"#;
+        sse(&[content("An answer."), last.to_string()])
+    }));
+    let out = run(port, "/steps off\nhi\n");
+    assert!(out.contains("repeat caught by the server · text in the answer: went back to where the repeat began"), "{}", out);
+    assert!(out.contains("the details of each repeat go to"), "{}", out);
+}

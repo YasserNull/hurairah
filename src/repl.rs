@@ -3191,6 +3191,21 @@ impl Repl {
                 if let Some(p) = stats.prompt {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
                 }
+                // what the server's repeat guards caught in this answer: named on screen, written to loop.md
+                for rp in &stats.repeats {
+                    out(&format!("{}· repeat caught by the server · {}: {}{}\n", dim, rp.label(), rp.action, r));
+                    let mut matched = format!("at output token {}", rp.at);
+                    if let Some(p) = rp.period {
+                        matched.push_str(&format!(", a stretch of {} tokens written again", p));
+                    }
+                    let action = match &rp.banned {
+                        Some(b) => format!("{} (the token changed: {:?})", rp.action, b),
+                        None => rp.action.clone(),
+                    };
+                    let step = self.drive.as_ref().map(|d| d.text.clone());
+                    let e = crate::looplog::Entry { kind: rp.label(), by: "server", what: rp.repeated.clone(), matched, action, step };
+                    self.write_loop(&e);
+                }
                 let mut fired: Vec<&String> = Vec::new();
                 let (lessons, root) = if stats.notes.is_empty() { (vec![], None) } else { (self.lessons_all(), self.project_root()) };
                 for (i, rec) in stats.notes.iter().enumerate() {
