@@ -26,7 +26,7 @@ fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
     let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a")), &[]));
     assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
     // greetings get no questions, and no count is fixed for the model
-    assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("as many questions as this request needs"), "{}", r);
+    assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("Every point that is open and would change the result is its own question") && r.contains("every real, different answer"), "{}", r);
     assert!(!r.contains("at most"), "{}", r);
     assert!(!format!("{:?}", questions_request("x", None, &[])).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
