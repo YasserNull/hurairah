@@ -17,6 +17,8 @@ use crate::project::{self, Project};
 mod init_ui;
 mod topic_ui;
 mod advisor_ui;
+mod replay;
+pub use replay::replay;
 use advisor_ui::AdvisePending;
 use init_ui::{InitDone, InitPending, ProbeDone};
 use topic_ui::{TopicDone, TopicRun};
@@ -1362,21 +1364,17 @@ impl Repl {
         self.messages.extend(c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).cloned());
         self.chat = Some(c.file.clone());
         self.created = c.created;
+        // the whole chat drawn again on a clear screen, as if it had never stopped
+        if self.tty {
+            out("\x1b[H\x1b[2J\x1b[3J");
+        }
         let turns = self.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) == Some("user")).count();
         out(&format!("{}resumed{} {}{} · {} question{} · {}{}\n", b, r, d, c.title, turns, if turns == 1 { "" } else { "s" }, session::ago(c.updated, now), r));
         if !c.model.is_empty() && c.model != self.model.id {
             out(&format!("{}it was with {}; the model now is {}{}\n", d, c.model, self.model.id, r));
         }
-        // the last exchange, so it is clear where it stopped
-        let last = |role: &str| self.messages.iter().rev().find(|m| m.get("role").and_then(Json::as_str) == Some(role)).and_then(|m| m.get("content")).and_then(Json::as_str).unwrap_or("").to_string();
-        let one = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let (q, a) = (last("user"), last("assistant"));
-        if !q.is_empty() {
-            out(&format!("{}  you: {}{}\n", d, cut(&one(&q), cols - 8), r));
-        }
-        if !a.is_empty() {
-            out(&format!("{}  › {}{}\n", d, cut(&one(&a), cols - 6), r));
-        }
+        out("\n");
+        out(&replay(&self.messages, !self.sw.raw, self.tty, self.show_thinking, cols));
         out("\n");
     }
 

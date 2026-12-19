@@ -72,8 +72,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/init`: learn the project hurairah runs in and write its `AGENTS.md` and notes (`/init again`, `/init status`,
   `/init apply`, `/init on|off`). See Projects below.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
-  menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
-  `$HURAIRAH_HOME/sessions/`).
+  menu by number or title). Going back clears the screen and draws the whole chat again: every question,
+  answer and tool line (the thinking too when `/thinking` is on). Each chat is saved after every answer in
+  `~/.hurairah/sessions/` (or `$HURAIRAH_HOME/sessions/`).
 - `/new`: clear the screen and start a new chat; the last one stays in `/resume`.
 - `/clear`: the same as `/new`.
 - `/exit`: quit.
@@ -379,6 +380,7 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
 - `src/session.rs`: saved chats for `/resume`.
+- `src/repl/replay.rs`: the whole saved chat drawn again by `/resume`.
 - `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
 - `src/init/`: `/init`: `scan.rs` the files by code, `steps.rs` the model's steps, `probe.rs` project lessons from
   questions, `mod.rs` writing, review helpers and the build checks.

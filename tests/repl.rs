@@ -569,3 +569,37 @@ fn the_slash_menu_turns_pages_with_left_and_right() {
     assert_eq!(ed.key(Key::Left, &short), Edit::Changed);
     assert_eq!(ed.back, 1);
 }
+
+#[test]
+fn replay_draws_the_whole_chat() {
+    use hurairah::json::Json;
+    use hurairah::repl::replay;
+    let m = |role: &str, c: &str| Json::obj(vec![("role", Json::str(role)), ("content", Json::str(c))]);
+    let call = Json::obj(vec![("id", Json::str("1")), ("type", Json::str("function")), ("function", Json::obj(vec![("name", Json::str("search")), ("arguments", Json::str("{\"query\":\"rust\"}"))]))]);
+    let with_call = Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str("")), ("tool_calls", Json::Arr(vec![call]))]);
+    let thought = Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str("second answer")), ("reasoning", Json::str("let me think"))]);
+    let chat = vec![
+        m("system", "SYSTEM TEXT"),
+        m("user", "first question\n\n(The user named the search tool with @: call it for this request.)"),
+        with_call,
+        m("tool", "RESULT TEXT"),
+        m("assistant", "first answer"),
+        m("user", "two\nlines"),
+        thought,
+    ];
+    let t = replay(&chat, false, false, false, 80);
+    // every turn, in order; no system prompt, no tool result, no @ note
+    let at = |s: &str| t.find(s).unwrap_or_else(|| panic!("{:?} not in {:?}", s, t));
+    assert!(at("› first question") < at("· search {\"query\":\"rust\"}"));
+    assert!(at("· search") < at("first answer"));
+    assert!(at("first answer") < at("› two\n  lines"));
+    assert!(at("· thought") < at("second answer"));
+    for gone in ["SYSTEM TEXT", "RESULT TEXT", "The user named", "let me think", "\x1b["] {
+        assert!(!t.contains(gone), "{}", gone);
+    }
+    // /thinking on: the saved thinking shows
+    assert!(replay(&chat, false, false, true, 80).contains("let me think"));
+    // markdown on a terminal
+    let md = replay(&[m("assistant", "**bold**")], true, true, false, 80);
+    assert!(md.contains("\x1b[1m") && !md.contains("**"));
+}
