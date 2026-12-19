@@ -16,6 +16,42 @@ pub struct Entry {
 }
 
 pub const WHAT_CHARS: usize = 2000;
+pub const VALUE_CHARS: usize = 400; // of each argument of a call (a whole file written by a command is cut)
+
+// a call for the log: its tool, then each argument on its own line, long ones cut with their length
+pub fn call_text(name: &str, args: &str) -> String {
+    let cut = |t: &str| {
+        let n = t.chars().count();
+        if n <= VALUE_CHARS {
+            t.to_string()
+        } else {
+            format!("{}\n[... {} more characters, {} in all]", t.chars().take(VALUE_CHARS).collect::<String>(), n - VALUE_CHARS, n)
+        }
+    };
+    let mut out = format!("tool: {}", name.trim());
+    match crate::json::parse(args.trim()) {
+        Ok(crate::json::Json::Obj(kv)) => {
+            for (k, v) in kv {
+                let text = match &v {
+                    crate::json::Json::Str(t) => t.clone(),
+                    other => other.dump(),
+                };
+                out.push_str(&format!("\n{}: {}", k, cut(&text)));
+            }
+        }
+        _ if !args.trim().is_empty() => out.push_str(&format!("\narguments: {}", cut(args.trim()))),
+        _ => {}
+    }
+    out
+}
+
+// a call as the repeat log keeps it ("name {json}", repeat::Log's key) back to its text
+pub fn key_text(key: &str) -> String {
+    match key.split_once(' ') {
+        Some((name, args)) => call_text(name, args),
+        None => call_text(key, ""),
+    }
+}
 
 pub fn path(project_root: Option<&Path>) -> PathBuf {
     match project_root {
@@ -25,12 +61,15 @@ pub fn path(project_root: Option<&Path>) -> PathBuf {
 }
 
 pub fn format(e: &Entry, secs: u64) -> String {
-    let mut s = format!("## {} UTC · repeated {} ({})\n\n", crate::research::store::stamp(secs), e.kind, e.by);
+    // the call limit is no repeat: it is named as what it is
+    let limit = e.kind == "call limit";
+    let title = if limit { "call limit reached".to_string() } else { format!("repeated {}", e.kind) };
+    let mut s = format!("## {} UTC · {} ({})\n\n", crate::research::store::stamp(secs), title, e.by);
     if let Some(st) = &e.step {
         s.push_str(&format!("- step: {}\n", st));
     }
     if !e.matched.is_empty() {
-        s.push_str(&format!("- same as: {}\n", e.matched));
+        s.push_str(&format!("- {}: {}\n", if limit { "why" } else { "same as" }, e.matched));
     }
     s.push_str(&format!("- done: {}\n", e.action));
     let total = e.what.chars().count();
@@ -43,7 +82,7 @@ pub fn format(e: &Entry, secs: u64) -> String {
     while what.contains(&fence) {
         fence.push('`');
     }
-    s.push_str(&format!("- repeated:\n\n{}\n{}\n{}\n\n", fence, what.trim_end(), fence));
+    s.push_str(&format!("- {}:\n\n{}\n{}\n{}\n\n", if limit { "the call it wanted" } else { "repeated" }, fence, what.trim_end(), fence));
     s
 }
 

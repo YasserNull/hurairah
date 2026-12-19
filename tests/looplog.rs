@@ -41,3 +41,30 @@ fn entries_are_added_to_the_project_file_under_a_heading() {
     assert!(t.find("one").unwrap() < t.find("two").unwrap(), "{}", t);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_call_is_written_as_its_tool_and_arguments_with_long_ones_cut() {
+    let file = "line\n".repeat(3000);
+    let cmd = format!("cat >> game.html << 'EOF'\n{}EOF", file);
+    let args = hurairah::json::Json::obj(vec![("cmd", hurairah::json::Json::str(&cmd))]).dump();
+    let t = hurairah::looplog::call_text("command", &args);
+    assert!(t.starts_with("tool: command\ncmd: cat >> game.html << 'EOF'\nline"), "{}", t);
+    assert!(t.contains(&format!("more characters, {} in all]", cmd.chars().count())), "{}", t);
+    assert!(t.chars().count() < hurairah::looplog::VALUE_CHARS + 120, "{}", t.chars().count());
+    assert_eq!(hurairah::looplog::key_text(r#"todo {"items":["a"]}"#), "tool: todo\nitems: [\"a\"]");
+}
+
+#[test]
+fn the_call_limit_is_named_as_itself_not_as_a_repeat() {
+    let e = Entry {
+        kind: "call limit".into(),
+        by: "hurairah",
+        what: "tool: command\ncmd: make".into(),
+        matched: "the model called a tool again after the limit of 24 calls".into(),
+        action: "the turn ended".into(),
+        step: None,
+    };
+    let s = format(&e, 0);
+    assert!(s.contains("· call limit reached (hurairah)") && !s.contains("repeated"), "{}", s);
+    assert!(s.contains("- why: the model called a tool again") && s.contains("- the call it wanted:"), "{}", s);
+}

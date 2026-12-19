@@ -3263,7 +3263,8 @@ impl Repl {
                     // would bring the same call back (the same context gives the same call), so the message ends
                     let said = a.content.trim().to_string();
                     let what = format!("call limit: the model called a tool again after the limit of {} calls", tools::MAX_CALLS);
-                    return self.end_turn("call limit", &what, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
+                    let wanted = calls.first().map(|c| crate::looplog::call_text(&c.name, &c.args)).unwrap_or_default();
+                    return self.end_turn("call limit", &what, &wanted, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
                 }
                 self.backs = 0;
                 if a.text_calls && self.mode == Mode::Native {
@@ -3458,7 +3459,8 @@ impl Repl {
                 Some(c) => c,
                 None if self.stuck => {
                     let what = format!("repeat caught · tool call: {} calls in a row repeated earlier ones", crate::repeat::MAX_RUN);
-                    return self.end_turn("tool call", &what, &crate::repeat::run_note(), tx);
+                    let last = self.repeats.last_call().map(|k| crate::looplog::key_text(&k)).unwrap_or_default();
+                    return self.end_turn("tool call", &what, &last, &crate::repeat::run_note(), tx);
                 }
                 None => return Step::Answering(self.ask(tx.clone())),
             };
@@ -3506,7 +3508,7 @@ impl Repl {
                 let earlier = self.repeats.result_of(n).map(|t| t.to_string());
                 self.tool_line(&format!("repeat caught · tool call: {} with the same arguments as call {}, and nothing changed since: not run, its result went back to the model", name, n));
                 let action = format!("not run; the result of call {} went back to the model ({} repeated call{} in a row)", n, self.repeat_run, if self.repeat_run == 1 { "" } else { "s" });
-                self.log_loop("tool call", &format!("{} {}", name, call.args.trim()), &format!("call {} of this request", n), &action);
+                self.log_loop("tool call", &crate::looplog::call_text(&name, &call.args), &format!("call {} of this request", n), &action);
                 self.add_result(&call, &crate::repeat::result_text(n, earlier.as_deref()));
                 continue;
             }
@@ -3732,7 +3734,7 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         self.backs += 1;
         if self.backs > crate::repeat::MAX_BACKS {
-            return self.end_turn("", &format!("{} once more after going back", what), "(stopped: it repeated the same answer)", tx);
+            return self.end_turn("", &format!("{} once more after going back", what), "", "(stopped: it repeated the same answer)", tx);
         }
         out(&format!("{}· {}: went back to before it and asked again{}\n", dim, what, r));
         crate::debuglog::log("repeat", vec![("what", Json::str(what))]);
@@ -3743,13 +3745,13 @@ impl Repl {
     // A turn that cannot go on (the call limit, repeats): its last message closes the turn's messages, and the
     // turn ends here. A step of /steps is not dropped: it gets one more turn to finish (next_step).
     // `kind` names the loop.md entry it writes ("" when the caller wrote one)
-    fn end_turn(&mut self, kind: &str, what: &str, said: &str, tx: &Sender<Ev>) -> Step {
+    // `call` is the call that ended it, as looplog::call_text writes it
+    fn end_turn(&mut self, kind: &str, what: &str, call: &str, said: &str, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         crate::debuglog::log("end_turn", vec![("what", Json::str(what))]);
         if !kind.is_empty() {
-            let last = self.repeats.last_call().unwrap_or_default();
             let action = if self.drive.is_some() { "the turn ended; the step goes on in a turn of its own" } else { "the turn ended" };
-            self.log_loop(kind, &last, what, action);
+            self.log_loop(kind, call, what, action);
         }
         self.queue.clear();
         self.messages.push(msg("assistant", said));
