@@ -296,3 +296,13 @@ fn the_at_menu_lists_the_experts() {
     let names: Vec<&str> = m.iter().map(|i| i.text.as_str()).collect();
     assert_eq!(names, ["@experts/programmer", "@experts/planner"]);
 }
+
+#[test]
+fn a_call_written_in_the_thinking_is_found() {
+    let t = "Empty directory. Let's build the game.<tool_call>\n<function=expert>\n<parameter=name>\nprogrammer\n</parameter>\n</function>\n</tool_call>";
+    let c = hurairah::tools::raw_calls_in(t);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].0, "expert");
+    assert!(c[0].1.contains("programmer"), "{}", c[0].1);
+    assert!(hurairah::tools::raw_calls_in("no call here").is_empty());
+}

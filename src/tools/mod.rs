@@ -348,6 +348,23 @@ pub fn has_raw_markup(text: &str) -> bool {
     ["<tool_call", "</tool_call>", "<function=", "<|tool_call", "<tool_calls", "[TOOL_CALLS]", "<｜DSML｜"].iter().any(|m| text.contains(m))
 }
 
+// the calls in a <tool_call>...</tool_call> run found in text the server did not parse (the model wrote
+// them in its thinking): (name, args) for each block that parses, in order
+pub fn raw_calls_in(text: &str) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(RAW_OPEN) {
+        let after = &rest[i + RAW_OPEN.len()..];
+        let end = after.find(RAW_CLOSE).unwrap_or(after.len());
+        if let Some(c) = parse_text_call(&after[..end]) {
+            v.push(c);
+        }
+        rest = &after[end.min(after.len())..];
+        rest = rest.strip_prefix(RAW_CLOSE).unwrap_or(rest);
+    }
+    v
+}
+
 // a call written as text: `search {"query": "x"}` after CALL, or the inside of <tool_call>...</tool_call>
 // in the JSON form ({"name": ..., "arguments": ...}) or the XML form (<function=NAME><parameter=K>V</parameter>)
 pub fn parse_text_call(s: &str) -> Option<(String, String)> {

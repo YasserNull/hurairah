@@ -2992,6 +2992,15 @@ impl Repl {
         if a.any_output && !a.ends_nl {
             out("\n");
         }
+        // the model wrote its call in the thinking and nothing in the answer: the call is still a call
+        if a.content.trim().is_empty() && a.calls.is_empty() && tools::has_raw_markup(&a.think) {
+            for (k, (name, args)) in tools::raw_calls_in(&a.think).into_iter().enumerate() {
+                a.calls.add(2000 + k, None, Some(name), &args);
+            }
+            if !a.calls.is_empty() {
+                a.text_calls = true;
+            }
+        }
         let calls = std::mem::take(&mut a.calls).done(&mut self.call_n);
         match res {
             Ok(()) => {
