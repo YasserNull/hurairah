@@ -1063,6 +1063,8 @@ struct Answer {
     live: bool,                         // the live line is on screen
     md: crate::render::Md,              // the answer's markdown, drawn a line at a time (not with /raw)
     req: Json,                          // the request, as sent
+    view: tools::ArgView,               // the tool call being written, drawn as it comes
+    view_at: Option<usize>,             // which call that is (its index)
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -2867,6 +2869,8 @@ impl Repl {
             hidden_thinking: false,
             live: false,
             md: crate::render::Md::default(),
+            view: tools::ArgView::default(),
+            view_at: None,
             req: sent,
         }
     }
@@ -2893,8 +2897,9 @@ impl Repl {
     }
 
     fn show_delta(&self, a: &mut Answer, d: Delta) {
-        let (dim, r) = (self.c(DIM), self.c(RESET));
-        if matches!(d, Delta::Reasoning(_) | Delta::Content(_)) {
+        let dim = self.c(DIM);
+        // a tool call's pieces count too: writing a file in a call is writing
+        if matches!(d, Delta::Reasoning(_) | Delta::Content(_) | Delta::ToolCall { .. }) {
             a.chunks += 1;
             if a.first_at.is_none() {
                 a.first_at = Some(Instant::now());
@@ -2924,18 +2929,7 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Content(t) => {
-                self.clear_live(a);
-                if a.hidden_thinking {
-                    // the thinking stayed hidden: one line says it happened
-                    let secs = a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
-                    out(&format!("{}· thought for {:.1}s (~{} tokens){}\n", dim, secs, a.think_chunks, r));
-                    a.hidden_thinking = false;
-                }
-                if a.in_reasoning {
-                    // one blank line between the thinking and the answer
-                    out(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
-                    a.in_reasoning = false;
-                }
+                self.end_thinking(a);
                 // the answer drawn as markdown on a terminal; raw, or a pipe, gets the text as it is
                 if self.sw.raw || !self.tty {
                     out(&t);
@@ -2949,8 +2943,55 @@ impl Repl {
             Delta::Done { .. } => a.done = Some(d),
             Delta::ToolCall { index, id, name, args } => {
                 a.text_calls |= index >= 1000;
+                self.show_call(a, index, name.as_deref(), &args);
                 a.calls.add(index, id, name, &args);
             }
+        }
+    }
+
+    // the thinking is over and text follows: a line for hidden thinking, or a blank line after shown thinking
+    fn end_thinking(&self, a: &mut Answer) {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        self.clear_live(a);
+        if a.hidden_thinking {
+            // the thinking stayed hidden: one line says it happened
+            let secs = a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
+            out(&format!("{}· thought for {:.1}s (~{} tokens){}\n", dim, secs, a.think_chunks, r));
+            a.hidden_thinking = false;
+        }
+        if a.in_reasoning {
+            // one blank line between the thinking and the answer
+            out(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
+            a.in_reasoning = false;
+        }
+    }
+
+    // A tool call while it is written: a line with its name, then what it says (a command, a file's lines,
+    // a search) dim, as it comes. The line under the answer gives the writing speed.
+    fn show_call(&self, a: &mut Answer, index: usize, name: Option<&str>, args: &str) {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        if a.view_at != Some(index) {
+            self.end_thinking(a);
+            if !self.sw.raw && self.tty {
+                let rest = a.md.flush();
+                if !rest.is_empty() {
+                    out(&rest);
+                    a.ends_nl = rest.ends_with('\n');
+                }
+            }
+            if a.any_output && !a.ends_nl {
+                out("\n");
+            }
+            out(&format!("{}· writing {}{}\n", dim, name.unwrap_or("a tool call"), r));
+            a.view = tools::ArgView::default();
+            a.view_at = Some(index);
+            a.any_output = true;
+            a.ends_nl = true;
+        }
+        let t = a.view.feed(args);
+        if !t.is_empty() {
+            out(&format!("{}{}{}", dim, t, r));
+            a.ends_nl = t.ends_with('\n');
         }
     }
 

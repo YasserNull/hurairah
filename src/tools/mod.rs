@@ -713,3 +713,95 @@ pub fn head_tail(s: &str, n: usize) -> String {
     }
     format!("{}\n[... {} bytes left out ...]\n{}", &s[..a], b - a, &s[b..])
 }
+
+// ---- a call as it is written ----
+
+// What a tool call says, drawn while its arguments stream in: the text of the values (a command, a file's
+// lines, a search, a to-do item) with the JSON around them taken off. Keys, brackets and quotes are not
+// shown, escapes are written out (\n is a new line), and each value starts on a line of its own.
+#[derive(Debug, Default)]
+pub struct ArgView {
+    stack: Vec<bool>, // the open brackets: true for an object, false for a list
+    expect_key: bool, // in an object, the next string is a key
+    in_str: bool,
+    is_key: bool,     // the string being read is a key (not shown)
+    esc: bool,
+    uni: Option<String>, // the hex digits of a \uXXXX being read
+    values: usize,
+    last_nl: bool,       // the text given out so far ends with a new line
+}
+
+impl ArgView {
+    pub fn feed(&mut self, s: &str) -> String {
+        let mut out = String::new();
+        for c in s.chars() {
+            if self.in_str {
+                if let Some(h) = self.uni.as_mut() {
+                    h.push(c);
+                    if h.len() == 4 {
+                        let ch = u32::from_str_radix(h, 16).ok().and_then(char::from_u32);
+                        self.uni = None;
+                        if let (Some(ch), false) = (ch, self.is_key) {
+                            out.push(ch);
+                        }
+                    }
+                    continue;
+                }
+                if self.esc {
+                    self.esc = false;
+                    let ch = match c {
+                        'n' => Some('\n'),
+                        't' => Some('\t'),
+                        'u' => {
+                            self.uni = Some(String::new());
+                            None
+                        }
+                        'r' | 'b' | 'f' => None,
+                        c => Some(c), // \" \\ \/
+                    };
+                    if let (Some(ch), false) = (ch, self.is_key) {
+                        out.push(ch);
+                    }
+                    continue;
+                }
+                match c {
+                    '\\' => self.esc = true,
+                    '"' => self.in_str = false,
+                    c if !self.is_key => out.push(c),
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '{' => {
+                    self.stack.push(true);
+                    self.expect_key = true;
+                }
+                '[' => self.stack.push(false),
+                '}' | ']' => {
+                    self.stack.pop();
+                    self.expect_key = false;
+                }
+                ':' => self.expect_key = false,
+                ',' => self.expect_key = self.stack.last() == Some(&true),
+                '"' => {
+                    self.in_str = true;
+                    self.is_key = self.stack.last() == Some(&true) && self.expect_key;
+                    if !self.is_key {
+                        // a new value starts on a line of its own
+                        let ends_nl = if out.is_empty() { self.last_nl } else { out.ends_with('\n') };
+                        if self.values > 0 && !ends_nl {
+                            out.push('\n');
+                        }
+                        self.values += 1;
+                    }
+                }
+                _ => {} // spaces, numbers, true and false: not drawn
+            }
+        }
+        if !out.is_empty() {
+            self.last_nl = out.ends_with('\n');
+        }
+        out
+    }
+}

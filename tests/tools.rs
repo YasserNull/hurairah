@@ -306,3 +306,20 @@ fn a_call_written_in_the_thinking_is_found() {
     assert!(c[0].1.contains("programmer"), "{}", c[0].1);
     assert!(hurairah::tools::raw_calls_in("no call here").is_empty());
 }
+
+#[test]
+fn a_call_is_drawn_as_its_values_while_it_streams() {
+    use hurairah::tools::ArgView;
+    let json = r#"{"cmd": "cat > a.html <<'EOF'\n<p class=\"x\">hi \u00e9</p>\nEOF"}"#;
+    // in any pieces, the same text
+    let whole = ArgView::default().feed(json);
+    assert_eq!(whole, "cat > a.html <<'EOF'\n<p class=\"x\">hi é</p>\nEOF");
+    let mut v = ArgView::default();
+    let parts: String = json.chars().collect::<Vec<_>>().chunks(3).map(|c| v.feed(&c.iter().collect::<String>())).collect();
+    assert_eq!(parts, whole);
+    // keys are not drawn; each value on its own line; numbers and booleans left out
+    let todo = r#"{"items": [{"text": "draw the bird", "done": true}, {"text": "pipes", "done": false}]}"#;
+    assert_eq!(ArgView::default().feed(todo), "draw the bird\npipes");
+    assert_eq!(ArgView::default().feed(r#"{"action": "load", "name": "x"}"#), "load\nx");
+    assert_eq!(ArgView::default().feed("{}"), "");
+}

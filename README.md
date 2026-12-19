@@ -92,6 +92,10 @@ The model has four tools and calls them itself when a request needs them; you do
 `what is the newest rust version?` searches, `run ls -la` runs the command, and one message can ask for several:
 `run time --help, then search what time does and compare`.
 
+While the model writes a call, it shows as it comes: a line `· writing command` (or the tool's name), then what
+the call says, dim: the command, the lines of a file it writes, the search, the to-do items. The line under the
+answer gives the writing speed and tokens, counting the call.
+
 - `search`: one web search; reads the best parts of the top two pages. Line: `· Searched "rust 1.97"`.
 - `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;
   the model gets the exit code and the first and last 4 KB of the output. Line: `· Ran ls -la · exit 0 · 0.1s`.
