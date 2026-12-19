@@ -16,4 +16,5 @@ pub mod init;
 pub mod advisor;
 pub mod experts;
 pub mod skills;
+pub mod debuglog;
 pub mod render;

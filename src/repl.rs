@@ -3024,6 +3024,17 @@ impl Repl {
                     }
                 }
                 let text = api::reply_text(&a.content, &a.think, finish.as_deref());
+                crate::debuglog::log(
+                    "answer",
+                    vec![
+                        ("finish", Json::str(finish.as_deref().unwrap_or(""))),
+                        ("content_chars", Json::Num(a.content.chars().count() as f64)),
+                        ("think_chars", Json::Num(a.think.chars().count() as f64)),
+                        ("calls", Json::Num(calls.len() as f64)),
+                        ("text_calls", Json::Bool(a.text_calls)),
+                        ("raw_markup_left", Json::Bool(tools::has_raw_markup(&text))),
+                    ],
+                );
                 if calls.is_empty() && a.content.trim().is_empty() && !text.is_empty() {
                     // the server sent the whole reply as thinking: it is the answer, shown as one
                     out(&format!("{}· the reply came only as thinking, so it is the answer:{}\n{}\n", dim, r, text));
@@ -3091,6 +3102,7 @@ impl Repl {
                 None => return Step::Answering(self.ask(tx.clone())),
             };
             let name = call.name.clone();
+            crate::debuglog::log("call", vec![("name", Json::str(&name)), ("args", crate::debuglog::text(&call.args))]);
             if name == "jasosa" {
                 self.spy_calls += 1;
                 if self.spy_calls > learn::spy::MAX_CALLS {
@@ -3292,6 +3304,7 @@ impl Repl {
     }
 
     fn tool_line(&self, l: &str) {
+        crate::debuglog::log("tool", vec![("line", crate::debuglog::text(l))]);
         out(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
     }
 
