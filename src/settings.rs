@@ -67,13 +67,23 @@ pub struct Switches {
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
     pub tests: bool,    // /tests on: a request that changed project files gets one more turn to test them
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
+    pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
     pub map_here: bool, // not kept: the project has an index (/init's map); set by the REPL
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
 }
 
+// tool calls for one turn. 8 ended real work (a file written in a few commands, then its checks) half way
+pub const DEFAULT_CALLS: usize = 24;
+pub const MAX_CALLS: usize = 200;
+
+// a number of calls from text: 1 to MAX_CALLS
+pub fn calls_named(v: &str) -> Option<usize> {
+    v.parse::<usize>().ok().filter(|n| (1..=MAX_CALLS).contains(n))
+}
+
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true, calls: DEFAULT_CALLS }
     }
 }
 
@@ -120,6 +130,7 @@ impl Switches {
                 "steps" => s.steps = on_off(v).unwrap_or(s.steps),
                 "tests" => s.tests = on_off(v).unwrap_or(s.tests),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
+                "calls" => s.calls = calls_named(v).unwrap_or(s.calls),
                 _ => {}
             }
         }
@@ -129,7 +140,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\ncalls {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -145,7 +156,8 @@ impl Switches {
             w(self.skills),
             w(self.raw),
             w(self.steps),
-            w(self.tests)
+            w(self.tests),
+            self.calls
         )
     }
 

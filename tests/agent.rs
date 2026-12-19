@@ -236,8 +236,9 @@ fn commands_are_declined_when_no_one_can_answer() {
 }
 
 #[test]
-fn at_most_eight_tool_calls_per_message() {
-    // a model that keeps calling: after 8 calls the tools are no longer offered and it must answer
+fn a_turn_that_reaches_the_call_limit_goes_on_in_a_new_turn() {
+    // a model that keeps calling: after N calls (/calls) the tools are no longer offered and it says where it is;
+    // the work goes on in one new turn where the limit starts again, then the message ends
     let (port, got) = server(Box::new(|path, body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
@@ -246,40 +247,69 @@ fn at_most_eight_tool_calls_per_message() {
             let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step {}\"]}}"}}}}]}}}}]}}"#, n, n);
             sse(&[call, done("tool_calls")])
         } else {
-            sse(&[content("final answer"), done("stop")])
+            sse(&[content(&format!("final answer {}", n)), done("stop")])
         }
     }));
     // /steps off: only the call limit is tested here, not the steps that follow
-    let out = run(port, "/steps off\ngo\n");
+    let out = run(port, "/steps off\n/calls 8\ngo\n");
     assert!(out.contains("final answer"), "{}", out);
+    assert_eq!(out.matches("going on in a new turn").count(), 1, "{}", out);
     let got = got.lock().unwrap();
-    assert_eq!(got.len(), 9, "{}", got.len());
+    // 8 calls, the answer, the new turn's 8 calls, its answer
+    assert_eq!(got.len(), 18, "{}", got.len());
+    assert!(!got[8].contains(r#""tools":["#), "{}", got[8]);
+    assert!(got[8].contains("limit of 8 tool calls for this turn is reached"), "{}", got[8]);
+    assert!(got[9].contains(r#""tools":["#) && got[9].contains("The last turn reached the limit of 8 tool calls"), "{}", got[9]);
+    assert!(!got[9].contains("for this turn is reached"), "{}", got[9]);
+}
+
+#[test]
+fn the_call_limit_is_24_by_default() {
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if body.contains(r#""tools":["#) && !body.contains("The last turn reached") {
+            let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step {}\"]}}"}}}}]}}}}]}}"#, n, n);
+            sse(&[call, done("tool_calls")])
+        } else {
+            sse(&[content(&format!("final answer {}", n)), done("stop")])
+        }
+    }));
+    let out = run(port, "/steps off\n/calls\ngo\n");
+    assert!(out.contains("calls 24: tool calls for one turn"), "{}", out);
+    let got = got.lock().unwrap();
+    // 24 calls, the answer the limit asks for, then the new turn answers at once
+    assert_eq!(got.len(), 26, "{}", got.len());
+    assert!(got[24].contains("limit of 24 tool calls for this turn is reached"), "{}", got[24]);
 }
 
 #[test]
 fn a_model_that_calls_past_the_limit_ends_the_message() {
     // the model calls a tool even when no tools are offered: one refusal that says plainly that no tool runs
-    // again, then the message ends (before, the refusal brought the same call back with no end)
+    // again, then the turn ends; the work goes on in one new turn, and the same again there ends the message
     let (port, got) = server(Box::new(|path, _body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
         }
-        if n > 20 {
+        if n > 40 {
             return sse(&[content("runaway"), done("stop")]);
         }
         let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step {}\"]}}"}}}}]}}}}]}}"#, n, n);
         sse(&[call, done("tool_calls")])
     }));
-    let out = run(port, "/steps off\ngo\n");
+    let out = run(port, "/steps off\n/calls 8\ngo\n");
+    assert_eq!(out.matches("going on in a new turn").count(), 1, "{}", out);
     assert!(out.contains("this message ends here"), "{}", out);
     assert!(!out.contains("runaway"), "{}", out);
     let got = got.lock().unwrap();
-    // 8 calls run, the 9th answer's call is refused, the 10th answer's call ends the message
-    assert_eq!(got.len(), 10, "{}", got.len());
+    // each turn: 8 calls run, the 9th answer's call is refused, the 10th answer's call ends the turn
+    assert_eq!(got.len(), 20, "{}", got.len());
     assert!(!got[8].contains(r#""tools":["#), "{}", got[8]);
-    assert!(got[8].contains("limit of 8 tool calls for this message is reached"), "{}", got[8]);
-    assert!(got[9].contains("limit of 8 tool calls for this message is reached"), "{}", got[9]);
+    assert!(got[8].contains("limit of 8 tool calls for this turn is reached"), "{}", got[8]);
+    assert!(got[9].contains("limit of 8 tool calls for this turn is reached"), "{}", got[9]);
     assert!(!got[7].contains("limit of 8 tool calls"), "{}", got[7]);
+    assert!(got[10].contains(r#""tools":["#) && got[10].contains("The last turn reached the limit"), "{}", got[10]);
 }
 
 fn command_call(n: usize, command: &str) -> String {

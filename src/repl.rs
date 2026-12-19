@@ -252,6 +252,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/todo", "toggle the to-do list", true));
     all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
     all.push(item("/tests", "a request that changed files ends with a turn that tests them", true));
+    all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/skills", "skills: the model loads them; @experts/skills designs one (list shows them)", true));
@@ -281,6 +282,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/todo" => (sw.todo, "the to-do list"),
         "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
         "/tests" => (sw.tests, "testing at the end of a request that changed files"),
+        "/calls" => return Some(format!("{} tool calls for one turn; /calls N sets it (1 to {})", sw.calls, crate::settings::MAX_CALLS)),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
         "/skills" => (sw.skills, "the skills (the index, loading, and designing when asked)"),
@@ -339,6 +341,7 @@ pub enum Command {
     Advisor(Option<bool>),    // None: toggle
     Steps(Option<bool>),      // None: toggle
     Tests(Option<bool>),      // None: toggle
+    Calls(Option<usize>),     // None: say how many
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -421,6 +424,13 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Tests(None),
             Some(Some(b)) => Command::Tests(Some(b)),
             Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/calls" => match arg.as_deref() {
+            None => Command::Calls(None),
+            Some(a) => match crate::settings::calls_named(a) {
+                Some(n) => Command::Calls(Some(n)),
+                None => Command::Unknown(line.to_string()),
+            },
         },
         "/steps" => match arg.as_deref().map(on_off) {
             None => Command::Steps(None),
@@ -928,6 +938,7 @@ pub struct Repl {
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
     capped: bool,             // the limit of tool calls for it was hit: no call runs again, the model answers
+    went_on: bool,            // the user's message already had its one new turn after the call limit (not in /steps)
     repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
     backs: usize,             // times in a row hurairah went back to before a repeat
     repeat_run: usize,        // repeated calls in a row in this turn (each got its earlier result)
@@ -1246,6 +1257,7 @@ impl Repl {
             queue: VecDeque::new(),
             turn_calls: 0,
             capped: false,
+            went_on: false,
             repeats: crate::repeat::Log::default(),
             backs: 0,
             repeat_run: 0,
@@ -1309,6 +1321,7 @@ impl Repl {
         self.backs = 0;
         self.turn_calls = 0;
         self.capped = false;
+        self.went_on = false;
         self.repeat_run = 0;
         self.stuck = false;
         self.empty_calls = 0;
@@ -2013,6 +2026,7 @@ impl Repl {
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.tested = false;
         self.drive = None;
+        self.went_on = false;
         self.repeats.clear();
         self.backs = 0;
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
@@ -2166,6 +2180,13 @@ impl Repl {
                 let what = if self.sw.tests { "on: a request that changed project files ends with a turn that tests them (needs /command on)" } else { "off: no testing turn at the end of a request" };
                 out(&format!("{}tests {}{}\n", d, what, r));
                 self.save_switches();
+            }
+            Command::Calls(n) => {
+                if let Some(n) = n {
+                    self.sw.calls = n;
+                    self.save_switches();
+                }
+                out(&format!("{}calls {}: tool calls for one turn; past them the turn ends and the work goes on in a new turn{}\n", d, self.sw.calls, r));
             }
             Command::Steps(on) => {
                 self.sw.steps = on.unwrap_or(!self.sw.steps);
@@ -2940,12 +2961,12 @@ impl Repl {
         let note = self.system_text();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let mut messages = tools::wire(&self.messages, &note, self.mode, full);
-        if self.turn_calls >= tools::MAX_CALLS {
+        if self.turn_calls >= self.sw.calls {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
-            tools::tail_note(&mut messages, &tools::limit_note());
+            tools::tail_note(&mut messages, &tools::limit_note(self.sw.calls));
         }
         // past the limit of calls for one message, no tools: the model answers with what it has
-        let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        let defs = if self.mode == Mode::Native && self.turn_calls < self.sw.calls { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
         let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
         let ids = self.note_ids();
@@ -3249,6 +3270,12 @@ impl Repl {
                     self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
                     self.last_req = Some(std::mem::replace(&mut a.req, Json::Null));
                     self.save();
+                    if self.capped || self.turn_calls >= self.sw.calls {
+                        // the answer the limit asked for (no tools were offered): the turn was cut, not the work done
+                        if let Some(s) = self.after_limit(tx) {
+                            return s;
+                        }
+                    }
                     if let Some(s) = self.next_step(tx) {
                         return s;
                     }
@@ -3262,7 +3289,7 @@ impl Repl {
                     // the model was told that no tool runs again for this message and still called one: a refusal
                     // would bring the same call back (the same context gives the same call), so the message ends
                     let said = a.content.trim().to_string();
-                    let what = format!("call limit: the model called a tool again after the limit of {} calls", tools::MAX_CALLS);
+                    let what = format!("call limit: the model called a tool again after the limit of {} calls", self.sw.calls);
                     let wanted = calls.first().map(|c| crate::looplog::call_text(&c.name, &c.args)).unwrap_or_default();
                     return self.end_turn("call limit", &what, &wanted, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
                 }
@@ -3476,10 +3503,10 @@ impl Repl {
             } else {
                 self.turn_calls += 1;
             }
-            if self.turn_calls > tools::MAX_CALLS {
+            if self.turn_calls > self.sw.calls {
                 // this call and any left in the queue are refused; the next answer is the last of this message
                 self.capped = true;
-                self.tool_line(&format!("{} not run · {} tool calls for one message is the most", name, tools::MAX_CALLS));
+                self.tool_line(&format!("{} not run · {} tool calls for one turn is the most", name, self.sw.calls));
                 self.add_result(&call, "not run.");
                 continue;
             }
@@ -3750,7 +3777,13 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         crate::debuglog::log("end_turn", vec![("what", Json::str(what))]);
         if !kind.is_empty() {
-            let action = if self.drive.is_some() { "the turn ended; the step goes on in a turn of its own" } else { "the turn ended" };
+            let action = if self.drive.is_some() {
+                "the turn ended; the step goes on in a turn of its own"
+            } else if kind == "call limit" && !self.went_on {
+                "the turn ended; the work goes on in a new turn"
+            } else {
+                "the turn ended"
+            };
             self.log_loop(kind, call, what, action);
         }
         self.queue.clear();
@@ -3763,11 +3796,31 @@ impl Repl {
                 return s;
             }
             self.drive = None;
+        } else if kind == "call limit" && !self.went_on {
+            out(&format!("{}· {}: this turn ends here{}\n", dim, what, r));
+            if let Some(s) = self.after_limit(tx) {
+                return s;
+            }
         } else {
             out(&format!("{}· {}: this message ends here{}\n\n", dim, what, r));
         }
         self.end_jobs();
         Step::Idle
+    }
+
+    // A turn cut by the limit of calls: a step of /steps is marked cut (next_step gives it one more turn);
+    // otherwise the message goes on in one new turn, where the limit starts again. A second cut ends it.
+    fn after_limit(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if let Some(dr) = self.drive.as_mut() {
+            dr.cut = true;
+            return None;
+        }
+        if self.went_on {
+            return None;
+        }
+        self.went_on = true;
+        out(&format!("{}· the limit of {} tool calls was reached before the work was done: going on in a new turn{}\n", self.c(DIM), self.sw.calls, self.c(RESET)));
+        Some(self.submit_now(&tools::go_on_prompt(self.sw.calls), tx))
     }
 
     // an entry of loop.md (looplog.rs); the first one of a chat says where the file is

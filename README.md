@@ -53,6 +53,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
   what is held so far.
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
+- `/calls N`: tool calls for one turn, 24 by default (1 to 200); `/calls` alone says how many. Past them the turn
+  ends and the work goes on in one new turn.
 - `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
@@ -168,7 +170,7 @@ then the call is drawn the same way.
 typing `@` shows them, greyed when off. A tool that is off is not offered, and the model is told it exists and how
 to turn it on, so `@search what is llm` with search off gets an answer saying so.
 
-At most 8 tool calls per message; when the context is over 80% full, older tool results are cut to a few lines.
+At most 24 tool calls per turn (`/calls N` sets it, 1 to 200). A turn that reaches the limit says where it stopped and the work goes on in one new turn where the limit starts again (a step of `/steps` gets its own). When the context is over 80% full, older tool results are cut to a few lines.
 
 How the calls travel: when the model's chat template knows tools (read from `/props`), they go as OpenAI `tools`
 and come back as `tool_calls`. Otherwise, or when the server refuses tools (llama-server needs `--jinja`), the tools

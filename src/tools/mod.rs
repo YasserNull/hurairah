@@ -18,14 +18,23 @@ use crate::json::Json;
 use crate::settings::Switches;
 
 pub const NAMES: [&str; 9] = ["search", "command", "job", "research", "todo", "jasosa", "expert", "skill", "map"];
-pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
-// what the model is told once the limit is reached, at the end of every request after it. It says plainly
-// that no tool runs again, so the model does not try the same call again.
-pub fn limit_note() -> String {
+// what the model is told once the limit of `max` calls for a turn is reached, at the end of every request
+// after it. It says plainly that no tool runs again in this turn, so the model does not try the same call
+// again; the work goes on in a new turn (go_on_prompt), so it only has to say where it stopped.
+pub fn limit_note(max: usize) -> String {
     format!(
-        "(The limit of {} tool calls for this message is reached. No tool can run again until the user writes: do not call any tool. Answer the user now with what you have, and say what is left undone.)",
-        MAX_CALLS
+        "(The limit of {} tool calls for this turn is reached. No tool can run again in this turn: do not call any tool. Say in a few lines what is done and what is left, so the work can go on from there in a new turn.)",
+        max
+    )
+}
+
+// the new turn after a turn that reached the limit of calls before the work was done (not inside /steps,
+// which has its own: todo::continue_prompt)
+pub fn go_on_prompt(max: usize) -> String {
+    format!(
+        "(The last turn reached the limit of {} tool calls before the work was done. This is a new turn and the limit starts again: go on from where you stopped. Do not redo what is already done; check what is left and finish it.)",
+        max
     )
 }
 
