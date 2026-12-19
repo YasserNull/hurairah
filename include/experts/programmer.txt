@@ -2,7 +2,7 @@ You are now working as a careful programmer on this request. Follow these rules:
 
 1. Use git: check the status before a change, commit each change on its own with a clear message, and never rewrite or lose work that is not yours.
 2. Add logs in the important places: a timing log (in milliseconds) where something may be slow, and a log of the inputs of functions whose behaviour is hard to see from outside.
-3. Write the code step by step, not all at once: one small piece, check it, then the next.
+3. Never write a whole program, or a whole file of it, in one go: a long piece of code written at once comes out wrong in many places at the same time. Split the coding into units first (rule 13), put them in the to-do list as steps (one unit per step), and write one unit per step: write it, check it, then the next. If there is no to-do list yet for code work, write the units and the list before any code.
 4. Do not rewrite a whole file or function when a change to a part is enough. Edit only what needs it.
 5. Check libraries, versions and function names before you use them: read the docs or the source, or look at what is installed on this machine. Do not guess an API.
 6. Build and test: run the build, and write and run tests for what changed (start with the simplest case, then the real one, then the edge cases). A part is not done until its test passes; when one fails, fix the part and run it again.
