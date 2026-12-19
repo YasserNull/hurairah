@@ -60,6 +60,11 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                     "echo me\n\nExperts: @experts/planner @experts/programmer"
                 } else if body.contains("You are the prompt expert") {
                     "Make a CLI tool in Rust; the user wants: my own words."
+                } else if body.contains("areas of the user's layer") {
+                    // the second layer: areas only for a prompt that asks for them
+                    if body.contains("layered") { "AREA: looks: the colors" } else { "LAYER: none" }
+                } else if body.contains("Turn the areas into questions") && body.contains("- looks: the colors") {
+                    "Q: Which colors?\nA: dark\nB: light (Recommended)"
                 } else if body.contains("You are the skills expert") {
                     if body.contains("skilled") { "SKILL: area-one | project\nSKILL: area-two | global" } else { "SKILLS: none" }
                 } else if body.contains("is the message now enough") {
@@ -173,11 +178,11 @@ fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
     let msgs = |v: &Json| v.get("messages").and_then(Json::as_arr).unwrap().to_vec();
     let mains: Vec<Json> = g.iter().filter(|b| !b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
     let advs: Vec<Json> = g.iter().filter(|b| b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
-    assert_eq!((mains.len(), advs.len()), (2, 10), "{} {}", mains.len(), advs.len());
-    // the second prompt's five advisor requests (areas, questions, is it enough, skills, rewrite) and the main
-    // request after them
+    assert_eq!((mains.len(), advs.len()), (2, 12), "{} {}", mains.len(), advs.len());
+    // the second prompt's six advisor requests (builder's areas, questions, user's areas, is it enough, skills,
+    // rewrite) and the main request after them
     let main = msgs(&mains[1]);
-    for a in &advs[5..] {
+    for a in &advs[6..] {
         let am = msgs(a);
         assert_eq!(am.len(), main.len(), "the chat and one advisor message");
         assert_eq!(am[..am.len() - 1], main[..main.len() - 1], "the same chat before it");
@@ -207,7 +212,7 @@ fn answers_can_open_a_new_round_of_questions() {
     // the round's questions were written for the new area with every earlier answer kept
     let qs2 = g.iter().find(|b| b.contains("Turn the areas into questions") && b.contains("Asked already")).unwrap();
     assert!(qs2.contains("- style: how it looks") && qs2.contains("Which language? -> Rust") && qs2.contains("Who uses it? -> a team"), "{}", qs2);
-    assert!(out.contains("questions expert: 1 area: style"), "{}", out);
+    assert!(out.contains("questions expert · details: 1 area: style"), "{}", out);
     let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
     assert!(rw.contains("Which style? -> fancy") && rw.contains("Which language? -> Rust"), "{}", rw);
     assert_eq!(g.iter().filter(|b| b.contains("is the message now enough")).count(), 2);
@@ -219,7 +224,7 @@ fn answers_can_open_a_new_round_of_questions() {
 fn the_questions_expert_names_the_areas_and_the_advisor_writes_their_questions() {
     let (port, got) = fake(QS);
     let out = run(port, "/advisor on\nmake a tool\na\na\ny\n");
-    assert!(out.contains("questions expert: 2 areas: language, users"), "{}", out);
+    assert!(out.contains("questions expert · builder's layer: 2 areas: language, users"), "{}", out);
     assert!(out.contains("Which language? (1/2)") && out.contains("ANSWERED"), "{}", out);
     let g = got.lock().unwrap();
     let first = g.iter().find(|b| b.starts_with("ADVISOR")).unwrap();
@@ -273,4 +278,23 @@ fn answers_are_never_lost_when_the_prompt_expert_copies_the_message_back() {
     let g = got.lock().unwrap();
     let main = g.iter().find(|b| !b.starts_with("ADVISOR")).unwrap();
     assert!(main.contains("Which language? Python") && main.contains("Who uses it? my own words"), "the answers are not in the sent prompt");
+}
+
+// The questions go in two layers, each asked of the questions expert on its own: the builder's layer first
+// (how it is made), then the user's layer (what it does, how it looks), which knows the first layer's answers.
+#[test]
+fn the_builders_layer_is_asked_before_the_users_layer() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a layered tool\na\na\n\ny\n");
+    let b = out.find("builder's layer: 2 areas").expect(&out);
+    let u = out.find("user's layer: 1 area: looks").expect(&out);
+    assert!(b < u, "{}", out);
+    assert!(out.find("Who uses it? (2/2)").unwrap() < u && out.contains("Which colors? (3/3)"), "{}", out);
+    let g = got.lock().unwrap();
+    let first = g.iter().find(|b| b.starts_with("ADVISOR")).unwrap();
+    assert!(first.contains("the builder's layer") && first.contains("the libraries, frameworks or engines") && first.contains("LAYER: none"), "builder's layer request");
+    let second = g.iter().find(|b| b.contains("areas of the user's layer")).unwrap();
+    assert!(second.contains("Which language? -> Rust") && second.contains("Who uses it? -> only me"), "the user's layer knows the first answers");
+    let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
+    assert!(rw.contains("Which colors? -> light"), "the recommended answer was taken by the empty line");
 }

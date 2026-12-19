@@ -15,6 +15,8 @@ pub(super) struct AdvisePending {
     pub experts: Vec<String>,   // the experts the advisor chose for this prompt (added to it when it is sent)
     pub skills: Vec<SkillPick>, // the skills the skills expert says the work needs (added as @skill/<name>)
     pub round: usize,           // the round of questions being asked (1, 2... advisor::MAX_ROUNDS)
+    pub layer: usize,           // round 1 goes in two layers: 1 the builder's (how it is made), 2 the user's (what it does, how it looks)
+    pub clear: bool,            // the questions expert said NONE: no question at all
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
@@ -52,24 +54,33 @@ impl Repl {
     }
 
     pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
-        out(&format!("{}advisor · reading your prompt with the questions expert{}\n", self.c(DIM), self.c(RESET)));
+        out(&format!("{}advisor · reading your prompt with the questions expert (the builder's layer first){}\n", self.c(DIM), self.c(RESET)));
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let msgs = advisor::areas_request(line, None, &offered); // the chat is there before it
-        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, fixed: None };
+        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, layer: 1, clear: false, fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
             let res = r.map(|t| {
                 p.experts = advisor::parse_experts(&t, &names);
+                p.clear = advisor::says_none(&t);
                 advisor::parse_areas(&t)
             });
             let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
         })
     }
 
-    // the questions expert answered: no areas (a clear prompt, or a round that is enough), or areas the advisor
-    // now turns into questions with options, on a request of its own
+    fn layer_name(p: &AdvisePending) -> &'static str {
+        match (p.round, p.layer) {
+            (1, 1) => "builder's layer",
+            (1, _) => "user's layer",
+            _ => "details",
+        }
+    }
+
+    // the questions expert answered: no areas (a clear prompt, a layer with nothing open, a round that is
+    // enough), or areas the advisor now turns into questions with options, on a request of its own
     pub(super) fn advise_areas(&mut self, l: Learning, mut p: AdvisePending, res: Result<Vec<String>, String>, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let areas = match res {
@@ -77,22 +88,27 @@ impl Repl {
                 out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
                 return Step::Idle;
             }
-            Err(e) if p.round > 1 => {
-                out(&format!("{}advisor: round {} failed ({}), the prompt is written from the answers so far{}\n", d, p.round, cut(&e, 80), r));
+            Err(e) if !p.answers.is_empty() => {
+                out(&format!("{}advisor: the questions expert failed ({}), the prompt is written from the answers so far{}\n", d, cut(&e, 80), r));
                 return self.advise_rewrite(p, tx);
             }
-            Err(e) => return self.advise_qs(l, p, Err(e), tx),
+            Err(e) if p.layer == 1 => return self.advise_qs(l, p, Err(e), tx),
+            Err(_) => return self.advise_qs(l, p, Ok(()), tx),
             Ok(a) => a,
         };
         if areas.is_empty() {
-            if p.round > 1 {
-                out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
-                return self.advise_rewrite(p, tx);
+            if p.clear {
+                return self.advise_qs(l, p, Ok(()), tx);
             }
-            return self.advise_qs(l, p, Ok(()), tx);
+            if p.round == 1 {
+                out(&format!("{}advisor · questions expert · {}: nothing open{}\n", d, Self::layer_name(&p), r));
+                return self.advise_round_end(p, tx);
+            }
+            out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
+            return self.advise_rewrite(p, tx);
         }
         let short: Vec<String> = areas.iter().map(|a| a.split(':').next().unwrap_or(a).trim().to_string()).collect();
-        out(&format!("{}advisor · questions expert: {} area{}: {}{}\n", d, areas.len(), if areas.len() == 1 { "" } else { "s" }, short.join(", "), r));
+        out(&format!("{}advisor · questions expert · {}: {} area{}: {}{}\n", d, Self::layer_name(&p), areas.len(), if areas.len() == 1 { "" } else { "s" }, short.join(", "), r));
         out(&format!("{}advisor · writing the questions{}\n", d, r));
         let msgs = advisor::area_questions_request(&p.original, &areas, &p.answers);
         p.areas.extend(areas);
@@ -107,46 +123,42 @@ impl Repl {
         })
     }
 
-    // the questions came: ask the first, or send the prompt as it is
+    // the questions came: ask the next, or (nothing new) go on with the next layer, the next round or the prompt
     pub(super) fn advise_qs(&mut self, l: Learning, p: AdvisePending, res: Result<(), String>, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
-        // a later round: its new questions, or (none, or it failed) the rewrite with the answers there are
-        if p.round > 1 {
-            return match res {
-                Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
-                    out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
-                    Step::Idle
-                }
-                Err(e) => {
-                    out(&format!("{}advisor: round {} failed ({}), the prompt is written from the answers so far{}\n", d, p.round, cut(&e, 80), r));
-                    self.advise_rewrite(p, tx)
-                }
-                Ok(()) if p.idx >= p.qs.len() => {
-                    out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
-                    self.advise_rewrite(p, tx)
-                }
-                Ok(()) => {
-                    out(&format!("{}advisor · round {}: {} more question{}{}\n", d, p.round, p.qs.len() - p.idx, if p.qs.len() - p.idx == 1 { "" } else { "s" }, r));
-                    self.advise_ask(p)
-                }
-            };
-        }
         match res {
             Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
                 out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
                 Step::Idle
             }
+            Err(e) if !p.answers.is_empty() => {
+                out(&format!("{}advisor: the questions failed ({}), the prompt is written from the answers so far{}\n", d, cut(&e, 80), r));
+                self.advise_rewrite(p, tx)
+            }
             Err(e) => {
                 out(&format!("{}advisor failed ({}): sent as it is{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(()) if p.qs.is_empty() && p.experts.is_empty() => {
-                out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
-                self.submit_now(&p.original, tx)
+            Ok(()) if p.idx < p.qs.len() => {
+                if p.round > 1 {
+                    out(&format!("{}advisor · round {}: {} more question{}{}\n", d, p.round, p.qs.len() - p.idx, if p.qs.len() - p.idx == 1 { "" } else { "s" }, r));
+                }
+                self.advise_ask(p)
             }
-            // no questions, but experts for the work: the skills expert has its say, then the prompt goes
-            Ok(()) if p.qs.is_empty() => self.advise_skills(p, tx),
-            Ok(()) => self.advise_ask(p),
+            // nothing was asked at all: a clear prompt, sent as it is or with its experts and skills
+            Ok(()) if p.answers.is_empty() && (p.clear || p.layer == 2) => {
+                if p.experts.is_empty() {
+                    out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
+                    return self.submit_now(&p.original, tx);
+                }
+                self.advise_skills(p, tx)
+            }
+            Ok(()) if p.round > 1 => {
+                out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
+                self.advise_rewrite(p, tx)
+            }
+            // this layer brought no question: the next layer, or the next round
+            Ok(()) => self.advise_round_end(p, tx),
         }
     }
 
@@ -171,7 +183,7 @@ impl Repl {
         Step::AdviseAsk(Box::new(p))
     }
 
-    // an answer, picked or typed: the next question, or the rewrite
+    // an answer, picked or typed: the next question, or the end of this layer or round
     fn advise_answered(&mut self, mut p: AdvisePending, answer: String, tx: &Sender<Ev>) -> Step {
         let q = p.qs[p.idx].text.clone();
         p.answers.push((q, answer));
@@ -179,18 +191,49 @@ impl Repl {
         if p.idx < p.qs.len() {
             return self.advise_ask(p);
         }
-        // the round is answered: is the prompt enough now? (the answers can open new points)
+        self.advise_round_end(p, tx)
+    }
+
+    // a layer or a round is over: after the builder's layer comes the user's layer (always asked, on a request
+    // of its own, so the questions never stop at how it is made or at how it looks); after that the questions
+    // expert checks whether the prompt is enough (the answers can open new points), up to MAX_ROUNDS
+    fn advise_round_end(&mut self, mut p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        let d = self.c(DIM);
+        let r = self.c(RESET);
+        if p.round == 1 && p.layer == 1 {
+            p.layer = 2;
+            out(&format!("{}advisor · questions expert: the user's layer (what it does, how it looks and is used){}\n", d, r));
+            let msgs = advisor::use_areas_request(&p.original, &p.answers);
+            let tx = tx.clone();
+            return self.advise_thread(msgs, move |res| {
+                let res = res.map(|t| advisor::parse_areas(&t));
+                let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
+            });
+        }
+        if p.answers.is_empty() {
+            // neither layer had anything open
+            return self.advise_qs_clear(p, tx);
+        }
         if p.round < advisor::MAX_ROUNDS {
             p.round += 1;
-            out(&format!("{}advisor · questions expert: is the prompt enough now? (round {} of at most {}){}\n", self.c(DIM), p.round, advisor::MAX_ROUNDS, self.c(RESET)));
+            out(&format!("{}advisor · questions expert: is the prompt enough now? (round {} of at most {}){}\n", d, p.round, advisor::MAX_ROUNDS, r));
             let msgs = advisor::more_areas_request(&p.original, &p.areas, &p.answers, p.round);
             let tx = tx.clone();
-            return self.advise_thread(msgs, move |r| {
-                let res = r.map(|t| advisor::parse_areas(&t));
+            return self.advise_thread(msgs, move |res| {
+                let res = res.map(|t| advisor::parse_areas(&t));
                 let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
             });
         }
         self.advise_rewrite(p, tx)
+    }
+
+    // no question in either layer: the prompt goes as it is, or with its experts and skills
+    fn advise_qs_clear(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        if p.experts.is_empty() {
+            out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", self.c(DIM), self.c(RESET)));
+            return self.submit_now(&p.original, tx);
+        }
+        self.advise_skills(p, tx)
     }
 
     // every round is answered: the skills expert names the skills, then the prompt expert writes the new prompt
