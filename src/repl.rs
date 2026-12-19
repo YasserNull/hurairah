@@ -3212,6 +3212,8 @@ impl Repl {
                         Some(c) if !c.trim().is_empty() => c,
                         _ => {
                             self.tool_line("command · no command given");
+                            // a call that ran nothing does not use up the message's calls
+                            self.turn_calls = self.turn_calls.saturating_sub(1);
                             self.add_result(&call, "no command: give {\"cmd\": \"...\"}");
                             continue;
                         }
