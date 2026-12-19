@@ -55,7 +55,7 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 g.lock().unwrap().push(format!("ADVISOR {}", body));
                 // a later round: ENOUGH, but a prompt with "more please" gets one new question in round 2 (and one
                 // already asked, which is dropped)
-                let text = if body.contains("Rewrite this prompt") {
+                let text = if body.contains("You are the prompt expert") {
                     "Make a CLI tool in Rust; the user wants: my own words."
                 } else if body.contains("is the message now enough") {
                     if body.contains("more please") && body.contains("round 2 of") { "AREA: style: how it looks" } else { "ENOUGH" }
@@ -114,7 +114,7 @@ fn questions_then_the_new_prompt_is_sent() {
     assert!(out.contains("ANSWERED"), "{}", out);
     let g = got.lock().unwrap();
     // the rewrite got the original and both answers: the option's text, and the typed one
-    let rw = g.iter().find(|b| b.contains("Rewrite this prompt")).unwrap();
+    let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
     assert!(rw.contains("make a tool") && rw.contains("Which language? -> Rust") && rw.contains("Who uses it? -> my own words"), "{}", rw);
     // the chat has only the new prompt: no advisor message in it
     let chat: Vec<_> = g.iter().filter(|b| !b.starts_with("ADVISOR")).collect();
@@ -202,7 +202,7 @@ fn answers_can_open_a_new_round_of_questions() {
     let qs2 = g.iter().find(|b| b.contains("Turn the areas into questions") && b.contains("Asked already")).unwrap();
     assert!(qs2.contains("- style: how it looks") && qs2.contains("Which language? -> Rust") && qs2.contains("Who uses it? -> a team"), "{}", qs2);
     assert!(out.contains("questions expert: 1 area: style"), "{}", out);
-    let rw = g.iter().find(|b| b.contains("Rewrite this prompt")).unwrap();
+    let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
     assert!(rw.contains("Which style? -> fancy") && rw.contains("Which language? -> Rust"), "{}", rw);
     assert_eq!(g.iter().filter(|b| b.contains("is the message now enough")).count(), 2);
 }

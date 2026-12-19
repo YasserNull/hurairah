@@ -187,11 +187,12 @@ pub fn parse_questions(text: &str) -> Vec<Question> {
     out
 }
 
-// `answers`: each question with what the user chose or wrote; `experts`: the experts the assistant can be
-// told to bring in (name, what for), empty when /experts is off. The advisor puts @experts/<name> in the
-// new prompt for each one the request needs, so the user sees them before it is sent.
+// The last step: the advisor brings the prompt and every answer to the prompt expert, which writes the new
+// prompt. `answers`: each question with what the user chose or wrote; `experts`: the experts the assistant can
+// be told to bring in (name, what for), empty when /experts is off. The new prompt carries @experts/<name> for
+// each one the request needs, so the user sees them before it is sent.
 pub fn rewrite_request(prompt: &str, answers: &[(String, String)], experts: &[(&str, &str)]) -> Vec<Json> {
-    let mut u = format!("Rewrite this prompt for an AI assistant as one clear, complete prompt that has the user's answers worked in.\n\nThe user's prompt:\n{}\n\nWhat the user answered when asked:\n", head(prompt.trim(), 4000));
+    let mut u = format!("{}\n\nThe user's message:\n{}\n\nWhat the user answered when the advisor asked:\n", crate::experts::ADVISOR_PROMPT.trim_end(), head(prompt.trim(), 4000));
     for (q, a) in answers {
         u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
     }
@@ -202,7 +203,7 @@ pub fn rewrite_request(prompt: &str, answers: &[(String, String)], experts: &[(&
         }
         u.push_str("Put @experts/<name> at the end of the new prompt for each expert this request needs: @experts/planner for every request to make, build, write, change, fix or design something, @experts/programmer when the work touches code. More than one when the request needs more; none when no expert fits (a question, a short text). Use only the names above. If the user asks to make or design a skill, the new prompt must contain @experts/skills; never add it otherwise.\n");
     }
-    u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search, @command or @experts/... stays as it is). Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
+    u.push_str("\nAnswer with the new prompt only: no title, no quotes, no explanation.");
     msg(&u)
 }
 

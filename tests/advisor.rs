@@ -30,7 +30,7 @@ fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
     assert!(!r.contains("at most"), "{}", r);
     assert!(!format!("{:?}", areas_request("x", None, &[], None)).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
-    assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
+    assert!(r.contains("You are the prompt expert") && r.contains("Which language? -> Rust") && r.contains("@word of the original") && r.contains("Add nothing the user did not say") && r.contains("new prompt only"), "{}", r);
     // with /experts off no expert is offered
     assert!(!r.contains("@experts/programmer") && !r.contains("Experts the assistant"), "{}", r);
     // with it on, the experts and what each is for

@@ -214,7 +214,7 @@ impl Repl {
 
     // every round is answered: the new prompt is written from the prompt and all the answers
     fn advise_rewrite(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
-        out(&format!("{}advisor · writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
+        out(&format!("{}advisor · prompt expert: writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
         // with /experts on, the advisor may name experts in the new prompt
         let experts: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let msgs = advisor::rewrite_request(&p.original, &p.answers, &experts);
