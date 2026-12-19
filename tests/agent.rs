@@ -514,3 +514,41 @@ fn a_step_that_ran_no_check_is_asked_for_it_once() {
     assert!(got[2].contains("run its check with the command tool") && got[2].contains("search before you guess"), "{}", got[2]);
     assert!(got[3].contains("ran no check. Run its check now"), "{}", got[3]);
 }
+
+#[test]
+fn a_request_that_changed_files_ends_with_a_testing_turn() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => {
+                let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"cmd\": \"echo 'print(1)' > app.py; echo note > Notes.md\"}"}}]}}]}"#;
+                sse(&[call.to_string(), done("tool_calls")])
+            }
+            2 => sse(&[content("Wrote app.py."), done("stop")]),
+            _ => sse(&[content("Tested: it prints 1."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\nwrite the app\n");
+    for l in ["· tests: 1 file changed, testing them", "Tested: it prints 1."] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 3, "{}", got.len());
+    // notes are not what tests are for
+    assert!(got[2].contains("You changed these files in this request: app.py.") && got[2].contains("add logs where it fails"), "{}", got[2]);
+}
+
+#[test]
+fn tests_off_or_no_change_means_no_testing_turn() {
+    let (port, got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        sse(&[content("Just an answer."), done("stop")])
+    }));
+    let out = run(port, "/command auto\nwhat is rust?\n");
+    assert!(!out.contains("· tests:"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 1);
+}

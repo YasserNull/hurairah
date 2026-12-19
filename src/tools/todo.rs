@@ -72,7 +72,7 @@ pub fn close(items: &mut [Item], text: &str) -> bool {
 // the message that gives the model one step (i counts from 0)
 pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works) and fix the part until the check passes. When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. Do not start the next step: it comes after this one.",
+        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works) and fix the part until the check passes, reading its output and logs (add logs where it fails, take them out once it passes). When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. Do not start the next step: it comes after this one.",
         i + 1,
         total,
         text
@@ -82,9 +82,21 @@ pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
 // the message for a step whose turn ran no check: run it now, fix until it passes
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works. If it fails, fix the part and run the check again until it passes. Then mark the step done with the to-do tool.",
+        "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works. Read its output and logs; if it fails, add logs where it fails, run it again, fix the part, take out the logs you added, and run the check again until it passes. Then mark the step done with the to-do tool.",
         i + 1,
         total,
         text
+    )
+}
+
+// the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
+pub fn test_prompt(changed: &[String]) -> String {
+    let mut list: Vec<String> = changed.iter().take(20).cloned().collect();
+    if changed.len() > 20 {
+        list.push(format!("and {} more", changed.len() - 20));
+    }
+    format!(
+        "You changed these files in this request: {}.\nNow test the work before you call it done: run the project's tests, or write a test for what changed and run it (a build or a run that shows it works counts where no test fits), with the command tool. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it, and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.",
+        list.join(", ")
     )
 }

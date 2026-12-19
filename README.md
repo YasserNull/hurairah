@@ -53,6 +53,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
   what is held so far.
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
+- `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
+  (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
+  reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
+  passes. Once per request, after its steps; it needs `/command` on and a project index.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it

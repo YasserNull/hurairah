@@ -13,6 +13,7 @@
 //   advisor on|off           (/advisor: questions and a better prompt after each prompt; off by default)
 //   jasosa on|off            (@jasosa: the model fixes an answer by itself with note records)
 //   steps on|off             (/steps: the to-do list's steps sent to the model one at a time; on by default)
+//   tests on|off             (/tests: a request that changed project files ends with a turn that tests them; on by default)
 // A missing file, line or value keeps the default: everything on, commands asked.
 
 use crate::session;
@@ -64,6 +65,7 @@ pub struct Switches {
     pub experts: bool,  // /experts on: the model may call experts (and @experts/<name> works)
     pub advisor: bool,  // /advisor on: each prompt gets questions and a rewrite before it is sent
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
+    pub tests: bool,    // /tests on: a request that changed project files gets one more turn to test them
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
     pub map_here: bool, // not kept: the project has an index (/init's map); set by the REPL
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
@@ -71,7 +73,7 @@ pub struct Switches {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true }
     }
 }
 
@@ -116,6 +118,7 @@ impl Switches {
                 "experts" => s.experts = on_off(v).unwrap_or(s.experts),
                 "raw" => s.raw = on_off(v).unwrap_or(s.raw),
                 "steps" => s.steps = on_off(v).unwrap_or(s.steps),
+                "tests" => s.tests = on_off(v).unwrap_or(s.tests),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 _ => {}
             }
@@ -126,7 +129,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -141,7 +144,8 @@ impl Switches {
             w(self.experts),
             w(self.skills),
             w(self.raw),
-            w(self.steps)
+            w(self.steps),
+            w(self.tests)
         )
     }
 

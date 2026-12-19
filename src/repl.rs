@@ -51,6 +51,19 @@ const BAND: &str = "\x1b[48;5;236;38;5;255m";
 const BAND_PROMPT: &str = "\x1b[1;36m›\x1b[22;38;5;255m ";
 const PROMPT_WIDTH: usize = 2;
 
+// the files new or changed between two lists of (path, hash); a file gone counts too
+// (notes and plain text, like Notes.md or Todo.md, are not what tests are for)
+pub fn changed_files(before: &[(String, String)], after: &[(String, String)]) -> Vec<String> {
+    let mut v: Vec<String> = after.iter().filter(|a| !before.iter().any(|b| b == *a)).map(|a| a.0.clone()).collect();
+    for b in before {
+        if !after.iter().any(|a| a.0 == b.0) {
+            v.push(b.0.clone());
+        }
+    }
+    v.retain(|p| !matches!(crate::init::scan::lang_of(p), "markdown" | "text"));
+    v
+}
+
 // /steps: the step the model is on
 struct Drive {
     text: String, // the step, as the to-do list has it
@@ -236,6 +249,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
     all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
+    all.push(item("/tests", "a request that changed files ends with a turn that tests them", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/skills", "skills: the model loads them; @experts/skills designs one (list shows them)", true));
@@ -264,6 +278,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
         "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
+        "/tests" => (sw.tests, "testing at the end of a request that changed files"),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
         "/skills" => (sw.skills, "the skills (the index, loading, and designing when asked)"),
@@ -321,6 +336,7 @@ pub enum Command {
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
     Steps(Option<bool>),      // None: toggle
+    Tests(Option<bool>),      // None: toggle
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -398,6 +414,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(Some(b)) => Command::Skills(Some(b)),
                 Some(None) => Command::Unknown(line.to_string()),
             },
+        },
+        "/tests" => match arg.as_deref().map(on_off) {
+            None => Command::Tests(None),
+            Some(Some(b)) => Command::Tests(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/steps" => match arg.as_deref().map(on_off) {
             None => Command::Steps(None),
@@ -911,6 +932,8 @@ pub struct Repl {
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
+    at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
+    tested: bool,              // this request had its testing turn
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1223,6 +1246,8 @@ impl Repl {
             skills_yes: vec![],
             index: vec![],
             init_then: None,
+            at_start: vec![],
+            tested: false,
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1973,6 +1998,8 @@ impl Repl {
             }
         }
         self.skills_yes.clear();
+        self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+        self.tested = false;
         self.drive = None;
         self.repeats.clear();
         self.backs = 0;
@@ -2118,6 +2145,12 @@ impl Repl {
                 self.sw.experts = on.unwrap_or(!self.sw.experts);
                 let what = if self.sw.experts { "on: the model may use the programmer expert, and @experts/programmer works" } else { "off: no experts; the model is not told they exist" };
                 out(&format!("{}experts {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Tests(on) => {
+                self.sw.tests = on.unwrap_or(!self.sw.tests);
+                let what = if self.sw.tests { "on: a request that changed project files ends with a turn that tests them (needs /command on)" } else { "off: no testing turn at the end of a request" };
+                out(&format!("{}tests {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Steps(on) => {
@@ -3189,6 +3222,9 @@ impl Repl {
                     if let Some(s) = self.next_step(tx) {
                         return s;
                     }
+                    if let Some(s) = self.test_turn(tx) {
+                        return s;
+                    }
                     return Step::Idle;
                 }
                 if self.capped {
@@ -3289,6 +3325,25 @@ impl Repl {
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
+    // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
+    // them: run or write tests, read the output and logs, fix until it passes. Once per request.
+    fn test_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if !self.sw.tests || !self.sw.command.on() || self.tested || !self.sw.map_here {
+            return None;
+        }
+        let _ = self.refresh_index();
+        let changed = changed_files(&self.at_start, &self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>());
+        if changed.is_empty() {
+            return None;
+        }
+        self.tested = true;
+        out(&format!("{}· tests: {} file{} changed, testing them{}\n", self.c(DIM), changed.len(), if changed.len() == 1 { "" } else { "s" }, self.c(RESET)));
+        // the steps of this request are over: the testing turn is not one of them
+        self.drive = None;
+        self.todo_new = false;
+        Some(self.submit_now(&todo::test_prompt(&changed), tx))
+    }
+
     // the first message in a project with no index (and the project context on): make one, so the map
     // tool works from the start; an empty folder also gets an AGENTS.md from this request
     fn auto_init(&mut self, line: &str, tx: &Sender<Ev>) -> Option<Step> {
@@ -3338,7 +3393,8 @@ impl Repl {
         let got = self.project_root().and_then(|r| crate::init::index::refresh(&r));
         match got {
             Some((files, n)) => {
-                self.sw.map_here = !files.is_empty();
+                // an empty index (an empty folder) is an index too: it fills as files are made
+                self.sw.map_here = true;
                 self.index = files;
                 n
             }
