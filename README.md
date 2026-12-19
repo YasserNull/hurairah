@@ -75,6 +75,22 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   check (`· step 2/5: no check ran, asking for it`; only with `/command` on, and `/command auto` runs them without
   asking). A step it did not mark done is done once its turn is over. Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
+- `/code-reviewer on|off`: on by default (needs `/command` on). Each part of code written is read by the code
+  reviewer once it is over: a step of `/steps` after its check has run, or, when no step drives the work, an answer
+  that changed code (`· code review: reading what this part changed (calc.py)`). It reads only what the part
+  changed (a diff taken from the files as they were when the part started, so it works with or without git and
+  after commits) and looks for bugs, logic errors (a state left active, something set up and never connected or
+  never reached), useless code and a clearly better algorithm. It does not nitpick: a finding needs a concrete
+  reason (the input and what goes wrong, the line never used, the cost), style and taste are never reported, and a
+  line with a comment giving its reason is not called useless. Findings come back as a turn that fixes them and runs
+  the check again (`· fixing what the review found (round 1 of 2)`); after 2 such rounds a last review says what is
+  still open, which is written to `.hurairah/review.md`. Notes, plain text and lock files are not reviewed. The
+  reviewer asks at the end of the chat (like the advisor), so the server's cache is kept, and its message is not
+  kept in the chat. The programmer expert writes the code's units (each function with what it takes and gives
+  back) and the planner makes each one a step, so each unit is written, checked and reviewed before the next; a
+  line that is there for a reason the code does not show (a version, a system, a compiler, a bug it works around)
+  gets a short comment saying it. The request's summary line counts the reviews (`3 reviews (2 findings to fix, 1
+  open)`).
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
@@ -459,7 +475,8 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
 - `src/init/`: `/init`: `scan.rs` the files by code, `links.rs` which file uses which, `steps.rs` the model's steps, `probe.rs` project lessons from
   questions, `mod.rs` writing, review helpers and the build checks.
-- `src/repl/`: `init_ui.rs` `/init` in the REPL, `topic_ui.rs` topics in the REPL.
+- `src/repl/`: `init_ui.rs` `/init` in the REPL, `topic_ui.rs` topics in the REPL, `review_ui.rs` the code reviewer in the REPL.
+- `src/review/`: `/code-reviewer`: `mod.rs` its instructions (`include/experts/reviewer.txt`), findings, the fix turn and `review.md`; `diff.rs` what a part changed.
 - `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,
   `rewrite.rs` the note, `locate.rs` the step, `check.rs` the checks, `flow.rs` @learn from start to review,
   `ui.rs` what is shown, `kind.rs` correction or topic.
