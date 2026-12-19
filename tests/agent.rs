@@ -775,3 +775,26 @@ fn a_server_without_erase_is_not_a_problem() {
     assert!(out.contains("new chat (the last one is in /resume)"), "{}", out);
     assert!(!out.contains("prompt cache"), "{}", out);
 }
+
+// The model loads the programmer alone (seen on a real model): the planner's instructions come with it, and
+// the request counts as planned (a to-do list is then asked for if none comes)
+#[test]
+fn the_programmer_alone_brings_the_planner() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[expert_call("e1", "programmer"), done("tool_calls")]),
+            2 => sse(&[content("All written at once."), done("stop")]),
+            3 => sse(&[todo_call("t1", r#"[{"text": "unit one"}]"#), done("tool_calls")]),
+            4 => sse(&[content("The list is written."), done("stop")]),
+            _ => sse(&[content("Did the step."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command off\nmake the thing\n");
+    assert!(out.contains("Expert programmer · its instructions, with the planner's"), "{}", out);
+    assert!(out.contains("no to-do list was written: asking for it") && out.contains("· step 1/1: unit one"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("planner on this request") && got[1].contains("The programmer expert's instructions"), "the planner's text is in the result");
+}

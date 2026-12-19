@@ -315,8 +315,17 @@ pub fn keep_known_experts(fixed: &str, original: &str, names: &[&str]) -> String
     lines.join("\n").trim().to_string()
 }
 
-// the experts named on the EXPERTS: line of the model's answer, each once, only those in `names`
+// the experts named on the EXPERTS: line of the model's answer, each once, only those in `names`; the
+// programmer always comes with the planner (code work is work to plan), the planner first
 pub fn parse_experts(text: &str, names: &[&str]) -> Vec<String> {
+    let mut v = parse_expert_names(text, names);
+    if v.iter().any(|n| n == "programmer") && !v.iter().any(|n| n == "planner") && names.contains(&"planner") {
+        v.insert(0, "planner".to_string());
+    }
+    v
+}
+
+fn parse_expert_names(text: &str, names: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for line in text.lines() {
         let l = line.trim().trim_matches('*').trim();

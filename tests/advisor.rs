@@ -220,3 +220,12 @@ fn what_the_message_settles_is_never_asked_again_and_what_goes_with_it_is() {
     assert!(format!("{:?}", use_areas_request("x", &[], &settled)).contains("- the markup language named"));
     assert!(format!("{:?}", more_areas_request("x", &[], &[], 2, &settled)).contains("- the markup language named"));
 }
+
+#[test]
+fn the_programmer_never_comes_without_the_planner() {
+    let names = ["programmer", "planner", "skills"];
+    assert_eq!(parse_experts("EXPERTS: programmer\nNONE", &names), vec!["planner", "programmer"]);
+    assert_eq!(parse_experts("EXPERTS: programmer, planner", &names), vec!["programmer", "planner"]);
+    assert_eq!(parse_experts("EXPERTS: programmer", &["programmer"]), vec!["programmer"]); // no planner offered
+    assert!(parse_experts("EXPERTS: none", &names).is_empty());
+}

@@ -3783,6 +3783,13 @@ impl Repl {
                         continue;
                     }
                     match crate::experts::text(&name) {
+                        // code work is work to plan: the programmer comes with the planner when this request has
+                        // not had the planner yet (a model or an advisor can name the programmer alone)
+                        Some(t) if name == "programmer" && !self.planner_used && self.sw.steps && self.sw.todo => {
+                            self.planner_used = true;
+                            self.tool_line("Expert programmer · its instructions, with the planner's (code work is planned first)");
+                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", crate::experts::PLANNER, t));
+                        }
                         Some(t) => {
                             if name == "planner" {
                                 self.planner_used = true;
