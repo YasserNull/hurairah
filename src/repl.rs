@@ -252,6 +252,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/todo", "toggle the to-do list", true));
     all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
     all.push(item("/tests", "a request that changed files ends with a turn that tests them", true));
+    all.push(item("/code-reviewer", "each part of code written is reviewed (bugs, logic, useless code, a better algorithm) and fixed", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
@@ -282,6 +283,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/todo" => (sw.todo, "the to-do list"),
         "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
         "/tests" => (sw.tests, "testing at the end of a request that changed files"),
+        "/code-reviewer" => (sw.review, "the code reviewer (each part written is reviewed, then fixed)"),
         "/calls" => return Some(format!("{} tool calls for one turn; /calls N sets it (1 to {})", sw.calls, crate::settings::MAX_CALLS)),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
@@ -341,6 +343,7 @@ pub enum Command {
     Advisor(Option<bool>),    // None: toggle
     Steps(Option<bool>),      // None: toggle
     Tests(Option<bool>),      // None: toggle
+    Review(Option<bool>),     // /code-reviewer; None: toggle
     Calls(Option<usize>),     // None: say how many
     Skills(Option<bool>),
     SkillsList,
@@ -423,6 +426,11 @@ pub fn command(line: &str) -> Option<Command> {
         "/tests" => match arg.as_deref().map(on_off) {
             None => Command::Tests(None),
             Some(Some(b)) => Command::Tests(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/code-reviewer" => match arg.as_deref().map(on_off) {
+            None => Command::Review(None),
+            Some(Some(b)) => Command::Review(Some(b)),
             Some(None) => Command::Unknown(line.to_string()),
         },
         "/calls" => match arg.as_deref() {
@@ -2282,6 +2290,16 @@ impl Repl {
                 self.sw.tests = on.unwrap_or(!self.sw.tests);
                 let what = if self.sw.tests { "on: a request that changed project files ends with a turn that tests them (needs /command on)" } else { "off: no testing turn at the end of a request" };
                 out(&format!("{}tests {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Review(on) => {
+                self.sw.review = on.unwrap_or(!self.sw.review);
+                let what = if self.sw.review {
+                    "on: each part of code written (a step, or an answer that changed files) is read by the code reviewer, and what it finds is fixed (needs /command on)"
+                } else {
+                    "off: no code review"
+                };
+                out(&format!("{}code-reviewer {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Calls(n) => {
