@@ -289,3 +289,10 @@ fn a_mention_of_an_expert_is_a_hint_with_or_without_a_tool_word() {
     // a message with no mention gets no note
     assert!(hurairah::tools::mention_note("just a question", &sw).is_none());
 }
+
+#[test]
+fn the_at_menu_lists_the_experts() {
+    let m = hurairah::repl::mention_menu("@exp").unwrap();
+    let names: Vec<&str> = m.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(names, ["@experts/programmer", "@experts/planner"]);
+}

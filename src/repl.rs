@@ -83,12 +83,14 @@ pub fn todo_line(l: &str, color: bool) -> String {
 // why /jasosa and @jasosa are grey
 const NO_JASOSA: &str = "this engine takes no note records (BadPolyStrata with jasosa), so @jasosa cannot run here";
 
-const MENTIONS: [(&str, &str); 5] = [
+const MENTIONS: [(&str, &str); 7] = [
     ("@search", "search the web for this"),
     ("@command", "run a shell command for this"),
     ("@research", "deep web research on this"),
     ("@jasosa", "give a question and its right answer: the model fixes itself with note records"),
     ("@learn", "teach the model: what its last answer got wrong (+fix), or a topic to learn (+topic)"),
+    ("@experts/programmer", "the programmer expert's instructions for this"),
+    ("@experts/planner", "the planner expert: a plan first, with parts, research and a checklist"),
 ];
 
 // the @ menu: when the word being typed starts with @, the mentions it can still become.
@@ -1298,6 +1300,11 @@ impl Repl {
                 if !self.sw.learn {
                     i.enabled = false;
                     i.desc = "off: /learn on turns it on".into();
+                }
+            } else if i.text.starts_with("@experts/") {
+                if !self.sw.experts {
+                    i.enabled = false;
+                    i.desc = "off: /experts on turns it on".into();
                 }
             } else if let Some(name) = i.text.strip_prefix('@') {
                 if !tools::is_on(&self.sw, name) {
