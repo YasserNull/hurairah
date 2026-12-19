@@ -552,3 +552,43 @@ fn tests_off_or_no_change_means_no_testing_turn() {
     assert!(!out.contains("· tests:"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 1);
 }
+
+fn cmd_call(id: &str, args: &str) -> String {
+    let a = hurairah::json::Json::str(args).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"command","arguments":{}}}}}]}}}}]}}"#, id, a)
+}
+
+#[test]
+fn a_dev_server_runs_as_a_job_and_is_stopped_when_the_answer_ends() {
+    if std::process::Command::new("php").arg("-v").output().is_err() || std::process::Command::new("curl").arg("--version").output().is_err() {
+        return; // needs php and curl on this machine
+    }
+    let web = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let (port, got) = server(Box::new(move |path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "printf '<?php echo \"hi-from-php\";' > index.php"}"#), done("tool_calls")]),
+            2 => sse(&[cmd_call("c2", &format!(r#"{{"cmd": "php -S 127.0.0.1:{}", "background": true}}"#, web)), done("tool_calls")]),
+            3 => sse(&[cmd_call("c3", &format!(r#"{{"cmd": "curl -s http://127.0.0.1:{}/index.php"}}"#, web)), done("tool_calls")]),
+            4 => {
+                let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c4","type":"function","function":{"name":"job","arguments":"{\"action\": \"read\", \"id\": 1}"}}]}}]}"#;
+                sse(&[call.to_string(), done("tool_calls")])
+            }
+            _ => sse(&[content("The page says hi-from-php."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/tests off\nmake a php page and try it\n");
+    for l in ["Started job 1 · php -S", "Job 1 · read", "The page says hi-from-php.", "· stopped the job left running: php -S"] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 5, "{}", got.len());
+    assert!(got[2].contains("job 1 started") && got[2].contains("running for"), "{}", got[2]);
+    assert!(got[3].contains("hi-from-php"), "{}", got[3]);
+    // the server's own log came back through the job
+    assert!(got[4].contains("index.php"), "{}", got[4]);
+    // and the server is gone
+    assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err(), "the server still runs");
+}

@@ -128,6 +128,12 @@ then the call is drawn the same way.
   system call (not the `kill` program, which differs on Termux), and whatever it left running in the background (a
   server, a `&` job) is stopped when it ends, so a command never keeps the chat waiting. The model is told to give a
   command that does not end on its own its own `timeout`, run servers in the background and read their log.
+- `job` (with `/command` on): a command that does not end on its own (a dev server like `php -S`, a watcher) goes
+  with `"background": true`: it runs on as job 1, 2... in its own process group, and the call comes back after
+  about 3 s with its first output (`· Started job 1 · php -S 127.0.0.1:8000`). The model then tries it with other
+  commands (curl, a test), reads what the job wrote since the last read (`job` read), and stops it (`job` stop).
+  Every job still running is stopped when the answer to the message ends (`· stopped the job left running: ...`),
+  when hurairah quits, and at most after 10 minutes. Output kept per job: the last 64 KB, 4 KB per read.
   Before each one it asks `run? ls -la` as a list like the `/` menu (Yes, No, Always: Up/Down and Enter, or `y`, `n`,
   `a`; Always is for the rest of the chat); `/command auto` or `/approval on` stops asking,
   `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the

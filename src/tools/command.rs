@@ -68,7 +68,7 @@ fn group_alive(pid: u32) -> bool {
 }
 
 // TERM to the group, a second to end, then KILL
-fn stop_group(pid: u32) {
+pub fn stop_group(pid: u32) {
     if !group_alive(pid) {
         return;
     }

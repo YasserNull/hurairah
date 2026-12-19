@@ -9,6 +9,7 @@
 // The chat is stored in the native form; `wire` turns it into the text form when needed.
 
 pub mod command;
+pub mod jobs;
 pub mod search;
 pub mod todo;
 
@@ -16,7 +17,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 8] = ["search", "command", "research", "todo", "jasosa", "expert", "skill", "map"];
+pub const NAMES: [&str; 9] = ["search", "command", "job", "research", "todo", "jasosa", "expert", "skill", "map"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
 // what the model is told once the limit is reached, at the end of every request after it. It says plainly
@@ -97,6 +98,7 @@ fn on(sw: &Switches, name: &str) -> bool {
     match name {
         "search" => sw.search,
         "command" => sw.command.on(),
+        "job" => sw.command.on(),
         "research" => sw.research,
         "todo" => sw.todo,
         "jasosa" => sw.jasosa && sw.jasosa_here,
@@ -122,6 +124,9 @@ pub fn turn_on(name: &str) -> String {
     if name == "map" {
         return "/init".into();
     }
+    if name == "job" {
+        return "/command on".into();
+    }
     format!("/{} on", name)
 }
 
@@ -133,8 +138,8 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("query", "string", "what to search for, a few words")],
         ),
         "command" => (
-            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. A command is stopped after 60 seconds, and whatever it left running in the background is stopped when it ends. So never run a command that does not end on its own (a server, a watcher, `yes`, `tail -f`, a game loop, an interactive program) as it is: give it its own limit with `timeout`, for example start a server with `timeout 15 python3 server.py > server.log 2>&1 &`, wait with `sleep 2`, try it (curl, a test), then read server.log, all in the same command. Not for anything that waits for input.",
-            vec![("cmd", "string", "the command line")],
+            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. A command is stopped after 60 seconds, and whatever it left running in the background is stopped when it ends. A command that does not end on its own (a dev server, a watcher, a game loop) goes with background true: it keeps running and you get its id and first output; then try it with other commands (curl, a test), read its output with the job tool, and stop it with the job tool when you are done. Never run such a command without background, and never one that waits for input.",
+            vec![("cmd", "string", "the command line"), ("background", "boolean?", "true for a command that does not end on its own, like a server: it runs on as a job")],
         ),
         "research" => (
             "Deep web research: many searches and pages, checked against each other, can take minutes. Use it only for questions that need it or when the user asks for research; use search for quick facts.",
@@ -147,6 +152,10 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         "expert" => (
             "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
             vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
+        ),
+        "job" => (
+            "The jobs started with the command tool's background flag (servers and other commands that do not end on their own). Action \"read\" with id: its new output since the last read, and whether it still runs. Action \"stop\" with id: stop it and get its last output. Action \"list\": the jobs. Every job is stopped when your answer to this message ends, so stop one yourself as soon as you are done with it.",
+            vec![("action", "string", "read, stop or list"), ("id", "integer?", "read and stop: the job's id")],
         ),
         "map" => (
             "The project's index, kept up to date: use it to find your way instead of reading files to look around. Action \"tree\": the folders and files. Action \"file\" with path: that file's outline (its definitions with line numbers), the project files it uses and the ones that use it. Action \"find\" with name: where a name is defined, from the outlines. Read a file itself only for the lines you need.",

@@ -933,6 +933,7 @@ pub struct Repl {
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
+    jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     tested: bool,              // this request had its testing turn
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1247,6 +1248,7 @@ impl Repl {
             index: vec![],
             init_then: None,
             at_start: vec![],
+            jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
             tested: false,
             empty_calls: 0,
             spy_calls: 0,
@@ -3225,6 +3227,7 @@ impl Repl {
                     if let Some(s) = self.test_turn(tx) {
                         return s;
                     }
+                    self.end_jobs();
                     return Step::Idle;
                 }
                 if self.capped {
@@ -3234,6 +3237,7 @@ impl Repl {
                     let said = a.content.trim();
                     self.messages.push(msg("assistant", if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { said }));
                     self.drive = None;
+                    self.end_jobs();
                     self.save();
                     return Step::Idle;
                 }
@@ -3273,6 +3277,7 @@ impl Repl {
                     StreamError::Failed(e) => out(&format!("{}error: {}{}\n\n", red, e, r)),
                 }
                 self.queue.clear();
+                self.end_jobs();
                 if !a.content.is_empty() {
                     self.messages.push(msg("assistant", &a.content));
                 } else if self.messages.last().map(|m| m.get("role").and_then(|x| x.as_str()) == Some("user")).unwrap_or(false) {
@@ -3323,6 +3328,14 @@ impl Repl {
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false });
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
+    }
+
+    // the answer to the message is over: every job still running is stopped
+    fn end_jobs(&mut self) {
+        let was = self.jobs.lock().unwrap().stop_all();
+        for c in was {
+            out(&format!("{}· stopped the job left running: {}{}\n", self.c(DIM), cut(&c, 80), self.c(RESET)));
+        }
     }
 
     // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
@@ -3477,6 +3490,22 @@ impl Repl {
                             self.add_result(&call, &format!("there is no expert named \"{}\". The experts are: {}.", want, names.join(", ")));
                         }
                     }
+                    continue;
+                }
+                "job" => {
+                    let action = call.json().and_then(|v| v.get("action").and_then(Json::as_str).map(String::from)).unwrap_or_default();
+                    let id = call.json().and_then(|v| v.get("id").cloned()).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches("job").trim().parse().ok()))).map(|n| n as usize).unwrap_or(0);
+                    let (text, line) = {
+                        let mut j = self.jobs.lock().unwrap();
+                        match action.trim() {
+                            "read" => (j.read(id), format!("Job {} · read", id)),
+                            "stop" => (j.stop(id), format!("Job {} · stopped", id)),
+                            "list" => (j.list_text(), "Jobs · list".to_string()),
+                            a => (format!("job: action must be read, stop or list, not {:?}", a), "Job · unknown action".to_string()),
+                        }
+                    };
+                    self.tool_line(&line);
+                    self.add_result(&call, &text);
                     continue;
                 }
                 "map" => {
@@ -3665,6 +3694,7 @@ impl Repl {
             self.queue.clear();
             self.messages.push(msg("assistant", "(stopped: it repeated the same step)"));
             self.drive = None;
+            self.end_jobs();
             self.save();
             return Step::Idle;
         }
@@ -3695,6 +3725,22 @@ impl Repl {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, tx, call2) = (cancel.clone(), tx.clone(), call.clone());
+        // background: a server or another command with no end runs on as a job
+        let background = call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false);
+        if background {
+            let jobs = self.jobs.clone();
+            let what = format!("starting {}", cut(&cmd, 60));
+            thread::spawn(move || {
+                let (text, line) = match jobs.lock().unwrap().start(&cmd) {
+                    Ok((id, text)) => (text, format!("Started job {} · {}", id, cut(&cmd, 60))),
+                    Err(e) => (format!("could not start: {}", e), format!("Job {} · failed: {}", cut(&cmd, 60), e)),
+                };
+                let _ = tx.send(Ev::ToolEnd(call2, text, line));
+            });
+            let t = ToolRun { call, what, started: Instant::now(), cancel };
+            self.tool_status(&t);
+            return Step::Tool(t);
+        }
         let what = format!("running {}", cut(&cmd, 60));
         thread::spawn(move || {
             let (text, line) = match tools::command::run(&cmd, Duration::from_secs(60), &c) {
@@ -4122,4 +4168,13 @@ impl Screen {
 fn refuses_tools(e: &str) -> bool {
     let e = e.to_lowercase();
     e.contains("jinja") || e.contains("tool")
+}
+
+// leaving hurairah stops every job too
+impl Drop for Repl {
+    fn drop(&mut self) {
+        if let Ok(mut j) = self.jobs.lock() {
+            let _ = j.stop_all();
+        }
+    }
 }

@@ -37,7 +37,7 @@ fn only_tools_that_are_on() {
     let names = |sw: &Switches| -> Vec<String> {
         tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&sw), ["search", "command", "research", "todo", "expert", "skill"]);
+    assert_eq!(names(&sw), ["search", "command", "job", "research", "todo", "expert", "skill"]);
     sw.search = false;
     sw.command = CommandMode::Off;
     assert_eq!(names(&sw), ["research", "todo", "expert", "skill"]);
@@ -378,4 +378,32 @@ fn a_command_never_keeps_the_chat_waiting() {
         assert!(t.elapsed().as_secs_f64() < 6.0, "{:?}", t.elapsed());
         assert!(r.output.starts_with("off"), "{}", r.output);
     }
+}
+
+#[test]
+fn a_server_runs_as_a_job_until_it_is_stopped() {
+    use hurairah::tools::jobs::Jobs;
+    let mut jobs = Jobs::default();
+    // a command with no end: it runs on, and its first output comes back
+    let (id, first) = jobs.start("echo up; while true; do echo tick; sleep 0.2; done").unwrap();
+    assert_eq!(id, 1);
+    assert!(first.contains("job 1 started") && first.contains("running for") && first.contains("up\n"), "{}", first);
+    std::thread::sleep(Duration::from_millis(500));
+    let r = jobs.read(1);
+    assert!(r.contains("running") && r.contains("tick"), "{}", r);
+    // a read gives only what is new
+    let r2 = jobs.read(1);
+    assert!(!r2.contains("up\n"), "{}", r2);
+    assert!(jobs.list_text().contains("job 1:"));
+    let s = jobs.stop(1);
+    assert!(s.contains("job 1 stopped"), "{}", s);
+    assert!(jobs.read(1).contains("there is no job 1"));
+    // one that ends by itself is not waited on for long, and shows its exit code
+    let t = std::time::Instant::now();
+    let (_, first) = jobs.start("echo done; exit 4").unwrap();
+    assert!(t.elapsed() < Duration::from_secs(2) && first.contains("exit code 4"), "{}", first);
+    // stop_all stops what still runs, and says which
+    jobs.start("sleep 30").unwrap();
+    assert_eq!(jobs.stop_all(), vec!["sleep 30".to_string()]);
+    assert!(jobs.list.is_empty());
 }
