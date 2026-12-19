@@ -116,7 +116,7 @@ fn a_changed_file_is_read_again() {
 
 #[test]
 fn whole_files_readme_and_build_files_first() {
-    let mk = |p: &str| scan::FileInfo { path: p.into(), lang: String::new(), lines: 1, bytes: 1, hash: "h".into(), outline: vec![] };
+    let mk = |p: &str| scan::FileInfo { path: p.into(), lang: String::new(), lines: 1, bytes: 1, hash: "h".into(), outline: vec![], imports: None };
     let files = vec![mk("Cargo.toml"), mk("README.md"), mk("src/a.rs"), mk("src/b.rs"), mk("sub/Cargo.toml")];
     let wanted: Vec<String> = vec!["src/a.rs".into(), "src/b.rs".into(), "src/b.rs".into(), "nope".into()];
     let p = pick_full(&files, &wanted, &Knowledge::default());
@@ -129,7 +129,7 @@ fn whole_files_readme_and_build_files_first() {
 
 #[test]
 fn batches_stay_under_the_size() {
-    let mk = |i: usize| scan::FileInfo { path: format!("f{}.rs", i), lang: "rust".into(), lines: 1, bytes: 1, hash: "h".into(), outline: vec!["1: fn x()".repeat(30); 10] };
+    let mk = |i: usize| scan::FileInfo { path: format!("f{}.rs", i), lang: "rust".into(), lines: 1, bytes: 1, hash: "h".into(), outline: vec!["1: fn x()".repeat(30); 10], imports: None };
     let files: Vec<scan::FileInfo> = (0..40).map(mk).collect();
     let g = batches(&files, &Knowledge::default());
     assert!(g.len() > 1);

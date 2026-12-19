@@ -165,7 +165,10 @@ chat so the server's prompt cache keeps it. The banner says what it has:
 `/init` learns the project, on its own thread (Ctrl+C stops it and keeps what was learned):
 
 1. A scan by code, no model: the files (`git ls-files`, else a walk that skips `target/`, `node_modules/`...),
-   their language, size, hash and an outline of the lines that define things, in `.hurairah/map.jsonl`.
+   their language, size, hash, an outline of the lines that define things and what each file imports or includes
+   (Rust `mod`/`use crate::`, Python, JS/TS, C/C++ `#include "..."`, Java/Kotlin, HTML `src`/`href`, CSS `@import`,
+   shell `source`), in `.hurairah/map.jsonl`. Imports are matched to project files when the map is read, so a
+   library matches nothing and a file added later is found.
 2. The model reads the outlines a few files at a time, then up to 20 whole files (README and build files first),
    and drafts `AGENTS.md`, notes, up to 5 questions for you and the build and test commands it found. What it
    learns is kept in `.hurairah/knowledge.json` after every step; a later `/init` reads only what changed.
@@ -402,7 +405,7 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/session.rs`: saved chats for `/resume`.
 - `src/repl/replay.rs`: the whole saved chat drawn again by `/resume`.
 - `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
-- `src/init/`: `/init`: `scan.rs` the files by code, `steps.rs` the model's steps, `probe.rs` project lessons from
+- `src/init/`: `/init`: `scan.rs` the files by code, `links.rs` which file uses which, `steps.rs` the model's steps, `probe.rs` project lessons from
   questions, `mod.rs` writing, review helpers and the build checks.
 - `src/repl/`: `init_ui.rs` `/init` in the REPL, `topic_ui.rs` topics in the REPL.
 - `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,

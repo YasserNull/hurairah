@@ -28,6 +28,7 @@ pub struct FileInfo {
     pub bytes: u64,
     pub hash: String,
     pub outline: Vec<String>, // "12: fn main()"
+    pub imports: Option<Vec<String>>, // what it imports, as written (links.rs); None in a map from before links were kept
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -248,14 +249,14 @@ pub fn scan(root: &Path, old: &[FileInfo]) -> Scan {
         }
         let h = hash(&bytes);
         let lang = lang_of(&path).to_string();
-        if let Some(o) = old.iter().find(|f| f.path == path && f.hash == h) {
+        if let Some(o) = old.iter().find(|f| f.path == path && f.hash == h && f.imports.is_some()) {
             *langs.entry(lang.clone()).or_default() += 1;
             s.files.push(o.clone());
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
         *langs.entry(lang.clone()).or_default() += 1;
-        s.files.push(FileInfo { outline: outline(&lang, &text), lines: text.lines().count(), bytes: size, hash: h, lang, path });
+        s.files.push(FileInfo { outline: outline(&lang, &text), imports: Some(super::links::imports(&lang, &text)), lines: text.lines().count(), bytes: size, hash: h, lang, path });
     }
     let mut l: Vec<(String, usize)> = langs.into_iter().filter(|(k, _)| !k.is_empty()).collect();
     l.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -272,6 +273,7 @@ impl FileInfo {
             ("bytes", Json::Num(self.bytes as f64)),
             ("hash", Json::str(&self.hash)),
             ("outline", Json::Arr(self.outline.iter().map(|o| Json::str(o)).collect())),
+            ("imports", Json::Arr(self.imports.as_deref().unwrap_or(&[]).iter().map(|o| Json::str(o)).collect())),
         ])
     }
 
@@ -283,6 +285,7 @@ impl FileInfo {
             bytes: v.get("bytes").and_then(Json::as_f64).unwrap_or(0.0) as u64,
             hash: v.get("hash")?.as_str()?.to_string(),
             outline: v.get("outline").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(|o| o.as_str().map(String::from)).collect(),
+            imports: v.get("imports").and_then(Json::as_arr).map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()),
         })
     }
 }
