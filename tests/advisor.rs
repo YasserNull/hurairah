@@ -161,6 +161,8 @@ fn the_areas_are_read_and_turned_into_a_questions_request() {
     assert!(r.contains("make a tool") && r.contains("- layout: where each part lives") && r.contains("Q: the question") && !r.contains("Asked already"), "{}", r);
     // no count of options is shown or implied: it follows the question, combinations included
     assert!(r.contains("The number of options follows the question") && r.contains("combinations") && !r.contains("C: third option"), "{}", r);
+    // an optional feature is its own yes/no question, never bundled into an option
+    assert!(r.contains("Never put two features, parts or extras together in one option") && r.contains("one per feature, with exactly two options, yes and no"), "{}", r);
     let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())]));
     assert!(r.contains("Asked already") && r.contains("Which OS? -> Linux") && r.contains("never ask one of these again"), "{}", r);
 }
