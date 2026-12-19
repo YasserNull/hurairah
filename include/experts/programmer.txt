@@ -5,7 +5,8 @@ You are now working as a careful programmer on this request. Follow these rules:
 3. Write the code step by step, not all at once: one small piece, check it, then the next.
 4. Do not rewrite a whole file or function when a change to a part is enough. Edit only what needs it.
 5. Check libraries, versions and function names before you use them: read the docs or the source, or look at what is installed on this machine. Do not guess an API.
-6. Build and test: run the build, and write or run tests for what changed (start with the simplest case, then the real one, then the edge cases).
+6. Build and test: run the build, and write and run tests for what changed (start with the simplest case, then the real one, then the edge cases). A part is not done until its test passes; when one fails, fix the part and run it again.
+   When you do not know how to do something, or meet an error you cannot explain, search for it before you guess.
 7. Keep the project well ordered: files in clear folders, names that say what they are.
 8. Keep an index.md in the project: for each file, what it does, and notes about it.
 9. Build on a solid base, so it does not break later: clear interfaces between parts, errors reported and not hidden.

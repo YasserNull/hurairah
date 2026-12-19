@@ -426,7 +426,8 @@ fn steps_server() -> (u16, Arc<Mutex<Vec<String>>>) {
 #[test]
 fn steps_go_to_the_model_one_at_a_time() {
     let (port, got) = steps_server();
-    let out = run(port, "make the thing\n");
+    // /command off: no check can run, so none is asked for (that is tested below)
+    let out = run(port, "/command off\nmake the thing\n");
     for l in ["· step 1/3: part one", "· step done: part one", "· step 2/3: part two", "· step 3/3: part three", "Wrote part three."] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
@@ -461,7 +462,8 @@ fn a_step_answered_word_for_word_as_the_last_one_is_asked_again() {
             _ => sse(&[content("Wrote a part."), done("stop")]),
         }
     }));
-    let out = run(port, "make the thing\n");
+    // /command off: no check turns between the steps (those are tested on their own)
+    let out = run(port, "/command off\nmake the thing\n");
     assert!(out.contains("the same answer word for word as earlier in this request: went back"), "{}", out);
     assert!(out.contains("Wrote part two."), "{}", out);
     let got = got.lock().unwrap();
@@ -484,4 +486,31 @@ fn the_first_message_in_an_empty_folder_sets_up_the_project() {
     // the chat started again with the new AGENTS.md: the request reaches the model with it
     let got = got.lock().unwrap();
     assert!(got[0].contains("This project starts from this request") && got[0].contains("build a small tool"), "{}", got[0]);
+}
+
+#[test]
+fn a_step_that_ran_no_check_is_asked_for_it_once() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "part one"}]"#), done("tool_calls")]),
+            2 => sse(&[content("The plan is ready."), done("stop")]),
+            3 => sse(&[content("Wrote part one."), done("stop")]), // no check run
+            4 => {
+                let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"cmd\": \"echo check-ok\"}"}}]}}]}"#;
+                sse(&[call.to_string(), done("tool_calls")])
+            }
+            _ => sse(&[content("The check passed."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\nmake the thing\n");
+    for l in ["· step 1/1: part one", "· step 1/1: no check ran, asking for it", "The check passed.", "· step done: part one"] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 5, "{}", got.len());
+    assert!(got[2].contains("run its check with the command tool") && got[2].contains("search before you guess"), "{}", got[2]);
+    assert!(got[3].contains("ran no check. Run its check now"), "{}", got[3]);
 }

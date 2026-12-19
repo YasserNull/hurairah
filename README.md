@@ -54,8 +54,11 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   what is held so far.
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
-  open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part and
-  checks it, then the next step comes. A step it did not mark done is done once its turn is over. Ctrl+C stops; at
+  open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
+  runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
+  does not know something; then the next step comes. A step whose turn ran no command is asked once to run its
+  check (`· step 2/5: no check ran, asking for it`; only with `/command` on, and `/command auto` runs them without
+  asking). A step it did not mark done is done once its turn is over. Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s

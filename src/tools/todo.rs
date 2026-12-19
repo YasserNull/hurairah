@@ -72,7 +72,17 @@ pub fn close(items: &mut [Item], text: &str) -> bool {
 // the message that gives the model one step (i counts from 0)
 pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone, write its part, check it, and mark it done with the to-do tool. Do not start the next step: it comes after this one.",
+        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works) and fix the part until the check passes. When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. Do not start the next step: it comes after this one.",
+        i + 1,
+        total,
+        text
+    )
+}
+
+// the message for a step whose turn ran no check: run it now, fix until it passes
+pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
+    format!(
+        "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works. If it fails, fix the part and run the check again until it passes. Then mark the step done with the to-do tool.",
         i + 1,
         total,
         text

@@ -51,6 +51,14 @@ const BAND: &str = "\x1b[48;5;236;38;5;255m";
 const BAND_PROMPT: &str = "\x1b[1;36m›\x1b[22;38;5;255m ";
 const PROMPT_WIDTH: usize = 2;
 
+// /steps: the step the model is on
+struct Drive {
+    text: String, // the step, as the to-do list has it
+    n: usize,     // steps (and check turns) this request has had
+    ran: bool,    // a command ran during this step's turns (its check)
+    asked: bool,  // the model was asked once to run the check it skipped
+}
+
 // ---------- the / menu (pure, tested) ----------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -907,7 +915,7 @@ pub struct Repl {
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
-    drive: Option<(String, usize)>, // /steps: the step given to the model, and how many steps this request has had
+    drive: Option<Drive>,     // /steps: the step given to the model
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
@@ -3247,10 +3255,19 @@ impl Repl {
         }
         let (dim, r) = (self.c(DIM), self.c(RESET));
         let mut n = 0;
-        if let Some((text, k)) = self.drive.take() {
-            n = k;
-            if todo::close(&mut self.todo, &text) {
-                out(&format!("{}· step done: {}{}\n", dim, cut(&text, 80), r));
+        if let Some(dr) = self.drive.take() {
+            n = dr.n;
+            // no command ran in this step's turn: the model is asked once to run its check (with commands on)
+            if !dr.ran && !dr.asked && self.sw.command.on() && n < todo::MAX_STEPS {
+                let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
+                let total = self.todo.len();
+                out(&format!("{}· step {}/{}: no check ran, asking for it{}\n", dim, i + 1, total, r));
+                let prompt = todo::check_prompt(i, total, &dr.text);
+                self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
+                return Some(self.submit_now(&prompt, tx));
+            }
+            if todo::close(&mut self.todo, &dr.text) {
+                out(&format!("{}· step done: {}{}\n", dim, cut(&dr.text, 80), r));
             }
         }
         let i = todo::next_open(&self.todo)?;
@@ -3261,7 +3278,7 @@ impl Repl {
         let text = self.todo[i].text.clone();
         let total = self.todo.len();
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
-        self.drive = Some((text.clone(), n + 1));
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false });
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
@@ -3587,6 +3604,10 @@ impl Repl {
     }
 
     fn start_command(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {
+        // a command in a step's turn counts as its check
+        if let Some(d) = self.drive.as_mut() {
+            d.ran = true;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, tx, call2) = (cancel.clone(), tx.clone(), call.clone());
         let what = format!("running {}", cut(&cmd, 60));
