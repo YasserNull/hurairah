@@ -33,8 +33,8 @@ Type a prompt and press Enter; the answer streams back. Thinking shows dimmed ab
 it). Until the first word comes, a line shows the prompt being read (`reading the prompt 1500/3000 tokens (50%)`)
 or that it waits for the model, with the seconds, so it never looks stuck.
 
-While you type, the line and the lines above and below it are on a grey band, so it is clear where the input is;
-a line you send stays as typed, without the band.
+While you type, the line is on a grey band one row high (a long line wraps onto more), so it is clear where the
+input is; a line you send stays as typed, without the band.
 
 Editing the line: Left/Right move the cursor, and typing, Backspace and Ctrl+W (the word before it) work there;
 Enter sends the whole line. Ctrl+U clears it.

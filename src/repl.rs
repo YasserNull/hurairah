@@ -43,8 +43,8 @@ const INV: &str = "\x1b[7m";
 const RESET: &str = "\x1b[0m";
 const GREY: &str = "\x1b[90m";
 const PROMPT: &str = "\x1b[1;36m›\x1b[0m ";
-// the input's band: the line typed in and the lines above and below it, on a grey ground with light text
-// so it reads on dark and light terminals alike. Only while typing: a line sent stays, without it.
+// the input's band: the line typed in, on a grey ground with light text so it reads on dark and light
+// terminals alike. One row (a long line wraps onto more). Only while typing: a line sent stays, without it.
 const BAND: &str = "\x1b[48;5;236;38;5;255m";
 const BAND_PROMPT: &str = "\x1b[1;36m›\x1b[22;38;5;255m ";
 const PROMPT_WIDTH: usize = 2;
@@ -3679,7 +3679,7 @@ impl Screen {
         self.draw_as(ed, items, true)
     }
 
-    // The row above the input, the input (it may wrap) and, in the band, the row under it; then the menu.
+    // The row above the input (left plain), the input (it may wrap, grey while typing); then the menu.
     // `up` is from the row above to the cursor, so the next draw starts there.
     fn draw_as(&mut self, ed: &Editor, items: &[Item], band: bool) {
         if self.cols == 0 {
@@ -3693,7 +3693,7 @@ impl Screen {
         s.push_str("\x1b[J");
         let text = shown(&ed.buf);
         if band {
-            s.push_str(&format!("{}\x1b[K{}\r\n{}{}{}", BAND, RESET, BAND, BAND_PROMPT, text));
+            s.push_str(&format!("\r\n{}{}{}", BAND, BAND_PROMPT, text));
         } else {
             s.push_str(&format!("\r\n{}{}", PROMPT, text));
         }
@@ -3709,7 +3709,7 @@ impl Screen {
             if !(w > 0 && w.is_multiple_of(cols)) {
                 s.push_str("\x1b[K");
             }
-            s.push_str(&format!("{}\r\n{}\x1b[K{}", RESET, BAND, RESET));
+            s.push_str(RESET);
         }
         // the menu shows one page of MENU_PAGE items: the page of the selected item
         let sel = selected(items, ed.sel);
@@ -3733,8 +3733,8 @@ impl Screen {
             let text = format!("  page {}/{} · ← → turns the page", start / MENU_PAGE + 1, pages);
             s.push_str(&format!("\r\n{}{}{}", DIM, text.chars().take(cols.saturating_sub(1)).collect::<String>(), RESET));
         }
-        // back up from the end of the text (or the band's row and the menu under it) to the cursor's row
-        let lift = page.len() + footer as usize + if band { 1 } else { 0 } + end - row;
+        // back up from the end of the text (or the menu under it) to the cursor's row
+        let lift = page.len() + footer as usize + end - row;
         if lift > 0 {
             s.push_str(&format!("\x1b[{}A", lift));
         }
