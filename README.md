@@ -74,8 +74,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Each chat is saved after every answer in `~/.hurairah/sessions/` (or
   `$HURAIRAH_HOME/sessions/`).
-- `/clear`: clear the screen and start a new chat; the last one stays in `/resume`.
-- `/new`: a new chat, the screen stays.
+- `/new`: clear the screen and start a new chat; the last one stays in `/resume`.
+- `/clear`: the same as `/new`.
 - `/exit`: quit.
 
 Ctrl+C stops an answer or a research, or clears the line. Ctrl+D on an empty line quits. Pasted text keeps its newlines.

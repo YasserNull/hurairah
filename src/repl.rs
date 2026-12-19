@@ -235,8 +235,8 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/learn", "lessons from your corrections: list, remove, on/off", false));
     all.push(item("/init", "learn this project: AGENTS.md and notes (again, status, apply, on/off)", true));
     all.push(item("/resume", "go back to a saved chat", false));
-    all.push(item("/clear", "clear the screen and start a new chat", true));
-    all.push(item("/new", "new chat (the screen stays)", true));
+    all.push(item("/clear", "the same as /new", true));
+    all.push(item("/new", "clear the screen and start a new chat", true));
     all.push(item("/exit", "quit", true));
     all.into_iter().filter(|i| i.text.starts_with(buf)).collect()
 }
@@ -1949,11 +1949,8 @@ impl Repl {
         let (d, r) = (self.c(DIM), self.c(RESET));
         match c {
             Command::Exit => return Step::Quit,
-            Command::New => {
-                self.reset();
-                out(&format!("{}new chat (the last one is in /resume){}\n\n", d, r));
-            }
-            Command::Clear => {
+            // /new and /clear are the same: the screen is cleared and a new chat starts
+            Command::New | Command::Clear => {
                 if self.tty {
                     out("\x1b[H\x1b[2J\x1b[3J");
                 }
