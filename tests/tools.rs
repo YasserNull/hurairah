@@ -351,3 +351,31 @@ fn the_map_tool_is_there_only_with_an_index() {
     let d = tools::defs(&sw).dump();
     assert!(d.contains("\"name\":\"map\"") && d.contains("instead of reading files"), "{}", d);
 }
+
+#[test]
+fn a_command_never_keeps_the_chat_waiting() {
+    let no = AtomicBool::new(false);
+    // output with no end: the time limit stops it, with what it wrote kept short
+    let r = command::run("yes", Duration::from_millis(500), &no).unwrap();
+    assert!(r.stopped.as_deref().unwrap().starts_with("took over"), "{:?}", r.stopped);
+    assert!(r.secs < 5.0, "{}", r.secs);
+    assert!(r.output.starts_with("y\ny\n") && r.output.contains("bytes left out") && r.output.len() < 9000);
+    // a server left in the background: the command ends when its own part does, and the server is stopped
+    let mark = std::env::temp_dir().join(format!("hz-bg-{}", std::process::id()));
+    let _ = std::fs::remove_file(&mark);
+    let cmd = format!("(sleep 2; touch {}) & echo started", mark.display());
+    let t = std::time::Instant::now();
+    let r = command::run(&cmd, Duration::from_secs(30), &no).unwrap();
+    assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+    assert_eq!(r.code, Some(0));
+    assert!(r.output.starts_with("started\n") && r.output.contains("left running in the background were stopped"), "{}", r.output);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!mark.exists(), "the background job went on");
+    // a program that leaves the group still cannot hold the chat: a short wait, then the output so far
+    if std::process::Command::new("setsid").arg("--version").output().is_ok() {
+        let t = std::time::Instant::now();
+        let r = command::run("setsid sleep 30 & echo off", Duration::from_secs(30), &no).unwrap();
+        assert!(t.elapsed().as_secs_f64() < 6.0, "{:?}", t.elapsed());
+        assert!(r.output.starts_with("off"), "{}", r.output);
+    }
+}

@@ -120,6 +120,10 @@ then the call is drawn the same way.
   of the project in the system prompt. Line: `· Map · src/main.rs`.
 - `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;
   the model gets the exit code and the first and last 4 KB of the output. Line: `· Ran ls -la · exit 0 · 0.1s`.
+  The command runs in its own process group: past 60 s (or on Ctrl+C) the whole group is stopped, with the kill
+  system call (not the `kill` program, which differs on Termux), and whatever it left running in the background (a
+  server, a `&` job) is stopped when it ends, so a command never keeps the chat waiting. The model is told to give a
+  command that does not end on its own its own `timeout`, run servers in the background and read their log.
   Before each one it asks `run? ls -la` as a list like the `/` menu (Yes, No, Always: Up/Down and Enter, or `y`, `n`,
   `a`; Always is for the rest of the chat); `/command auto` or `/approval on` stops asking,
   `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the

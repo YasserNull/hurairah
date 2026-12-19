@@ -1,11 +1,13 @@
 // The command tool: `sh -c` in the folder hurairah started in, stdin closed, a time limit, Ctrl+C.
-// The program runs in its own process group, so stopping it stops what it started too.
+// The program runs in its own process group, so stopping it stops what it started too, and whatever it left
+// running in the background is stopped when it ends: a command never keeps the chat waiting.
 // Output (stdout and stderr together) is kept as its first and last 4 KB.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,8 +48,43 @@ impl Ran {
     }
 }
 
-fn kill_group(pid: u32, sig: &str) {
-    let _ = Command::new("kill").args([sig, "--", &format!("-{}", pid)]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+// kill(2) on the whole process group, straight from the C library std already links: the `kill` program
+// differs between systems (Termux's toybox), and a kill that silently failed left a command running forever
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
+fn kill_group(pid: u32, sig: i32) {
+    unsafe {
+        kill(-(pid as i32), sig);
+    }
+}
+
+// is anything of the group still alive? (signal 0 only checks)
+fn group_alive(pid: u32) -> bool {
+    unsafe { kill(-(pid as i32), 0) == 0 }
+}
+
+// TERM to the group, a second to end, then KILL
+fn stop_group(pid: u32) {
+    if !group_alive(pid) {
+        return;
+    }
+    kill_group(pid, SIGTERM);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(1) && group_alive(pid) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    kill_group(pid, SIGKILL);
+}
+
+#[derive(Default)]
+struct Out {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    total: usize,
 }
 
 pub fn run(cmd: &str, limit: Duration, cancel: &AtomicBool) -> Result<Ran, String> {
@@ -65,29 +102,33 @@ pub fn run(cmd: &str, limit: Duration, cancel: &AtomicBool) -> Result<Ran, Strin
         .map_err(|e| format!("cannot start sh: {}", e))?;
     let pid = child.id();
     let mut so = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
-        // head: the first KEEP bytes; tail: the last KEEP; total: all of it
-        let (mut head, mut tail, mut total) = (Vec::new(), Vec::new(), 0usize);
+    // head: the first KEEP bytes; tail: the last KEEP; total: all of it. Shared, so what came is there even
+    // when the pipe never closes (a program that left the group still holds it)
+    let got = Arc::new(Mutex::new(Out::default()));
+    let (g2, (done_tx, done_rx)) = (got.clone(), mpsc::channel::<()>());
+    thread::spawn(move || {
         let mut buf = [0u8; 16384];
         loop {
             match so.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    total += n;
+                    let mut o = g2.lock().unwrap();
+                    o.total += n;
                     let mut b = &buf[..n];
-                    if head.len() < KEEP {
-                        let take = b.len().min(KEEP - head.len());
-                        head.extend_from_slice(&b[..take]);
+                    if o.head.len() < KEEP {
+                        let take = b.len().min(KEEP - o.head.len());
+                        o.head.extend_from_slice(&b[..take]);
                         b = &b[take..];
                     }
-                    tail.extend_from_slice(b);
-                    if tail.len() > 2 * KEEP {
-                        tail.drain(..tail.len() - KEEP);
+                    o.tail.extend_from_slice(b);
+                    if o.tail.len() > 2 * KEEP {
+                        let cut = o.tail.len() - KEEP;
+                        o.tail.drain(..cut);
                     }
                 }
             }
         }
-        (head, tail, total)
+        let _ = done_tx.send(());
     });
     let mut stopped = None;
     let status = loop {
@@ -98,15 +139,7 @@ pub fn run(cmd: &str, limit: Duration, cancel: &AtomicBool) -> Result<Ran, Strin
                 stopped = Some(format!("took over {}s", limit.as_secs()));
             }
             if stopped.is_some() {
-                kill_group(pid, "-TERM");
-                let t = Instant::now();
-                while t.elapsed() < Duration::from_secs(1) {
-                    if let Ok(Some(_)) = child.try_wait() {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                kill_group(pid, "-KILL");
+                stop_group(pid);
             }
         }
         match child.try_wait() {
@@ -115,16 +148,23 @@ pub fn run(cmd: &str, limit: Duration, cancel: &AtomicBool) -> Result<Ran, Strin
             Err(e) => return Err(e.to_string()),
         }
     };
-    // a program left in the background could keep the pipe open: the group is gone, so this ends
-    let (head, tail, total) = reader.join().unwrap_or_default();
-    let mut out = String::from_utf8_lossy(&head).into_owned();
-    if total > head.len() {
-        let keep = if tail.len() > KEEP { &tail[tail.len() - KEEP..] } else { &tail[..] };
-        let skipped = total - head.len() - keep.len();
+    // what the command left running in the background (a server, a `&` job) is stopped with it
+    let left = group_alive(pid);
+    stop_group(pid);
+    // the pipe closes once the group is gone; a program that left the group may hold it: wait a little only
+    let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    let o = std::mem::take(&mut *got.lock().unwrap());
+    let mut out = String::from_utf8_lossy(&o.head).into_owned();
+    if o.total > o.head.len() {
+        let keep = if o.tail.len() > KEEP { &o.tail[o.tail.len() - KEEP..] } else { &o.tail[..] };
+        let skipped = o.total - o.head.len() - keep.len();
         if skipped > 0 {
             out.push_str(&format!("\n[... {} bytes left out ...]\n", skipped));
         }
         out.push_str(&String::from_utf8_lossy(keep));
+    }
+    if left && stopped.is_none() {
+        out.push_str("\n[programs it left running in the background were stopped when it ended]");
     }
     Ok(Ran { output: out, code: if stopped.is_some() { None } else { status.code() }, secs: start.elapsed().as_secs_f64(), stopped })
 }

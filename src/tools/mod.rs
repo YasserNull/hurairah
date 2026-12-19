@@ -133,7 +133,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("query", "string", "what to search for, a few words")],
         ),
         "command" => (
-            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. Not for anything that waits for input.",
+            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. A command is stopped after 60 seconds, and whatever it left running in the background is stopped when it ends. So never run a command that does not end on its own (a server, a watcher, `yes`, `tail -f`, a game loop, an interactive program) as it is: give it its own limit with `timeout`, for example start a server with `timeout 15 python3 server.py > server.log 2>&1 &`, wait with `sleep 2`, try it (curl, a test), then read server.log, all in the same command. Not for anything that waits for input.",
             vec![("cmd", "string", "the command line")],
         ),
         "research" => (
