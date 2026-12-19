@@ -48,6 +48,23 @@ impl Ran {
     }
 }
 
+// lines of one command past which it is a whole file written at once (the parts asked for are ~150 lines)
+pub const LONG_LINES: usize = 200;
+
+// A command that writes a long file in one go (a here-document or a redirect over LONG_LINES lines) gets a
+// note after its result: one part that breaks is hard to find in a whole file, and a giant command is slow
+// to write and easy to cut. The model is asked to write the rest in parts it checks one by one.
+pub fn parts_note(cmd: &str) -> Option<String> {
+    let lines = cmd.lines().count();
+    if lines <= LONG_LINES || !(cmd.contains("<<") || cmd.contains('>')) {
+        return None;
+    }
+    Some(format!(
+        "(This command was {} lines. Write files in parts: one command for each part of at most about 150 lines, the first with `cat > file`, the next ones with `cat >> file`, and check each part before you write the next.)",
+        lines
+    ))
+}
+
 // kill(2) on the whole process group, straight from the C library std already links: the `kill` program
 // differs between systems (Termux's toybox), and a kill that silently failed left a command running forever
 extern "C" {

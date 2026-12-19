@@ -3886,7 +3886,10 @@ impl Repl {
         let what = format!("running {}", cut(&cmd, 60));
         thread::spawn(move || {
             let (text, line) = match tools::command::run(&cmd, Duration::from_secs(60), &c) {
-                Ok(ran) => (ran.text(), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
+                Ok(ran) => match tools::command::parts_note(&cmd) {
+                    Some(n) => (format!("{}\n\n{}", ran.text(), n), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
+                    None => (ran.text(), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
+                },
                 Err(e) => (format!("could not run: {}", e), format!("Ran {} · failed: {}", cut(&cmd, 60), e)),
             };
             let _ = tx.send(Ev::ToolEnd(call2, text, line));

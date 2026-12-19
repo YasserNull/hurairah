@@ -407,3 +407,21 @@ fn a_server_runs_as_a_job_until_it_is_stopped() {
     assert_eq!(jobs.stop_all(), vec!["sleep 30".to_string()]);
     assert!(jobs.list.is_empty());
 }
+
+#[test]
+fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
+    let body: String = (0..250).map(|i| format!("line {}\n", i)).collect();
+    let heredoc = format!("cat > out.txt << 'EOF'\n{}EOF", body);
+    let n = command::parts_note(&heredoc).expect("a note");
+    assert!(n.contains("252 lines") && n.contains("cat >> file") && n.contains("150 lines"), "{}", n);
+    // short, or long but writing no file: no note
+    assert_eq!(command::parts_note("cat > a.txt << 'EOF'\nhi\nEOF"), None);
+    let script: String = (0..250).map(|i| format!("echo {}\n", i)).collect();
+    assert_eq!(command::parts_note(&script), None);
+}
+
+#[test]
+fn the_command_tool_asks_for_files_in_parts() {
+    let d = tools::defs(&all_on()).dump();
+    assert!(d.contains("write it in parts") && d.contains("cat >> file"), "{}", d);
+}
