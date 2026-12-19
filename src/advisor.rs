@@ -4,6 +4,7 @@
 // their own: they are not part of the chat, so the chat holds only the prompt that was sent.
 
 use crate::json::Json;
+use crate::term::Key;
 
 pub const MAX_QUESTIONS: usize = 5;
 pub const MAX_OPTIONS: usize = 5;
@@ -101,4 +102,62 @@ pub fn answer_of(q: &Question, line: &str) -> String {
         }
     }
     l.to_string()
+}
+
+// The last row of a question, "Your answer:", takes the answer typed right on it: while the pick is on
+// that row, keys write there and Enter sends it (no second line to open).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OwnEdit {
+    Changed, // the text changed: draw the row again
+    Submit,  // Enter with text: it is the answer
+    Nothing, // a key that does nothing on the row (Enter with no text)
+    Pass,    // not for the row: Up, Down, Ctrl+C... go to the picker
+}
+
+pub fn own_key(own: &mut String, pasting: &mut bool, k: Key) -> OwnEdit {
+    match k {
+        Key::PasteStart => {
+            *pasting = true;
+            OwnEdit::Nothing
+        }
+        Key::PasteEnd => {
+            *pasting = false;
+            OwnEdit::Nothing
+        }
+        // a newline inside a paste is a space: the answer is one line
+        Key::Cr | Key::Lf if *pasting => {
+            own.push(' ');
+            OwnEdit::Changed
+        }
+        Key::Cr | Key::Lf if own.trim().is_empty() => OwnEdit::Nothing,
+        Key::Cr | Key::Lf => OwnEdit::Submit,
+        Key::Char(c) => {
+            own.push(c);
+            OwnEdit::Changed
+        }
+        Key::Backspace => {
+            if own.pop().is_some() { OwnEdit::Changed } else { OwnEdit::Nothing }
+        }
+        Key::CtrlU => {
+            own.clear();
+            OwnEdit::Changed
+        }
+        Key::CtrlW => {
+            let t = own.trim_end().to_string();
+            let cut = t.rfind(' ').map(|i| i + 1).unwrap_or(0);
+            own.truncate(cut);
+            OwnEdit::Changed
+        }
+        _ => OwnEdit::Pass,
+    }
+}
+
+// the typed answer as the row shows it in `room` cells: its end when it is longer, so the cursor's side shows
+pub fn own_shown(own: &str, room: usize) -> String {
+    let n = own.chars().count();
+    if n <= room || room < 2 {
+        return own.to_string();
+    }
+    let tail: String = own.chars().skip(n - (room - 1)).collect();
+    format!("…{}", tail)
 }

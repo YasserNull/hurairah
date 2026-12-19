@@ -1,5 +1,5 @@
-// /advisor in the REPL: the questions (a picker like the / menu: A, B, C... and a last "Your answer" that
-// takes a typed line), the rewrite, and the choice between the new prompt and the one as typed.
+// /advisor in the REPL: the questions (a picker like the / menu: A, B, C... and a last "Your answer:" row
+// that is typed on in place), the rewrite, and the choice between the new prompt and the one as typed.
 
 use super::*;
 use crate::advisor::{self, Question};
@@ -9,16 +9,21 @@ pub(super) struct AdvisePending {
     pub qs: Vec<Question>,
     pub idx: usize,
     pub answers: Vec<(String, String)>,
-    pub typing: bool,           // "Your answer" was picked: the line being typed is it
+    pub own: String,            // what is typed on the "Your answer:" row of the question being asked
+    pub pasting: bool,          // inside a paste on that row (a newline there is a space)
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
 impl AdvisePending {
-    // the rows of the question being asked: the options as A, B, C... and the last, "Your answer"
-    fn rows(&self) -> Vec<(String, String)> {
+    // the rows of the question being asked: the options as A, B, C... and the last, "Your answer:" with
+    // what is typed on it (its end, when it is longer than the row)
+    fn rows(&self, cols: usize) -> Vec<(String, String)> {
         let q = &self.qs[self.idx];
         let mut v: Vec<(String, String)> = q.options.iter().enumerate().map(|(i, o)| (((b'A' + i as u8) as char).to_string(), o.clone())).collect();
-        v.push((advisor::YOURS.to_string(), "write it yourself".to_string()));
+        let name = format!("{}:", advisor::YOURS);
+        // choice_rows: the mark and a space, the name, a space, the text, and a cell left free
+        let room = cols.saturating_sub(name.chars().count() + 4);
+        v.push((name, advisor::own_shown(&self.own, room)));
         v
     }
 }
@@ -52,7 +57,7 @@ impl Repl {
         out(&format!("{}advisor · reading your prompt{}\n", self.c(DIM), self.c(RESET)));
         let before = self.last_exchange();
         let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
-        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], typing: false, fixed: None };
+        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
@@ -87,10 +92,11 @@ impl Repl {
     // shows the question at p.idx
     fn advise_ask(&mut self, mut p: AdvisePending) -> Step {
         let (b, r) = (self.c(BOLD), self.c(RESET));
-        p.typing = false;
+        p.own.clear();
+        p.pasting = false;
         let q = p.qs[p.idx].text.clone();
         let head = format!("{}{} ({}/{}){}", b, q, p.idx + 1, p.qs.len(), r);
-        let rows = p.rows();
+        let rows = p.rows(self.cols.max(20));
         if self.tty {
             self.show_choice(&head, &as_refs(&rows));
         } else {
@@ -168,12 +174,36 @@ impl Repl {
         }
     }
 
-    // a key while a question or the choice waits (not while "Your answer" is typed)
+    // a key while a question or the choice waits; on the "Your answer:" row, keys write the answer there
     pub(super) fn advise_key(&mut self, k: Key, s: Step, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
+        let cols = self.cols.max(20);
         match s {
             Step::AdviseAsk(mut p) => {
-                let rows = p.rows();
+                let last = p.qs[p.idx].options.len();
+                if self.pick == last {
+                    let (mut own, mut pasting) = (std::mem::take(&mut p.own), p.pasting);
+                    let e = advisor::own_key(&mut own, &mut pasting, k.clone());
+                    p.own = own;
+                    p.pasting = pasting;
+                    match e {
+                        advisor::OwnEdit::Changed => {
+                            self.draw_choice(&as_refs(&p.rows(cols)), true);
+                            return Step::AdviseAsk(p);
+                        }
+                        advisor::OwnEdit::Nothing => return Step::AdviseAsk(p),
+                        advisor::OwnEdit::Submit => {
+                            let a = p.own.trim().to_string();
+                            // the row that stays is the answer as typed, whole
+                            let mut kept: Vec<(String, String)> = p.rows(cols).iter().map(|(n, w)| (format!("{} {}", n, w), String::new())).collect();
+                            kept[last].0 = format!("{}: {}", advisor::YOURS, a);
+                            self.end_choice(&as_refs(&kept), last);
+                            return self.advise_answered(*p, a, tx);
+                        }
+                        advisor::OwnEdit::Pass => {}
+                    }
+                }
+                let rows = p.rows(cols);
                 let opts = as_refs(&rows);
                 let k = match self.move_choice(k, &opts) {
                     Some(k) => k,
@@ -186,12 +216,12 @@ impl Repl {
                         Step::Idle
                     }
                     Key::Char(c) => {
-                        // a letter picks its option; the last row's letter is Y (Your answer)
+                        // a letter picks its option; Y goes to the last row (Your answer), to type there
                         let i = if c.eq_ignore_ascii_case(&'y') { Some(opts.len() - 1) } else { (c.to_ascii_uppercase() as usize).checked_sub('A' as usize).filter(|i| *i < p.qs[p.idx].options.len()) };
                         match i {
                             Some(i) if i + 1 == opts.len() => {
-                                self.end_choice(&opts, i);
-                                p.typing = true;
+                                self.pick = i;
+                                self.draw_choice(&opts, true);
                                 Step::AdviseAsk(p)
                             }
                             Some(i) => {

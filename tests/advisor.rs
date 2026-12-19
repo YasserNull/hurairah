@@ -36,3 +36,32 @@ fn the_rewrite_is_cleaned_and_a_letter_picks_an_option() {
     assert_eq!(answer_of(&q, "c"), "c"); // no option C: it is the user's own
     assert_eq!(answer_of(&q, "Go please"), "Go please");
 }
+
+#[test]
+fn your_answer_is_typed_on_its_row() {
+    use hurairah::term::Key;
+    let (mut own, mut pasting) = (String::new(), false);
+    // Enter with nothing typed does nothing
+    assert_eq!(own_key(&mut own, &mut pasting, Key::Cr), OwnEdit::Nothing);
+    for c in "a webb".chars() {
+        assert_eq!(own_key(&mut own, &mut pasting, Key::Char(c)), OwnEdit::Changed);
+    }
+    assert_eq!(own_key(&mut own, &mut pasting, Key::Backspace), OwnEdit::Changed);
+    assert_eq!(own, "a web");
+    // a paste keeps to one line; Enter after it sends
+    own_key(&mut own, &mut pasting, Key::PasteStart);
+    for k in [Key::Char(' '), Key::Char('x'), Key::Lf, Key::Char('y')] {
+        own_key(&mut own, &mut pasting, k);
+    }
+    own_key(&mut own, &mut pasting, Key::PasteEnd);
+    assert_eq!(own, "a web x y");
+    assert_eq!(own_key(&mut own, &mut pasting, Key::CtrlW), OwnEdit::Changed);
+    assert_eq!(own, "a web x ");
+    assert_eq!(own_key(&mut own, &mut pasting, Key::Cr), OwnEdit::Submit);
+    // the arrows and Ctrl+C belong to the picker
+    assert_eq!(own_key(&mut own, &mut pasting, Key::Up), OwnEdit::Pass);
+    assert_eq!(own_key(&mut own, &mut pasting, Key::CtrlC), OwnEdit::Pass);
+    // a long answer shows its end
+    assert_eq!(own_shown("short", 10), "short");
+    assert_eq!(own_shown("abcdefghij", 5), "…ghij");
+}

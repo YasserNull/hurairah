@@ -58,7 +58,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
 - `/advisor on|off`: off by default. On, after each prompt you write the model first reads it and asks a few
-  questions (up to 5, each with options A, B, C... and a last `Your answer`, which you type) about what the prompt
+  questions (up to 5, each with options A, B, C... and a last `Your answer:` row: move onto it and type
+  right there, Enter sends it and the next question comes) about what the prompt
   leaves open; then it rewrites your prompt with the answers in it, shows it, and you pick which one is sent (the new
   one, or yours as you wrote it). Ctrl+C at any step sends nothing. A prompt that is clear enough is sent as it is,
   and so is one when the advisor fails. The questions and the rewrite are not in the chat: it holds only the prompt

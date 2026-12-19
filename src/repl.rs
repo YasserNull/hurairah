@@ -1651,17 +1651,11 @@ impl Repl {
                                 }
                                 continue;
                             }
-                            // the advisor's question (a picker) or its choice; "Your answer" falls through to the editor
-                            if matches!(&busy, Step::AdviseReview(_)) || matches!(&busy, Step::AdviseAsk(p) if !p.typing) {
+                            // the advisor's question (a picker whose last row, "Your answer:", is typed on) or its choice
+                            if matches!(&busy, Step::AdviseReview(_) | Step::AdviseAsk(_)) {
                                 let b = std::mem::replace(&mut busy, Step::Idle);
                                 match self.advise_key(k, b, &tx) {
                                     Step::Idle => next = Some(Step::Idle),
-                                    Step::AdviseAsk(p) if p.typing => {
-                                        ed = ed.fresh();
-                                        screen = Screen::default();
-                                        screen.draw(&ed, &[]);
-                                        busy = Step::AdviseAsk(p);
-                                    }
                                     s => {
                                         if matches!(s, Step::Answering(_)) {
                                             self.started();
