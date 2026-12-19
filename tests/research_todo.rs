@@ -149,3 +149,18 @@ fn the_fallback_searches_the_question_then_answers() {
     assert_eq!(ids(&t), ["1 search", "2 answer"]);
     assert_eq!(t.steps[0].queries, [Query { q: "what is llm?".into(), source: "web".into() }]);
 }
+
+#[test]
+fn steps_one_at_a_time() {
+    use hurairah::tools::todo::{close, next_open, step_prompt, Item};
+    let mut v = vec![Item { text: "a".into(), done: true }, Item { text: "b".into(), done: false }, Item { text: "c".into(), done: false }];
+    assert_eq!(next_open(&v), Some(1));
+    assert!(close(&mut v, "b"));
+    assert!(!close(&mut v, "b")); // done already
+    assert!(!close(&mut v, "nope"));
+    assert_eq!(next_open(&v), Some(2));
+    v[2].done = true;
+    assert_eq!(next_open(&v), None);
+    let p = step_prompt(1, 3, "b");
+    assert!(p.starts_with("Step 2 of 3 on the to-do list: b\nDo this step only."), "{}", p);
+}

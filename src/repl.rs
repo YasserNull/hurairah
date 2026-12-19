@@ -227,6 +227,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/approval", "approve everything without asking", true));
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
+    all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/skills", "skills: the model loads them; @experts/skills designs one (list shows them)", true));
@@ -254,6 +255,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/search" => (sw.search, "web search"),
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
+        "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
         "/skills" => (sw.skills, "the skills (the index, loading, and designing when asked)"),
@@ -310,6 +312,7 @@ pub enum Command {
     Todo(Option<bool>),       // None: toggle
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
+    Steps(Option<bool>),      // None: toggle
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -387,6 +390,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(Some(b)) => Command::Skills(Some(b)),
                 Some(None) => Command::Unknown(line.to_string()),
             },
+        },
+        "/steps" => match arg.as_deref().map(on_off) {
+            None => Command::Steps(None),
+            Some(Some(b)) => Command::Steps(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
         },
         "/advisor" => match arg.as_deref().map(on_off) {
             None => Command::Advisor(None),
@@ -893,6 +901,8 @@ pub struct Repl {
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
+    todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
+    drive: Option<(String, usize)>, // /steps: the step given to the model, and how many steps this request has had
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
@@ -1197,6 +1207,8 @@ impl Repl {
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
+            todo_new: false,
+            drive: None,
             prompt_used: 0,
             last_req: None,
             jasosa: None,
@@ -1243,6 +1255,8 @@ impl Repl {
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
         self.todo.clear();
+        self.todo_new = false;
+        self.drive = None;
         self.prompt_used = 0;
         self.last_req = None;
         self.chat = None;
@@ -1914,6 +1928,9 @@ impl Repl {
         if let Some(c) = command(line) {
             return self.run_command(c, tx);
         }
+        // a message of the user's own: a new request, so the steps of the last one are not gone through again
+        self.todo_new = false;
+        self.drive = None;
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
             return self.learn_start(feedback, both, tx);
         }
@@ -2052,6 +2069,12 @@ impl Repl {
                 self.sw.experts = on.unwrap_or(!self.sw.experts);
                 let what = if self.sw.experts { "on: the model may use the programmer expert, and @experts/programmer works" } else { "off: no experts; the model is not told they exist" };
                 out(&format!("{}experts {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Steps(on) => {
+                self.sw.steps = on.unwrap_or(!self.sw.steps);
+                let what = if self.sw.steps { "on: once the model has a to-do list, each open step goes to it as a turn of its own (Ctrl+C stops)" } else { "off: the model works through its to-do list in one go" };
+                out(&format!("{}steps {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Advisor(on) => {
@@ -3105,6 +3128,9 @@ impl Repl {
                     self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
                     self.last_req = Some(std::mem::replace(&mut a.req, Json::Null));
                     self.save();
+                    if let Some(s) = self.next_step(tx) {
+                        return s;
+                    }
                     return Step::Idle;
                 }
                 if a.text_calls && self.mode == Mode::Native {
@@ -3146,6 +3172,34 @@ impl Repl {
                 Step::Idle
             }
         }
+    }
+
+    // /steps: when an answer ends and this request's to-do list has a step open, that step goes to the model
+    // as a turn of its own, so it thinks about one part and writes it, then the next. A step it did not mark
+    // done itself is done once its turn is over. Ctrl+C stops (an answer that stops starts no next step).
+    fn next_step(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if !self.sw.steps || !self.sw.todo || !(self.todo_new || self.drive.is_some()) {
+            self.drive = None;
+            return None;
+        }
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        let mut n = 0;
+        if let Some((text, k)) = self.drive.take() {
+            n = k;
+            if todo::close(&mut self.todo, &text) {
+                out(&format!("{}· step done: {}{}\n", dim, cut(&text, 80), r));
+            }
+        }
+        let i = todo::next_open(&self.todo)?;
+        if n >= todo::MAX_STEPS {
+            out(&format!("{}· {} steps for one request is the most: stopped here{}\n\n", dim, todo::MAX_STEPS, r));
+            return None;
+        }
+        let text = self.todo[i].text.clone();
+        let total = self.todo.len();
+        out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
+        self.drive = Some((text.clone(), n + 1));
+        Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
     // ---- tools ----
@@ -3269,6 +3323,7 @@ impl Repl {
                         }
                         let res = todo::result(&items);
                         self.todo = items;
+                        self.todo_new = true;
                         self.add_result(&call, &res);
                     }
                     Err(e) => {

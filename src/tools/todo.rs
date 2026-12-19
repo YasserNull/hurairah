@@ -47,3 +47,34 @@ pub fn result(items: &[Item]) -> String {
     let open = items.iter().filter(|i| !i.done).count();
     format!("to-do list saved: {} steps, {} still open", items.len(), open)
 }
+
+// ---- /steps: the steps one at a time ----
+
+// the most turns one request's steps take (a list the model keeps growing stops here)
+pub const MAX_STEPS: usize = 40;
+
+// the first step not done
+pub fn next_open(items: &[Item]) -> Option<usize> {
+    items.iter().position(|i| !i.done)
+}
+
+// a step the model was given and did not mark done itself is done once its turn is over
+pub fn close(items: &mut [Item], text: &str) -> bool {
+    match items.iter_mut().find(|i| !i.done && i.text == text) {
+        Some(i) => {
+            i.done = true;
+            true
+        }
+        None => false,
+    }
+}
+
+// the message that gives the model one step (i counts from 0)
+pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
+    format!(
+        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone, write its part, check it, and mark it done with the to-do tool. Do not start the next step: it comes after this one.",
+        i + 1,
+        total,
+        text
+    )
+}

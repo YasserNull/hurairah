@@ -243,7 +243,8 @@ fn at_most_eight_tool_calls_per_message() {
             sse(&[content("final answer"), done("stop")])
         }
     }));
-    let out = run(port, "go\n");
+    // /steps off: only the call limit is tested here, not the steps that follow
+    let out = run(port, "/steps off\ngo\n");
     assert!(out.contains("final answer"), "{}", out);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 9, "{}", got.len());
@@ -294,4 +295,50 @@ fn jasosa_is_grey_where_the_engine_has_no_note_records() {
     assert!(out.contains("takes no note records"), "{}", out);
     let got = got.lock().unwrap();
     assert!(!got[0].contains("jasosa"), "{}", got[0]);
+}
+
+fn todo_call(id: &str, items: &str) -> String {
+    let args = hurairah::json::Json::str(&format!("{{\"items\": {}}}", items)).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"todo","arguments":{}}}}}]}}}}]}}"#, id, args)
+}
+
+// the model writes a to-do list and a plan; then each open step goes to it as a turn of its own
+fn steps_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+    server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "part one"}, {"text": "part two"}, {"text": "part three"}]"#), done("tool_calls")]),
+            2 => sse(&[content("The plan is ready."), done("stop")]),
+            3 => sse(&[content("Wrote part one."), done("stop")]), // not marked done by the model
+            4 => sse(&[todo_call("t2", r#"[{"text": "part one", "done": true}, {"text": "part two", "done": true}, {"text": "part three"}]"#), done("tool_calls")]),
+            5 => sse(&[content("Wrote part two."), done("stop")]),
+            _ => sse(&[content("Wrote part three."), done("stop")]),
+        }
+    }))
+}
+
+#[test]
+fn steps_go_to_the_model_one_at_a_time() {
+    let (port, got) = steps_server();
+    let out = run(port, "make the thing\n");
+    for l in ["· step 1/3: part one", "· step done: part one", "· step 2/3: part two", "· step 3/3: part three", "Wrote part three."] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    // part two was marked done by the model: hurairah does not say it closed it
+    assert!(!out.contains("· step done: part two"), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{:?}", got.len());
+    assert!(got[2].contains("Step 1 of 3 on the to-do list: part one") && got[2].contains("Do this step only"), "{}", got[2]);
+    assert!(got[4].contains("Step 2 of 3"), "{}", got[4]);
+    assert!(got[5].contains("Step 3 of 3"), "{}", got[5]);
+}
+
+#[test]
+fn steps_off_leaves_the_list_to_the_model() {
+    let (port, got) = steps_server();
+    let out = run(port, "/steps off\nmake the thing\n");
+    assert!(out.contains("The plan is ready.") && !out.contains("· step 1/3"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 2);
 }
