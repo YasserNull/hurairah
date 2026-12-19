@@ -23,12 +23,12 @@ fn questions_are_read_in_the_form_and_bad_ones_dropped() {
 
 #[test]
 fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
-    let r = format!("{:?}", areas_request("make a tool", Some(("earlier q", "earlier a")), &[], None));
+    let r = format!("{:?}", areas_request("make a tool", Some(("earlier q", "earlier a")), &[]));
     assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
     // greetings get no questions, and no count is fixed for the model
     assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("AREA: the area's short name") && r.contains("Do not stop because the list is getting long"), "{}", r);
     assert!(!r.contains("at most"), "{}", r);
-    assert!(!format!("{:?}", areas_request("x", None, &[], None)).contains("The chat so far"));
+    assert!(!format!("{:?}", areas_request("x", None, &[])).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
     assert!(r.contains("You are the prompt expert") && r.contains("Which language? -> Rust") && r.contains("@word of the original") && r.contains("Add nothing the user did not say") && r.contains("new prompt only"), "{}", r);
     // with /experts off no expert is offered
@@ -95,9 +95,9 @@ fn only_known_experts_stay_in_the_new_prompt() {
 #[test]
 fn the_advisor_picks_experts_even_with_no_questions() {
     let ex = [("programmer", "code"), ("planner", "plans"), ("skills", "skills")];
-    let r = format!("{:?}", areas_request("make a tool", None, &ex, None));
+    let r = format!("{:?}", areas_request("make a tool", None, &ex));
     assert!(r.contains("EXPERTS: none") && r.contains("planner: for every request to make") && r.contains("- programmer: code"), "{}", r);
-    assert!(!format!("{:?}", areas_request("make a tool", None, &[], None)).contains("EXPERTS"));
+    assert!(!format!("{:?}", areas_request("make a tool", None, &[])).contains("EXPERTS"));
     let names = ["programmer", "planner", "skills"];
     let t = "EXPERTS: planner, programmer, designer\nNONE";
     assert_eq!(parse_experts(t, &names), vec!["planner", "programmer"]);
@@ -113,15 +113,21 @@ fn the_advisor_picks_experts_even_with_no_questions() {
 }
 
 #[test]
-fn the_advisor_names_the_skills_the_work_needs() {
-    let r = format!("{:?}", areas_request("make a tool", None, &[], Some("- shell-scripts: writing sh\n")));
-    assert!(r.contains("SKILLS: none") && r.contains("- shell-scripts: writing sh") && r.contains("not from a fixed list"), "{}", r);
-    assert!(format!("{:?}", areas_request("x", None, &[], Some(""))).contains("(none)"));
-    assert!(!format!("{:?}", areas_request("x", None, &[], None)).contains("SKILLS"));
-    let t = "EXPERTS: planner\nSKILLS: area-one, Area-Two, bad name!, area-one\nNONE";
-    assert_eq!(parse_skills(t), vec!["area-one", "area-two", "bad"]);
-    assert!(parse_skills("SKILLS: none\nNONE").is_empty());
-    assert!(parse_questions(t).is_empty());
+fn the_skills_expert_names_the_skills_and_where_new_ones_go() {
+    // the first step no longer names skills: that is the skills expert's
+    assert!(!format!("{:?}", areas_request("x", None, &[])).contains("SKILLS"));
+    let answers = vec![("Which OS?".to_string(), "Linux".to_string())];
+    let r = format!("{:?}", skills_request("make a tool", &answers, "- shell-scripts: writing sh\n"));
+    assert!(r.contains("You are the skills expert") && r.contains("- shell-scripts: writing sh") && r.contains("Which OS? -> Linux") && r.contains("SKILL: name | project") && r.contains("SKILLS: none"), "{}", r);
+    assert!(format!("{:?}", skills_request("x", &[], "")).contains("(none)"));
+    let t = "SKILL: area-one | project\n- SKILL: Area-Two | global\nSKILL: shell-scripts | saved\nSKILL: bad name! | project\nSKILL: area-one | global";
+    let got = parse_skills(t);
+    let pairs: Vec<(&str, bool)> = got.iter().map(|s| (s.name.as_str(), s.project)).collect();
+    assert_eq!(pairs, vec![("area-one", true), ("area-two", false), ("shell-scripts", false), ("bad", true)]);
+    assert!(parse_skills("SKILLS: none").is_empty());
+    // the old one-line form still reads, as every project
+    let got = parse_skills("SKILLS: a-one, b-two");
+    assert_eq!(got.iter().map(|s| (s.name.as_str(), s.project)).collect::<Vec<_>>(), vec![("a-one", false), ("b-two", false)]);
     let names = vec!["area-one".to_string()];
     assert_eq!(with_skills("build it", &names), "build it\n@skill/area-one");
     assert_eq!(with_skills("build it @skill/area-one", &names), "build it @skill/area-one");
@@ -138,7 +144,7 @@ fn a_later_round_asks_only_what_is_new() {
     assert_eq!(new.len(), 1);
     assert_eq!(new[0].text, "Which shell?");
     // the first round works out the field first
-    let r = format!("{:?}", areas_request("make a tool", None, &[], None));
+    let r = format!("{:?}", areas_request("make a tool", None, &[]));
     assert!(r.contains("which field it belongs to") && r.contains("not from a fixed list"), "{}", r);
 }
 

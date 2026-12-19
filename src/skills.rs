@@ -207,8 +207,9 @@ pub fn missing(root: Option<&Path>, names: &[String]) -> Vec<String> {
     names.iter().filter(|n| find(root, n).is_none()).cloned().collect()
 }
 
-// the note added to a message that names skills with @skill/<name>: load the saved ones, make the others first
-pub fn mention_note(line: &str, root: Option<&Path>) -> Option<String> {
+// the note added to a message that names skills with @skill/<name>: load the saved ones, make the others first;
+// `in_project`: the new ones the skills expert said are saved in this project (the rest go to every project)
+pub fn mention_note(line: &str, root: Option<&Path>, in_project: &[String]) -> Option<String> {
     let names = mentioned(line);
     if names.is_empty() {
         return None;
@@ -217,9 +218,10 @@ pub fn mention_note(line: &str, root: Option<&Path>) -> Option<String> {
     let have: Vec<&String> = names.iter().filter(|n| !miss.contains(n)).collect();
     let mut parts = Vec::new();
     if !miss.is_empty() {
+        let named: Vec<String> = miss.iter().map(|n| format!("{} (scope {})", n, if root.is_some() && in_project.contains(n) { "project" } else { "global" })).collect();
         parts.push(format!(
-            "The work needs skills that are not saved yet: {}. Before the work, make each one: call the expert tool with name skills, research the area (search, research, docs, this machine), write the skill and save it with the skill tool (scope global, so every project can use it). Then load it.",
-            miss.join(", ")
+            "The work needs skills that are not saved yet: {}. Before the work, make each one: call the expert tool with name skills, research the area (search, research, docs, this machine), write the skill and save it with the skill tool in the scope named (project: this project only; global: every project). Then load it.",
+            named.join(", ")
         ));
     }
     if !have.is_empty() {

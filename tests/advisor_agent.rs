@@ -57,6 +57,8 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 // already asked, which is dropped)
                 let text = if body.contains("You are the prompt expert") {
                     "Make a CLI tool in Rust; the user wants: my own words."
+                } else if body.contains("You are the skills expert") {
+                    if body.contains("skilled") { "SKILL: area-one | project\nSKILL: area-two | global" } else { "SKILLS: none" }
                 } else if body.contains("is the message now enough") {
                     if body.contains("more please") && body.contains("round 2 of") { "AREA: style: how it looks" } else { "ENOUGH" }
                 } else if body.contains("Turn the areas into questions") && body.contains("Asked already") {
@@ -168,10 +170,11 @@ fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
     let msgs = |v: &Json| v.get("messages").and_then(Json::as_arr).unwrap().to_vec();
     let mains: Vec<Json> = g.iter().filter(|b| !b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
     let advs: Vec<Json> = g.iter().filter(|b| b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
-    assert_eq!((mains.len(), advs.len()), (2, 8), "{:?}", g);
-    // the second prompt's four advisor requests (areas, questions, is it enough, rewrite) and the main request after them
+    assert_eq!((mains.len(), advs.len()), (2, 10), "{} {}", mains.len(), advs.len());
+    // the second prompt's five advisor requests (areas, questions, is it enough, skills, rewrite) and the main
+    // request after them
     let main = msgs(&mains[1]);
-    for a in &advs[4..] {
+    for a in &advs[5..] {
         let am = msgs(a);
         assert_eq!(am.len(), main.len(), "the chat and one advisor message");
         assert_eq!(am[..am.len() - 1], main[..main.len() - 1], "the same chat before it");
@@ -220,4 +223,25 @@ fn the_questions_expert_names_the_areas_and_the_advisor_writes_their_questions()
     assert!(first.contains("You are the questions expert") && first.contains("AREA: the area"), "{}", first);
     let qs = g.iter().find(|b| b.contains("Turn the areas into questions")).unwrap();
     assert!(qs.contains("- language: which one it is written in") && qs.contains("- users: who uses it") && qs.contains("make a tool"), "{}", qs);
+}
+
+// The skills expert names the skills after the answers, and says for each new one where it is saved; the
+// review shows that, a yes sends the prompt with @skill/<name>, and the note tells the model each one's scope.
+#[test]
+fn the_skills_expert_names_the_skills_and_where_each_new_one_is_saved() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a skilled tool\na\na\ny\n");
+    assert!(out.contains("skills expert: area-one (new, this project), area-two (new, every project)"), "{}", out);
+    assert!(out.contains("skills to make first (researched, then saved): area-one (this project), area-two (every project)"), "{}", out);
+    assert!(out.contains("@skill/area-one @skill/area-two"), "{}", out);
+    let g = got.lock().unwrap();
+    let sk = g.iter().find(|b| b.contains("You are the skills expert")).unwrap();
+    assert!(sk.contains("Which language? -> Rust") && sk.contains("make a skilled tool"), "{}", &sk[..200]);
+    let main = g.iter().find(|b| !b.starts_with("ADVISOR")).unwrap();
+    assert!(main.contains("area-one (scope project)") && main.contains("area-two (scope global)"), "no scopes in the main request");
+    // with no skills needed, the expert says so and nothing is added
+    drop(g);
+    let (port, _) = fake(QS);
+    let out = run(port, "/advisor on\nmake a tool\na\na\ny\n");
+    assert!(out.contains("skills expert: none needed") && !out.contains("@skill/"), "{}", out);
 }

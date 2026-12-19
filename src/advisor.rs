@@ -62,23 +62,14 @@ fn add_experts_line(u: &mut String, experts: &[(&str, &str)]) {
     u.push_str("Before the areas or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
 }
 
-fn add_skills_line(u: &mut String, skills: Option<&str>) {
-    if let Some(idx) = skills {
-        u.push_str("\n\nSkills are saved instructions for one area of knowledge or craft, made once and used again. Saved so far:\n");
-        u.push_str(if idx.trim().is_empty() { "(none)\n" } else { idx.trim_end() });
-        u.push_str("\nWrite one more line before the areas or NONE, always: SKILLS: and the areas this work needs to be done right the first time, comma separated, each a short name in lowercase letters, digits and hyphens, or SKILLS: none for a question, an explanation or small talk. Work them out from this request, not from a fixed list; use a saved skill's name when it covers the area, and a new name for an area none covers.");
-    }
-}
-
 // The first step of the advisor: it brings the message to the questions expert, which decides whether it needs
 // questions at all (NONE for greetings, thanks, clear requests) and, when it does, names the areas they should
 // cover (AREA: lines); the advisor then writes the questions (area_questions_request).
 // `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
 // `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
 // answer names the ones the request needs (EXPERTS: ...), areas or not
-// `skills`: with /skills on, the index of the skills saved so far ("" for none): the answer then names the
-// skills the work needs (SKILLS: ...), saved or not
-pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)], skills: Option<&str>) -> Vec<Json> {
+// (the skills the work needs are the skills expert's: skills_request)
+pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)]) -> Vec<Json> {
     let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
     u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nName areas only when the message holds a real request and something open in it would change the answer.\n");
     if let Some((q, a)) = before {
@@ -87,7 +78,6 @@ pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&st
     u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
     u.push_str("If there are open areas, write each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf no question is needed, answer only: NONE");
     add_experts_line(&mut u, experts);
-    add_skills_line(&mut u, skills);
     msg(&u)
 }
 
@@ -251,18 +241,50 @@ pub fn parse_experts(text: &str, names: &[&str]) -> Vec<String> {
     v
 }
 
-// the skills named on the SKILLS: line of the model's answer, each once, only valid names
-pub fn parse_skills(text: &str) -> Vec<String> {
-    let mut v: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let l = line.trim().trim_matches('*').trim();
-        if l.len() < 7 || !l[..7].eq_ignore_ascii_case("SKILLS:") {
-            continue;
+// Before the new prompt is written (or a clear prompt sent with its experts), the advisor asks the skills
+// expert which skills the work needs, with the answers so far. `index`: the skills saved so far ("" for none).
+// It names each with SKILL: lines, saying for a new one where it is saved: this project, or every project.
+pub fn skills_request(prompt: &str, answers: &[(String, String)], index: &str) -> Vec<Json> {
+    let mut u = format!("{}\n\nThe user's message:\n{}\n", crate::experts::ADVISOR_SKILLS.trim_end(), head(prompt.trim(), 4000));
+    if !answers.is_empty() {
+        u.push_str("\nWhat the user answered when the advisor asked:\n");
+        for (q, a) in answers {
+            u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
         }
-        for w in l[7..].split([',', ' ', ';']) {
+    }
+    u.push_str("\nSkills saved so far:\n");
+    u.push_str(if index.trim().is_empty() { "(none)\n" } else { index.trim_end() });
+    u.push_str("\n\nAnswer with one line per skill, in exactly this form, and nothing else:\nSKILL: name | saved\nSKILL: name | project\nSKILL: name | global\nsaved for a skill in the list above; project or global for a new one. The name is lowercase letters, digits and hyphens. If the work needs no skill, answer only: SKILLS: none");
+    msg(&u)
+}
+
+// A skill the skills expert named: its name, and for a new one whether it is saved in this project (true) or
+// for every project (false; also for a saved one, where it does not matter)
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillPick {
+    pub name: String,
+    pub project: bool,
+}
+
+// the skills on the SKILL: lines (and a SKILLS: line, scope global) of the answer, each once, only valid names
+pub fn parse_skills(text: &str) -> Vec<SkillPick> {
+    let mut v: Vec<SkillPick> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim().trim_start_matches(['*', '-', ' ']).trim();
+        let (rest, many) = if l.len() >= 7 && l.is_char_boundary(7) && l[..7].eq_ignore_ascii_case("SKILLS:") {
+            (&l[7..], true)
+        } else if l.len() >= 6 && l.is_char_boundary(6) && l[..6].eq_ignore_ascii_case("SKILL:") {
+            (&l[6..], false)
+        } else {
+            continue;
+        };
+        let rest = rest.trim().trim_start_matches('*').trim();
+        let (names, scope) = if many { (rest, "") } else { rest.split_once('|').map(|(a, b)| (a, b.trim())).unwrap_or((rest, "")) };
+        let project = scope.trim_matches(['*', '.', '`', ' ']).eq_ignore_ascii_case("project");
+        for w in names.split([',', ' ', ';']) {
             let w = w.trim().trim_start_matches("@skill/").trim_matches(['*', '.', '`']).to_lowercase();
-            if w != "none" && crate::skills::valid_name(&w) && !v.contains(&w) {
-                v.push(w);
+            if w != "none" && crate::skills::valid_name(&w) && !v.iter().any(|x| x.name == w) {
+                v.push(SkillPick { name: w, project });
             }
         }
     }

@@ -737,6 +737,7 @@ enum Ev {
     TopicEnd(Box<TopicDone>),
     AdviseAreas(Box<AdvisePending>, Result<Vec<String>, String>), // /advisor: the areas the questions expert named
     AdviseQs(Box<AdvisePending>, Result<(), String>), // /advisor: the questions are in the pending
+    AdviseSkills(Box<AdvisePending>, Result<(), String>), // /advisor: the skills expert's picks are in the pending
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
 }
 
@@ -947,6 +948,7 @@ pub struct Repl {
     told_loop: bool,          // the user was told once where loop.md is
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
+    skills_project: Vec<String>, // of those, the ones the skills expert said are saved in this project (the rest: every project)
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
@@ -1349,6 +1351,7 @@ impl Repl {
             told_loop: false,
             skill_ok: false,
             skills_yes: vec![],
+            skills_project: vec![],
             index: vec![],
             init_then: None,
             at_start: vec![],
@@ -2043,6 +2046,11 @@ impl Repl {
                         next = Some(self.advise_qs(l, *p, res, &tx));
                     }
                 }
+                Ev::AdviseSkills(p, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.advise_skills_done(l, *p, res, &tx));
+                    }
+                }
                 Ev::AdviseText(p, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.advise_text(l, *p, res, &tx));
@@ -2115,6 +2123,7 @@ impl Repl {
             }
         }
         self.skills_yes.clear();
+        self.skills_project.clear();
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
@@ -2136,7 +2145,7 @@ impl Repl {
     fn submit_now(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         // @search, @command, @research are hints: the message stays as written, with a note after it
         // @skill/<name> (the advisor's): load the saved ones, make the missing ones first
-        let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref()) } else { None };
+        let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref(), &self.skills_project) } else { None };
         let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
         let mut m = msg("user", &text);
@@ -3730,7 +3739,11 @@ impl Repl {
                                 self.add_result(&call, "not saved: a skill is designed only when the user asks for one by name (@experts/skills) or an advisor says to.");
                                 continue;
                             }
-                            let (name, desc, body, project) = self.skill_args(&call);
+                            let (name, desc, body, mut project) = self.skill_args(&call);
+                            // a skill the advisor's skills expert named is saved where it said
+                            if self.skills_yes.contains(&name) {
+                                project = self.skills_project.contains(&name) && root.is_some();
+                            }
                             if let Err(e) = crate::skills::check(root.as_deref(), &name, &desc, &body, project) {
                                 self.tool_line(&format!("Skill save · {}", cut(&e, 70)));
                                 self.add_result(&call, &format!("not saved: {}", e));

@@ -102,11 +102,17 @@ fn skills_named_in_a_message_are_loaded_or_made() {
     let line = "do the work\n@skill/saved-one @skill/new-one @skill/new-one";
     assert_eq!(skills::mentioned(line), vec!["saved-one", "new-one"]);
     assert_eq!(skills::missing(Some(&root), &skills::mentioned(line)), vec!["new-one"]);
-    let n = skills::mention_note(line, Some(&root)).unwrap();
-    assert!(n.contains("not saved yet: new-one") && n.contains("expert tool with name skills") && n.contains("scope global"), "{}", n);
+    let n = skills::mention_note(line, Some(&root), &[]).unwrap();
+    assert!(n.contains("not saved yet: new-one (scope global)") && n.contains("expert tool with name skills"), "{}", n);
+    // the skills expert said this one is saved in the project
+    let n = skills::mention_note(line, Some(&root), &["new-one".to_string()]).unwrap();
+    assert!(n.contains("new-one (scope project)"), "{}", n);
+    // no project: every project, whatever was said
+    let n = skills::mention_note(line, None, &["new-one".to_string()]).unwrap();
+    assert!(n.contains("new-one (scope global)"), "{}", n);
     assert!(n.contains("Load the saved skills saved-one"), "{}", n);
-    assert!(skills::mention_note("no skills here", Some(&root)).is_none());
+    assert!(skills::mention_note("no skills here", Some(&root), &[]).is_none());
     // only saved ones: nothing to make
-    let n = skills::mention_note("@skill/saved-one", Some(&root)).unwrap();
+    let n = skills::mention_note("@skill/saved-one", Some(&root), &[]).unwrap();
     assert!(!n.contains("not saved yet"), "{}", n);
 }

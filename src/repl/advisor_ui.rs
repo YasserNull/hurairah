@@ -2,7 +2,7 @@
 // that is typed on in place), the rewrite, and the choice between the new prompt and the one as typed.
 
 use super::*;
-use crate::advisor::{self, Question};
+use crate::advisor::{self, Question, SkillPick};
 
 pub(super) struct AdvisePending {
     pub original: String,
@@ -13,7 +13,7 @@ pub(super) struct AdvisePending {
     pub own: String,            // what is typed on the "Your answer:" row of the question being asked
     pub pasting: bool,          // inside a paste on that row (a newline there is a space)
     pub experts: Vec<String>,   // the experts the advisor chose for this prompt (added to it when it is sent)
-    pub skills: Vec<String>,    // the skills the advisor says the work needs (added as @skill/<name>)
+    pub skills: Vec<SkillPick>, // the skills the skills expert says the work needs (added as @skill/<name>)
     pub round: usize,           // the round of questions being asked (1, 2... advisor::MAX_ROUNDS)
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
@@ -59,15 +59,13 @@ impl Repl {
         out(&format!("{}advisor · reading your prompt with the questions expert{}\n", self.c(DIM), self.c(RESET)));
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
-        let index = if self.sw.skills { Some(crate::skills::index(self.project_root().as_deref())) } else { None };
-        let msgs = advisor::areas_request(line, None, &offered, index.as_deref()); // the chat is there before it
+        let msgs = advisor::areas_request(line, None, &offered); // the chat is there before it
         let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
             let res = r.map(|t| {
                 p.experts = advisor::parse_experts(&t, &names);
-                p.skills = advisor::parse_skills(&t);
                 advisor::parse_areas(&t)
             });
             let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
@@ -146,27 +144,12 @@ impl Repl {
                 out(&format!("{}advisor failed ({}): sent as it is{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(()) if p.qs.is_empty() && p.experts.is_empty() && p.skills.is_empty() => {
+            Ok(()) if p.qs.is_empty() && p.experts.is_empty() => {
                 out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(()) if p.qs.is_empty() => {
-                // no questions, but experts or skills for the work: the prompt goes with them
-                let mut what = Vec::new();
-                if !p.experts.is_empty() {
-                    what.push(format!("experts: {}", p.experts.join(", ")));
-                }
-                if !p.skills.is_empty() {
-                    what.push(format!("skills: {}", p.skills.join(", ")));
-                }
-                out(&format!("{}advisor: the prompt is clear · {}{}\n", d, what.join(" · "), r));
-                let text = self.with_extras(&p, &p.original);
-                if self.missing_skills(&p).is_empty() {
-                    return self.submit_now(&text, tx);
-                }
-                // skills to make: the user says yes once, for all of them
-                self.advise_review(p, text)
-            }
+            // no questions, but experts for the work: the skills expert has its say, then the prompt goes
+            Ok(()) if p.qs.is_empty() => self.advise_skills(p, tx),
             Ok(()) => self.advise_ask(p),
         }
     }
@@ -212,8 +195,79 @@ impl Repl {
         self.advise_rewrite(p, tx)
     }
 
-    // every round is answered: the new prompt is written from the prompt and all the answers
+    // every round is answered: the skills expert names the skills, then the prompt expert writes the new prompt
     fn advise_rewrite(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        self.advise_skills(p, tx)
+    }
+
+    // the skills expert: which skills the work needs (with /skills on, for work: experts chosen or questions
+    // answered); a greeting or a plain question never gets here
+    fn advise_skills(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        if !self.sw.skills || (p.experts.is_empty() && p.answers.is_empty()) {
+            return self.advise_after_skills(p, tx);
+        }
+        out(&format!("{}advisor · skills expert: which skills the work needs{}\n", self.c(DIM), self.c(RESET)));
+        let index = crate::skills::index(self.project_root().as_deref());
+        let msgs = advisor::skills_request(&p.original, &p.answers, &index);
+        let tx = tx.clone();
+        self.advise_thread(msgs, move |r| {
+            let mut p = p;
+            let res = r.map(|t| p.skills = advisor::parse_skills(&t));
+            let _ = tx.send(Ev::AdviseSkills(Box::new(p), res));
+        })
+    }
+
+    // the skills expert answered (a failure only leaves the skills out)
+    pub(super) fn advise_skills_done(&mut self, l: Learning, p: AdvisePending, res: Result<(), String>, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        match res {
+            Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                return Step::Idle;
+            }
+            Err(e) => out(&format!("{}advisor · skills expert failed ({}), no skills named{}\n", d, cut(&e, 80), r)),
+            Ok(()) if p.skills.is_empty() => out(&format!("{}advisor · skills expert: none needed{}\n", d, r)),
+            Ok(()) => {
+                let miss = self.missing_skills(&p);
+                let named: Vec<String> = p
+                    .skills
+                    .iter()
+                    .map(|s| {
+                        let where_ = if !miss.contains(&s.name) { "saved" } else if s.project && self.project_root().is_some() { "new, this project" } else { "new, every project" };
+                        format!("{} ({})", s.name, where_)
+                    })
+                    .collect();
+                out(&format!("{}advisor · skills expert: {}{}\n", d, named.join(", "), r));
+            }
+        }
+        self.advise_after_skills(p, tx)
+    }
+
+    // after the skills expert: the prompt expert writes the new prompt from the answers, or a prompt that had
+    // no questions goes as it is with its experts and skills
+    fn advise_after_skills(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        if !p.answers.is_empty() {
+            return self.advise_write(p, tx);
+        }
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        let mut what = Vec::new();
+        if !p.experts.is_empty() {
+            what.push(format!("experts: {}", p.experts.join(", ")));
+        }
+        if !p.skills.is_empty() {
+            what.push(format!("skills: {}", self.skill_names(&p).join(", ")));
+        }
+        out(&format!("{}advisor: the prompt is clear · {}{}\n", d, what.join(" · "), r));
+        let text = self.with_extras(&p, &p.original);
+        if self.missing_skills(&p).is_empty() {
+            return self.submit_now(&text, tx);
+        }
+        // skills to make: the user says yes once, for all of them
+        self.advise_review(p, text)
+    }
+
+    // the prompt expert writes the new prompt from the prompt and all the answers
+    fn advise_write(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
         out(&format!("{}advisor · prompt expert: writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
         // with /experts on, the advisor may name experts in the new prompt
         let experts: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
@@ -253,14 +307,18 @@ impl Repl {
         }
     }
 
-    // the prompt with the advisor's experts and skills at its end
-    fn with_extras(&self, p: &AdvisePending, text: &str) -> String {
-        advisor::with_skills(&advisor::with_experts(text, &p.experts), &p.skills)
+    fn skill_names(&self, p: &AdvisePending) -> Vec<String> {
+        p.skills.iter().map(|s| s.name.clone()).collect()
     }
 
-    // the skills the advisor named that are not saved yet
+    // the prompt with the advisor's experts and skills at its end
+    fn with_extras(&self, p: &AdvisePending, text: &str) -> String {
+        advisor::with_skills(&advisor::with_experts(text, &p.experts), &self.skill_names(p))
+    }
+
+    // the skills the skills expert named that are not saved yet
     fn missing_skills(&self, p: &AdvisePending) -> Vec<String> {
-        crate::skills::missing(self.project_root().as_deref(), &p.skills)
+        crate::skills::missing(self.project_root().as_deref(), &self.skill_names(p))
     }
 
     // the prompt that would go, and the choice: it, or the one as typed; a yes also lets the missing skills be saved
@@ -269,7 +327,8 @@ impl Repl {
         out(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
         let miss = self.missing_skills(&p);
         if !miss.is_empty() {
-            out(&format!("{}skills to make first (researched, then saved for every project): {}{}\n", d, miss.join(", "), r));
+            let named: Vec<String> = miss.iter().map(|n| format!("{} ({})", n, if p.skills.iter().any(|s| &s.name == n && s.project) && self.project_root().is_some() { "this project" } else { "every project" })).collect();
+            out(&format!("{}skills to make first (researched, then saved): {}{}\n", d, named.join(", "), r));
         }
         if self.tty {
             self.show_choice(&format!("{}send the new prompt?{}", b, r), &SEND_CHOICES);
@@ -280,9 +339,11 @@ impl Repl {
         Step::AdviseReview(Box::new(p))
     }
 
-    // the new prompt goes: the missing skills it names may be saved without asking again
+    // the new prompt goes: the missing skills it names may be saved without asking again, each where the
+    // skills expert said
     fn advise_send_new(&mut self, p: &AdvisePending, tx: &Sender<Ev>) -> Step {
         self.skills_yes = self.missing_skills(p);
+        self.skills_project = p.skills.iter().filter(|s| s.project && self.skills_yes.contains(&s.name)).map(|s| s.name.clone()).collect();
         let t = p.fixed.clone().unwrap_or_else(|| p.original.clone());
         self.submit_now(&t, tx)
     }
