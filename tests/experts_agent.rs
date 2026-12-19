@@ -63,6 +63,12 @@ fn run(port: u16, lines: &str) -> String {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
         .env("HURAIRAH_HOME", &home)
+        // a folder of its own: never the repository the tests run in (the first message sets up a project there)
+        .current_dir({
+            let w = home.join("work");
+            std::fs::create_dir_all(&w).unwrap();
+            w
+        })
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

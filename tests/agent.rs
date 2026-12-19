@@ -90,6 +90,12 @@ fn run(port: u16, lines: &str) -> String {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
         .env("HURAIRAH_HOME", &home)
+        // a folder of its own: never the repository the tests run in (the first message sets up a project there)
+        .current_dir({
+            let w = home.join("work");
+            std::fs::create_dir_all(&w).unwrap();
+            w
+        })
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -462,4 +468,20 @@ fn a_step_answered_word_for_word_as_the_last_one_is_asked_again() {
     assert_eq!(got.len(), 5, "{}", got.len());
     // the repeated answer is not in the request that is asked again
     assert_eq!(got[4].matches("Wrote a part.").count(), 1, "{}", got[4]);
+}
+
+#[test]
+fn the_first_message_in_an_empty_folder_sets_up_the_project() {
+    let (port, got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        sse(&[content("ok"), done("stop")])
+    }));
+    let out = run(port, "build a small tool\n/init status\nanother message\n");
+    assert!(out.contains("· empty project: made .hurairah/ and AGENTS.md from this request"), "{}", out);
+    assert_eq!(out.matches("· empty project").count(), 1, "{}", out);
+    // the chat started again with the new AGENTS.md: the request reaches the model with it
+    let got = got.lock().unwrap();
+    assert!(got[0].contains("This project starts from this request") && got[0].contains("build a small tool"), "{}", got[0]);
 }

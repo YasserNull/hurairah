@@ -253,3 +253,38 @@ pub fn add_checks(notes: &str, lines: &[String]) -> String {
     }
     project::cut(&s, project::NOTES_MAX).0
 }
+
+// What the first request in a project with no index does on its own (full automation):
+#[derive(Debug, Clone, PartialEq)]
+pub enum Auto {
+    Nothing,        // an index is there already (or no project)
+    Empty,          // an empty folder: .hurairah/, an AGENTS.md from the request, and an empty index that grows
+    Indexed(usize), // files but no index: the scan by code made one (the model's part of /init is not run)
+}
+
+// the AGENTS.md of an empty folder: the request it starts from; /init replaces it once there are files
+pub fn starting_agents(root: &Path, request: &str) -> String {
+    let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+    let req: String = request.trim().chars().take(1500).collect();
+    let quoted: Vec<String> = req.lines().map(|l| format!("> {}", l)).collect();
+    format!("{}\n# {}\n\nThis project starts from this request:\n\n{}\n\nNothing is built yet. Run /init once there are files, to write this file from them.\n", MARKER, name, quoted.join("\n"))
+}
+
+pub fn auto(root: &Path, request: &str) -> std::io::Result<Auto> {
+    if map_file(root).exists() {
+        return Ok(Auto::Nothing);
+    }
+    let files = scan::list(root);
+    project::ensure(root)?;
+    if files.is_empty() {
+        let agents = root.join("AGENTS.md");
+        if !agents.exists() {
+            project::write_atomic(&agents, &starting_agents(root, request))?;
+        }
+        scan::save_map(&map_file(root), &[])?;
+        return Ok(Auto::Empty);
+    }
+    let s = scan::scan(root, &[]);
+    scan::save_map(&map_file(root), &s.files)?;
+    Ok(Auto::Indexed(s.files.len()))
+}

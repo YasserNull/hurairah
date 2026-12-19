@@ -52,7 +52,7 @@ pub(super) const UNCHANGED: &str = "unchanged";
 
 impl Repl {
     // a chat with no question yet starts again, so a change to the project shows at once
-    fn project_now(&mut self) -> &'static str {
+    pub(super) fn project_now(&mut self) -> &'static str {
         if session::worth_keeping(&self.messages) {
             "new chats use them (/new)"
         } else {

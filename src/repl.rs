@@ -1948,6 +1948,8 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
+        // a project with no index: an empty folder is set up from this request, files get an index
+        self.auto_init(line);
         // the index (once /init made one) follows the files: only changed files are read
         {
             let n = self.refresh_index();
@@ -3261,6 +3263,28 @@ impl Repl {
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.drive = Some((text.clone(), n + 1));
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
+    }
+
+    // the first message in a project with no index (and the project context on): make one, so the map
+    // tool works from the start; an empty folder also gets an AGENTS.md from this request
+    fn auto_init(&mut self, line: &str) {
+        if !self.sw.project || line.trim().is_empty() || command(line).is_some() {
+            return;
+        }
+        let Some(root) = self.project_root() else { return };
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        match crate::init::auto(&root, line) {
+            Ok(crate::init::Auto::Nothing) => {}
+            Ok(crate::init::Auto::Empty) => {
+                let when = self.project_now();
+                out(&format!("{}· empty project: made .hurairah/ and AGENTS.md from this request; the index follows the files from now on ({}){}\n", d, when, r));
+            }
+            Ok(crate::init::Auto::Indexed(n)) => {
+                let _ = self.project_now();
+                out(&format!("{}· indexed the project: {} files for the map tool (/init also writes AGENTS.md and notes){}\n", d, n, r));
+            }
+            Err(e) => out(&format!("{}could not set up {}: {}{}\n", red, root.display(), e, r)),
+        }
     }
 
     // the project's index read again against the files (only changed files are read); how many changed

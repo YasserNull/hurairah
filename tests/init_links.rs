@@ -71,3 +71,29 @@ fn the_index_answers_without_reading_files() {
     assert!(find_text(&files, "more").contains("src/util.rs:2: pub fn more()"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_first_request_sets_up_a_project_with_no_index() {
+    use hurairah::init::{auto, map_file, Auto, MARKER};
+    let base = std::env::temp_dir().join(format!("hz-auto-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    // an empty folder: .hurairah/, an AGENTS.md from the request, an empty index
+    let empty = base.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(auto(&empty, "build a small tool\nin one file").unwrap(), Auto::Empty);
+    let a = std::fs::read_to_string(empty.join("AGENTS.md")).unwrap();
+    assert!(a.starts_with(MARKER) && a.contains("> build a small tool\n> in one file"), "{}", a);
+    assert!(map_file(&empty).exists() && empty.join(".hurairah/project.json").exists());
+    // once there: nothing more
+    assert_eq!(auto(&empty, "again").unwrap(), Auto::Nothing);
+    // files and no index: the index, and no AGENTS.md written
+    let full = base.join("full");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("a.py"), "import b\n").unwrap();
+    std::fs::write(full.join("b.py"), "def f(): pass\n").unwrap();
+    assert_eq!(auto(&full, "fix it").unwrap(), Auto::Indexed(2));
+    assert!(!full.join("AGENTS.md").exists());
+    let files = hurairah::init::scan::load_map(&map_file(&full));
+    assert_eq!(links(&files), vec![("a.py".to_string(), "b.py".to_string())]);
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -160,6 +160,12 @@ the text after `</think>` is shown as the answer, and a reply that came only as 
 
 ## Projects (/init)
 
+The first message in a project with no index sets one up by itself (with `/init on`, the default): an empty folder
+gets `.hurairah/`, an `AGENTS.md` that holds the request it starts from, and an empty index that follows the files
+as they are made (`· empty project: made .hurairah/ and AGENTS.md from this request`); a folder with files gets the
+index from the scan by code (`· indexed the project: 12 files for the map tool`), for the `map` tool. The model's
+part of `/init` (AGENTS.md and notes from the files) still runs only when you type `/init`.
+
 hurairah runs in a project: the nearest folder above the one it started in that has `.git`, else that folder
 (`$HOME` and `/` are never a project). Everything it keeps about a project is in `<root>/.hurairah/`, which git
 ignores by its own `.gitignore`. A chat in a project starts with the project in its system message: the root,
