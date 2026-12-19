@@ -698,3 +698,41 @@ fn a_repeat_the_engine_caught_is_named_on_screen() {
     let out = run(port, "/steps off\nhi\n");
     assert!(out.contains("repeat caught by the server · text in the thinking (engine): went back 40 tokens"), "{}", out);
 }
+
+fn expert_call(id: &str, name: &str) -> String {
+    let args = hurairah::json::Json::str(&format!("{{\"name\": \"{}\"}}", name)).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"expert","arguments":{}}}}}]}}}}]}}"#, id, args)
+}
+
+// The model brings in the planner, then writes everything in one answer with no to-do list (seen on a real
+// model): one turn asks for the list, and the steps then go one at a time.
+#[test]
+fn the_planner_used_with_no_to_do_list_gets_a_turn_that_asks_for_it() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
+            2 => sse(&[content("Here is the whole thing at once."), done("stop")]),
+            3 => sse(&[todo_call("t1", r#"[{"text": "unit one"}, {"text": "unit two"}]"#), done("tool_calls")]),
+            4 => sse(&[content("The list is written."), done("stop")]),
+            _ => sse(&[content("Did the step."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command off\nmake the thing\n");
+    assert!(out.contains("the planner was used but no to-do list was written: asking for it"), "{}", out);
+    assert!(out.contains("· step 1/2: unit one") && out.contains("· step 2/2: unit two"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("no to-do list was written") && got[2].contains("one unit of code"), "{}", got[2]);
+    assert_eq!(out.matches("asking for it, so the work").count(), 1, "asked once");
+}
+
+// No planner: no such turn (a question, a small change)
+#[test]
+fn no_planner_no_turn_for_a_to_do_list() {
+    let (port, got) = server(Box::new(|path, _body, _n| models_and_props(path, NATIVE).unwrap_or_else(|| sse(&[content("An answer."), done("stop")]))));
+    let out = run(port, "/command off\nwhat is it\n");
+    assert!(!out.contains("no to-do list was written"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 1);
+}

@@ -90,6 +90,12 @@ pub fn continue_prompt(i: usize, total: usize, text: &str) -> String {
 }
 
 // the message for a step whose turn ran no check: run it now, fix until it passes
+// The planner was brought in but no to-do list was written: the plan goes into the to-do tool now, so the work
+// goes one step (one unit of code) at a time; what the answer already did is marked done
+pub fn plan_prompt() -> String {
+    "The planner's instructions were followed for this request, but no to-do list was written, so the work is not split into steps. Write the plan into the to-do tool now: one item per step, one unit of code (a function, a type or a small part) per step, in the order they depend on each other, each with the check that shows it works. Mark done the steps that are already finished and checked; anything written in one go without a check stays open, to be checked and fixed as its own step. Only the to-do list in this turn: the steps come after it, one at a time.".to_string()
+}
+
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
         "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works. Read its output and logs; if it fails, add logs where it fails, run it again, fix the part, take out the logs you added, and run the check again until it passes. Then mark the step done with the to-do tool.",

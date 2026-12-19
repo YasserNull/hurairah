@@ -974,6 +974,8 @@ pub struct Repl {
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
+    planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
+    plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
     drive: Option<Drive>,     // /steps: the step given to the model
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
@@ -1392,6 +1394,8 @@ impl Repl {
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
             todo_new: false,
+            planner_used: false,
+            plan_asked: false,
             drive: None,
             prompt_used: 0,
             last_req: None,
@@ -2147,6 +2151,8 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
+        self.planner_used = false;
+        self.plan_asked = false;
         // a project with no index: an empty folder is set up from this request; files are learned first
         // (not for @learn, which is about the chat, not a request for work)
         if learn_ui::learn_mention(line).is_none() {
@@ -2188,6 +2194,9 @@ impl Repl {
         // @search, @command, @research are hints: the message stays as written, with a note after it
         // @skill/<name> (the advisor's): load the saved ones, make the missing ones first
         let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref(), &self.skills_project) } else { None };
+        if self.sw.experts && crate::experts::mentioned(line).iter().any(|n| n == "planner") {
+            self.planner_used = true;
+        }
         let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
         let mut m = msg("user", &text);
@@ -3433,6 +3442,9 @@ impl Repl {
                             return s;
                         }
                     }
+                    if let Some(s) = self.plan_turn(tx) {
+                        return s;
+                    }
                     if let Some(s) = self.next_step(tx) {
                         return s;
                     }
@@ -3551,6 +3563,18 @@ impl Repl {
             return self.close_and_next(dr, tx);
         }
         self.start_next(0, tx)
+    }
+
+    // /steps: the planner was brought in for this request but the answer ended with no to-do list (a model can
+    // follow the plan in its head and write everything at once): one turn asks for the list, so the work then
+    // goes one step, one unit of code, at a time. Once per request.
+    fn plan_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if !self.sw.steps || !self.sw.todo || !self.planner_used || self.plan_asked || self.todo_new || self.drive.is_some() {
+            return None;
+        }
+        self.plan_asked = true;
+        out(&format!("{}· the planner was used but no to-do list was written: asking for it, so the work goes one step at a time{}\n", self.c(DIM), self.c(RESET)));
+        Some(self.submit_now(&todo::plan_prompt(), tx))
     }
 
     // /steps: the step that was given is done; the next open one goes
@@ -3752,6 +3776,9 @@ impl Repl {
                     }
                     match crate::experts::text(&name) {
                         Some(t) => {
+                            if name == "planner" {
+                                self.planner_used = true;
+                            }
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
                             self.add_result(&call, &format!("The {} expert's instructions. Follow them for this request:\n\n{}", name, t));
                         }
