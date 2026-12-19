@@ -12,6 +12,7 @@ pub(super) struct AdvisePending {
     pub own: String,            // what is typed on the "Your answer:" row of the question being asked
     pub pasting: bool,          // inside a paste on that row (a newline there is a space)
     pub experts: Vec<String>,   // the experts the advisor chose for this prompt (added to it when it is sent)
+    pub skills: Vec<String>,    // the skills the advisor says the work needs (added as @skill/<name>)
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
@@ -59,15 +60,17 @@ impl Repl {
         let before = self.last_exchange();
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
-        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), &offered);
-        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], fixed: None };
+        let index = if self.sw.skills { Some(crate::skills::index(self.project_root().as_deref())) } else { None };
+        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), &offered, index.as_deref());
+        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
-            let res = r.map(|t| (advisor::parse_questions(&t), advisor::parse_experts(&t, &names)));
-            if let Ok((q, ex)) = &res {
+            let res = r.map(|t| (advisor::parse_questions(&t), advisor::parse_experts(&t, &names), advisor::parse_skills(&t)));
+            if let Ok((q, ex, sk)) = &res {
                 p.qs = q.clone();
                 p.experts = ex.clone();
+                p.skills = sk.clone();
             }
             let res = res.map(|_| ());
             let _ = tx.send(Ev::AdviseQs(Box::new(p), res.map(|_| ())));
@@ -86,15 +89,26 @@ impl Repl {
                 out(&format!("{}advisor failed ({}): sent as it is{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(()) if p.qs.is_empty() && p.experts.is_empty() => {
+            Ok(()) if p.qs.is_empty() && p.experts.is_empty() && p.skills.is_empty() => {
                 out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
                 self.submit_now(&p.original, tx)
             }
             Ok(()) if p.qs.is_empty() => {
-                // no questions, but experts for the work: the prompt goes with them
-                out(&format!("{}advisor: the prompt is clear · experts: {}{}\n", d, p.experts.join(", "), r));
-                let text = advisor::with_experts(&p.original, &p.experts);
-                self.submit_now(&text, tx)
+                // no questions, but experts or skills for the work: the prompt goes with them
+                let mut what = Vec::new();
+                if !p.experts.is_empty() {
+                    what.push(format!("experts: {}", p.experts.join(", ")));
+                }
+                if !p.skills.is_empty() {
+                    what.push(format!("skills: {}", p.skills.join(", ")));
+                }
+                out(&format!("{}advisor: the prompt is clear · {}{}\n", d, what.join(" · "), r));
+                let text = self.with_extras(&p, &p.original);
+                if self.missing_skills(&p).is_empty() {
+                    return self.submit_now(&text, tx);
+                }
+                // skills to make: the user says yes once, for all of them
+                self.advise_review(p, text)
             }
             Ok(()) => self.advise_ask(p),
         }
@@ -139,7 +153,7 @@ impl Repl {
 
     // the rewrite came: shown, and the user picks which prompt goes
     pub(super) fn advise_text(&mut self, l: Learning, mut p: AdvisePending, res: Result<String, String>, tx: &Sender<Ev>) -> Step {
-        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        let (d, r) = (self.c(DIM), self.c(RESET));
         match res {
             Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
                 out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
@@ -151,25 +165,53 @@ impl Repl {
             }
             Ok(t) => match advisor::clean_prompt(&t).map(|f| {
                 let names: Vec<&str> = if self.sw.experts { crate::experts::ALL.iter().map(|e| e.0).collect() } else { vec![] };
-                // the experts chosen at the start are there, whatever the rewrite did
-                advisor::with_experts(&advisor::keep_known_experts(&f, &p.original, &names), &p.experts)
+                // the experts and skills chosen at the start are there, whatever the rewrite did
+                self.with_extras(&p, &advisor::keep_known_experts(&f, &p.original, &names))
             }) {
                 None => {
                     out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));
                     self.submit_now(&p.original, tx)
                 }
                 Some(fixed) => {
-                    out(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
-                    if self.tty {
-                        self.show_choice(&format!("{}send the new prompt?{}", b, r), &SEND_CHOICES);
-                    } else {
-                        out("send the new prompt? [Y/n] ");
-                    }
-                    p.fixed = Some(fixed);
-                    Step::AdviseReview(Box::new(p))
+                    p.fixed = None;
+                    self.advise_review(p, fixed)
                 }
             },
         }
+    }
+
+    // the prompt with the advisor's experts and skills at its end
+    fn with_extras(&self, p: &AdvisePending, text: &str) -> String {
+        advisor::with_skills(&advisor::with_experts(text, &p.experts), &p.skills)
+    }
+
+    // the skills the advisor named that are not saved yet
+    fn missing_skills(&self, p: &AdvisePending) -> Vec<String> {
+        crate::skills::missing(self.project_root().as_deref(), &p.skills)
+    }
+
+    // the prompt that would go, and the choice: it, or the one as typed; a yes also lets the missing skills be saved
+    fn advise_review(&mut self, mut p: AdvisePending, fixed: String) -> Step {
+        let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        out(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
+        let miss = self.missing_skills(&p);
+        if !miss.is_empty() {
+            out(&format!("{}skills to make first (researched, then saved for every project): {}{}\n", d, miss.join(", "), r));
+        }
+        if self.tty {
+            self.show_choice(&format!("{}send the new prompt?{}", b, r), &SEND_CHOICES);
+        } else {
+            out("send the new prompt? [Y/n] ");
+        }
+        p.fixed = Some(fixed);
+        Step::AdviseReview(Box::new(p))
+    }
+
+    // the new prompt goes: the missing skills it names may be saved without asking again
+    fn advise_send_new(&mut self, p: &AdvisePending, tx: &Sender<Ev>) -> Step {
+        self.skills_yes = self.missing_skills(p);
+        let t = p.fixed.clone().unwrap_or_else(|| p.original.clone());
+        self.submit_now(&t, tx)
     }
 
     // a typed line (a pipe, or "Your answer"), for either step
@@ -184,8 +226,10 @@ impl Repl {
             }
             Step::AdviseReview(p) => {
                 let send_new = matches!(line.trim().to_lowercase().as_str(), "" | "y" | "yes");
-                let text = if send_new { p.fixed.clone().unwrap_or_else(|| p.original.clone()) } else { p.original.clone() };
-                self.submit_now(&text, tx)
+                if send_new {
+                    return self.advise_send_new(&p, tx);
+                }
+                self.submit_now(&p.original, tx)
             }
             other => other,
         }
@@ -262,8 +306,7 @@ impl Repl {
                 match k {
                     Key::Char('y') | Key::Char('Y') => {
                         self.end_choice(&SEND_CHOICES, 0);
-                        let t = p.fixed.clone().unwrap_or_else(|| p.original.clone());
-                        self.submit_now(&t, tx)
+                        self.advise_send_new(&p, tx)
                     }
                     Key::Char('n') | Key::Char('N') => {
                         self.end_choice(&SEND_CHOICES, 1);

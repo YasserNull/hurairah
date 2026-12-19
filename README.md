@@ -73,6 +73,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   experts, questions or not: `@experts/planner` goes with every request to make, build, write, change, fix or
   design something (not with a question or small talk), `@experts/programmer` when the work touches code; a clear
   request is sent with them added (`advisor: the prompt is clear · experts: planner, programmer`).
+  With `/skills on` it also names the skills the work needs, worked out from the request (`@skill/<name>` is
+  added to the prompt): saved ones are loaded before the work; missing ones are listed under the new prompt
+  (`skills to make first`), and your yes to send it is the one yes for all of them: the model researches each,
+  writes it and saves it for every project, then loads it.
 - `/jasosa on|off`: the `@jasosa` tool, on by default. Grey in the menu (and it says why) when the engine takes
   no note records (BadPolyStrata with jasosa); there the tool is not offered at all.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its

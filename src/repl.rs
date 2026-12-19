@@ -900,6 +900,7 @@ pub struct Repl {
     repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
     backs: usize,             // times in a row hurairah went back to before a repeat
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
+    skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1209,6 +1210,7 @@ impl Repl {
             repeats: crate::repeat::Log::default(),
             backs: 0,
             skill_ok: false,
+            skills_yes: vec![],
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1939,6 +1941,7 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
+        self.skills_yes.clear();
         self.drive = None;
         self.repeats.clear();
         self.backs = 0;
@@ -1954,10 +1957,10 @@ impl Repl {
     // the prompt as it goes to the model (the advisor, if on, has had its say)
     fn submit_now(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         // @search, @command, @research are hints: the message stays as written, with a note after it
-        let text = match tools::mention_note(line, &self.sw) {
-            Some(n) => format!("{}\n\n{}", line, n),
-            None => line.to_string(),
-        };
+        // @skill/<name> (the advisor's): load the saved ones, make the missing ones first
+        let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref()) } else { None };
+        let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
+        let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
         let mut m = msg("user", &text);
         // the lessons and a matching topic's verified lines go before the message (kept apart from it)
         let blocks: Vec<String> = [self.lessons_for(line), self.topic_for(line)].into_iter().flatten().collect();
@@ -1972,7 +1975,10 @@ impl Repl {
         self.capped = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
-        self.skill_ok = crate::experts::mentioned(line).iter().any(|n| n == "skills");
+        // a step of /steps keeps what the request allowed
+        self.skill_ok = (self.drive.is_some() && self.skill_ok)
+            || crate::experts::mentioned(line).iter().any(|n| n == "skills")
+            || (self.sw.skills && !crate::skills::missing(self.project_root().as_deref(), &crate::skills::mentioned(line)).is_empty());
         Step::Answering(self.ask(tx.clone()))
     }
 
@@ -3346,7 +3352,7 @@ impl Repl {
                                 self.add_result(&call, &format!("not saved: {}", e));
                                 continue;
                             }
-                            if !self.sw.approval {
+                            if !self.sw.approval && !self.skills_yes.contains(&name) {
                                 if !self.tty {
                                     self.tool_line("Skill not saved · no terminal to ask in (/approval on saves without asking)");
                                     self.add_result(&call, "not saved: the user could not be asked. They can allow it with /approval on.");

@@ -91,3 +91,22 @@ fn folder_name_must_match() {
     fs::write(home.join("skills/one/SKILL.md"), skills::render("two", "d", "b")).unwrap();
     assert!(skills::list(None).is_empty());
 }
+
+#[test]
+fn skills_named_in_a_message_are_loaded_or_made() {
+    let _g = LOCK.lock().unwrap();
+    let home = tmp("mention-home");
+    let root = tmp("mention-root");
+    std::env::set_var("HURAIRAH_HOME", &home);
+    skills::save(Some(&root), "saved-one", "there", "body", false).unwrap();
+    let line = "do the work\n@skill/saved-one @skill/new-one @skill/new-one";
+    assert_eq!(skills::mentioned(line), vec!["saved-one", "new-one"]);
+    assert_eq!(skills::missing(Some(&root), &skills::mentioned(line)), vec!["new-one"]);
+    let n = skills::mention_note(line, Some(&root)).unwrap();
+    assert!(n.contains("not saved yet: new-one") && n.contains("expert tool with name skills") && n.contains("scope global"), "{}", n);
+    assert!(n.contains("Load the saved skills saved-one"), "{}", n);
+    assert!(skills::mention_note("no skills here", Some(&root)).is_none());
+    // only saved ones: nothing to make
+    let n = skills::mention_note("@skill/saved-one", Some(&root)).unwrap();
+    assert!(!n.contains("not saved yet"), "{}", n);
+}

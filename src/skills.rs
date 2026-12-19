@@ -187,3 +187,44 @@ pub fn save(root: Option<&Path>, name: &str, description: &str, body: &str, proj
     fs::write(&file, render(name, description.trim(), body)).map_err(|e| format!("{}: {}", file.display(), e))?;
     Ok(file)
 }
+
+// the skills named in a message with @skill/<name>, each once, in order
+pub fn mentioned(line: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in line.split_whitespace() {
+        let w = w.trim_end_matches([':', ',', '.', ';', '!', '?']);
+        if let Some(n) = w.strip_prefix("@skill/").filter(|n| valid_name(n)) {
+            if !v.iter().any(|x| x == n) {
+                v.push(n.to_string());
+            }
+        }
+    }
+    v
+}
+
+// the named skills there are not yet
+pub fn missing(root: Option<&Path>, names: &[String]) -> Vec<String> {
+    names.iter().filter(|n| find(root, n).is_none()).cloned().collect()
+}
+
+// the note added to a message that names skills with @skill/<name>: load the saved ones, make the others first
+pub fn mention_note(line: &str, root: Option<&Path>) -> Option<String> {
+    let names = mentioned(line);
+    if names.is_empty() {
+        return None;
+    }
+    let miss = missing(root, &names);
+    let have: Vec<&String> = names.iter().filter(|n| !miss.contains(n)).collect();
+    let mut parts = Vec::new();
+    if !miss.is_empty() {
+        parts.push(format!(
+            "The work needs skills that are not saved yet: {}. Before the work, make each one: call the expert tool with name skills, research the area (search, research, docs, this machine), write the skill and save it with the skill tool (scope global, so every project can use it). Then load it.",
+            miss.join(", ")
+        ));
+    }
+    if !have.is_empty() {
+        let l: Vec<&str> = have.iter().map(|s| s.as_str()).collect();
+        parts.push(format!("Load the saved skills {} with the skill tool before the work and follow them.", l.join(", ")));
+    }
+    Some(format!("({})", parts.join(" ")))
+}

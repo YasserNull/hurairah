@@ -32,7 +32,9 @@ fn head(s: &str, n: usize) -> String {
 // `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
 // `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
 // answer names the ones the request needs (EXPERTS: ...), questions or not
-pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)]) -> Vec<Json> {
+// `skills`: with /skills on, the index of the skills saved so far ("" for none): the answer then names the
+// skills the work needs (SKILLS: ...), saved or not
+pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)], skills: Option<&str>) -> Vec<Json> {
     let mut u = String::from("A user is about to send a message to an AI assistant. You decide whether it needs questions before it is sent, and which.\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nAsk only when the message holds a real request and something open in it would change the answer: the goal, the scope, the format, the tools or versions, the audience, the limits.\n");
     if let Some((q, a)) = before {
         u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that, do not ask again.)\n", head(q, 600), head(a, 600)));
@@ -47,6 +49,11 @@ pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[
             u.push_str(&format!("- {}: {}\n", name, what));
         }
         u.push_str("Before the questions or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
+    }
+    if let Some(idx) = skills {
+        u.push_str("\n\nSkills are saved instructions for one area of knowledge or craft, made once and used again. Saved so far:\n");
+        u.push_str(if idx.trim().is_empty() { "(none)\n" } else { idx.trim_end() });
+        u.push_str("\nWrite one more line before the questions or NONE, always: SKILLS: and the areas this work needs to be done right the first time, comma separated, each a short name in lowercase letters, digits and hyphens, or SKILLS: none for a question, an explanation or small talk. Work them out from this request, not from a fixed list; use a saved skill's name when it covers the area, and a new name for an area none covers.");
     }
     msg(&u)
 }
@@ -142,6 +149,34 @@ pub fn parse_experts(text: &str, names: &[&str]) -> Vec<String> {
         }
     }
     v
+}
+
+// the skills named on the SKILLS: line of the model's answer, each once, only valid names
+pub fn parse_skills(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim().trim_matches('*').trim();
+        if l.len() < 7 || !l[..7].eq_ignore_ascii_case("SKILLS:") {
+            continue;
+        }
+        for w in l[7..].split([',', ' ', ';']) {
+            let w = w.trim().trim_start_matches("@skill/").trim_matches(['*', '.', '`']).to_lowercase();
+            if w != "none" && crate::skills::valid_name(&w) && !v.contains(&w) {
+                v.push(w);
+            }
+        }
+    }
+    v
+}
+
+// the prompt with @skill/<name> at its end for each skill it does not name yet
+pub fn with_skills(prompt: &str, names: &[String]) -> String {
+    let have = crate::skills::mentioned(prompt);
+    let add: Vec<String> = names.iter().filter(|n| !have.contains(n)).map(|n| format!("@skill/{}", n)).collect();
+    if add.is_empty() {
+        return prompt.to_string();
+    }
+    format!("{}\n{}", prompt.trim_end(), add.join(" "))
 }
 
 // the prompt with @experts/<name> at its end for each chosen expert it does not name yet
