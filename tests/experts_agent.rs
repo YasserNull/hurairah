@@ -114,7 +114,13 @@ fn the_planner_is_there_and_every_expert_is_named_to_the_model() {
         assert!(experts::text(name).is_some(), "{}", name);
     }
     let p = experts::text("planner").unwrap();
-    assert!(p.contains("Do not start building yet") && p.contains("expert tool"), "{}", p);
+    assert!(p.contains("do not start building until the plan is written") && p.contains("expert tool"), "{}", p);
+    // research first, with the model's own queries; the work one step at a time
+    assert!(p.contains("Research before you plan") && p.contains("Write your own short queries") && p.contains("one step at a time"), "{}", p);
+    // nothing about one kind of project: the text stays general
+    for word in ["game", "bird", "canvas", "score"] {
+        assert!(!p.to_lowercase().contains(word), "{} in the planner", word);
+    }
     // the expert tool's description names every expert, so the model can call one from another
     let sw = hurairah::settings::Switches::default();
     let defs = hurairah::tools::defs(&sw).dump();
