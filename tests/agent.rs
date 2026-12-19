@@ -798,3 +798,28 @@ fn the_programmer_alone_brings_the_planner() {
     let got = got.lock().unwrap();
     assert!(got[1].contains("planner on this request") && got[1].contains("The programmer expert's instructions"), "the planner's text is in the result");
 }
+
+// After its to-do list, outside a step, the model goes on to write the code in the same turn (seen on a real
+// model): the command is not run, the turn ends with the plan, and the steps then go one at a time.
+#[test]
+fn the_turn_that_writes_the_list_only_plans() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "unit one"}, {"text": "unit two"}]"#), done("tool_calls")]),
+            2 => sse(&[command_call(2, "echo writing everything > all.txt"), done("tool_calls")]),
+            3 => sse(&[content("The plan."), done("stop")]),
+            4 => sse(&[command_call(4, "echo unit one"), done("tool_calls")]),
+            _ => sse(&[content("Did the step."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\nmake the thing\n");
+    assert!(out.contains("command · not run: this turn only plans"), "{}", out);
+    assert!(out.contains("· step 1/2: unit one") && out.contains("· step 2/2: unit two"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("this turn only plans: write no code"), "the list's result tells the model");
+    // in the step, the command runs (its output goes back to the model)
+    assert!(got.iter().skip(4).any(|b| b.contains("unit one\\n") && b.contains("exit code 0")), "the step's command ran");
+}

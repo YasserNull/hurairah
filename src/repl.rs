@@ -976,6 +976,7 @@ pub struct Repl {
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
     planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
     plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
+    plan_only: bool,          // /steps: the to-do list was written outside a step: the rest of this turn only plans (no command runs) until the steps start
     drive: Option<Drive>,     // /steps: the step given to the model
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
@@ -1396,6 +1397,7 @@ impl Repl {
             todo_new: false,
             planner_used: false,
             plan_asked: false,
+            plan_only: false,
             drive: None,
             prompt_used: 0,
             last_req: None,
@@ -2160,6 +2162,7 @@ impl Repl {
         self.todo_new = false;
         self.planner_used = false;
         self.plan_asked = false;
+        self.plan_only = false;
         // a project with no index: an empty folder is set up from this request; files are learned first
         // (not for @learn, which is about the chat, not a request for work)
         if learn_ui::learn_mention(line).is_none() {
@@ -3607,6 +3610,7 @@ impl Repl {
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
+        self.plan_only = false;
         self.part_start(&text);
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
@@ -3898,9 +3902,15 @@ impl Repl {
                         for l in todo::lines(&items) {
                             out(&format!("{}\n", todo_line(&l, self.tty)));
                         }
-                        let res = todo::result(&items);
+                        let mut res = todo::result(&items);
                         self.todo = items;
                         self.todo_new = true;
+                        // the list written outside a step: this turn only plans; the code is written in the steps,
+                        // each its own turn (a model can go on writing everything at once after its list)
+                        if self.drive.is_none() && self.sw.steps && self.sw.todo {
+                            self.plan_only = true;
+                            res.push_str(&format!("\n{}", todo::PLAN_ONLY));
+                        }
                         self.add_result(&call, &res);
                     }
                     Err(e) => {
@@ -3908,6 +3918,10 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
+                "command" if self.plan_only && self.drive.is_none() => {
+                    self.tool_line("command · not run: this turn only plans, the steps come next");
+                    self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
+                }
                 "command" => {
                     let cmd = match call.arg("cmd") {
                         Some(c) if !c.trim().is_empty() => c,

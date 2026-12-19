@@ -50,6 +50,9 @@ pub fn result(items: &[Item]) -> String {
 
 // ---- /steps: the steps one at a time ----
 
+// what the model is told once its list is written outside a step, and when it runs a command after that
+pub const PLAN_ONLY: &str = "The to-do list is written, so this turn only plans: write no code and run no command now. End your answer with the plan; each step then comes to you as a turn of its own, where its one unit is written, checked and reviewed.";
+
 // the most turns one request's steps take (a list the model keeps growing stops here)
 pub const MAX_STEPS: usize = 40;
 
