@@ -14,7 +14,8 @@ fn j(s: &str) -> String {
     hurairah::json::Json::str(s).dump()
 }
 
-// advisor: the model's text for the questions request; the rewrite is always REWRITTEN
+// advisor: the model's text for the questions request (the questions expert names two areas first when it is
+// questions; anything else is its whole answer); the rewrite is always the same text
 fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -58,6 +59,11 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                     "Make a CLI tool in Rust; the user wants: my own words."
                 } else if body.contains("You are checking a prompt") {
                     if body.contains("more please") && body.contains("round 2 of") { "Q: Which style?\nA: plain\nB: fancy\n\nQ: Which language?\nA: Rust\nB: Go" } else { "ENOUGH" }
+                } else if body.contains("Turn the areas into questions") {
+                    questions
+                } else if questions.starts_with("Q:") {
+                    // the questions expert: the areas the questions are written for
+                    "AREA: language: which one it is written in\nAREA: users: who uses it"
                 } else {
                     questions
                 };
@@ -130,6 +136,7 @@ fn a_clear_prompt_goes_as_it_is_and_off_asks_nothing() {
     let (port, got) = fake("NONE");
     let out = run(port, "/advisor on\nwhat is 2+2\n");
     assert!(out.contains("the prompt is clear, sent as it is") && out.contains("ANSWERED"), "{}", out);
+    // only the questions expert was asked: no areas, so no questions request
     assert_eq!(got.lock().unwrap().iter().filter(|b| b.starts_with("ADVISOR")).count(), 1);
     // off (the default): the model is asked nothing but the chat
     let (port, got) = fake(QS);
@@ -159,10 +166,10 @@ fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
     let msgs = |v: &Json| v.get("messages").and_then(Json::as_arr).unwrap().to_vec();
     let mains: Vec<Json> = g.iter().filter(|b| !b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
     let advs: Vec<Json> = g.iter().filter(|b| b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
-    assert_eq!((mains.len(), advs.len()), (2, 6), "{:?}", g);
-    // the second prompt's three advisor requests (questions, is it enough, rewrite) and the main request after them
+    assert_eq!((mains.len(), advs.len()), (2, 8), "{:?}", g);
+    // the second prompt's four advisor requests (areas, questions, is it enough, rewrite) and the main request after them
     let main = msgs(&mains[1]);
-    for a in &advs[3..] {
+    for a in &advs[4..] {
         let am = msgs(a);
         assert_eq!(am.len(), main.len(), "the chat and one advisor message");
         assert_eq!(am[..am.len() - 1], main[..main.len() - 1], "the same chat before it");
@@ -192,4 +199,19 @@ fn answers_can_open_a_new_round_of_questions() {
     let rw = g.iter().find(|b| b.contains("Rewrite this prompt")).unwrap();
     assert!(rw.contains("Which style? -> fancy"), "{}", rw);
     assert_eq!(g.iter().filter(|b| b.contains("You are checking a prompt")).count(), 2);
+}
+
+// The questions expert names the areas first; the advisor then writes the questions for them on a request of
+// its own, and the user sees which areas it covered.
+#[test]
+fn the_questions_expert_names_the_areas_and_the_advisor_writes_their_questions() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a tool\na\na\ny\n");
+    assert!(out.contains("questions expert: 2 areas: language, users"), "{}", out);
+    assert!(out.contains("Which language? (1/2)") && out.contains("ANSWERED"), "{}", out);
+    let g = got.lock().unwrap();
+    let first = g.iter().find(|b| b.starts_with("ADVISOR")).unwrap();
+    assert!(first.contains("You are the questions expert") && first.contains("AREA: the area"), "{}", first);
+    let qs = g.iter().find(|b| b.contains("Turn the areas into questions")).unwrap();
+    assert!(qs.contains("- language: which one it is written in") && qs.contains("- users: who uses it") && qs.contains("make a tool"), "{}", qs);
 }

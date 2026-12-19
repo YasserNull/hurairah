@@ -6,6 +6,7 @@ use crate::advisor::{self, Question};
 
 pub(super) struct AdvisePending {
     pub original: String,
+    pub areas: Vec<String>,     // the areas the questions expert named, every round so far
     pub qs: Vec<Question>,
     pub idx: usize,
     pub answers: Vec<(String, String)>,
@@ -55,23 +56,60 @@ impl Repl {
     }
 
     pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
-        out(&format!("{}advisor · reading your prompt{}\n", self.c(DIM), self.c(RESET)));
+        out(&format!("{}advisor · reading your prompt with the questions expert{}\n", self.c(DIM), self.c(RESET)));
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let index = if self.sw.skills { Some(crate::skills::index(self.project_root().as_deref())) } else { None };
-        let msgs = advisor::questions_request(line, None, &offered, index.as_deref()); // the chat is there before it
-        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, fixed: None };
+        let msgs = advisor::areas_request(line, None, &offered, index.as_deref()); // the chat is there before it
+        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
-            let res = r.map(|t| (advisor::parse_questions(&t), advisor::parse_experts(&t, &names), advisor::parse_skills(&t)));
-            if let Ok((q, ex, sk)) = &res {
-                p.qs = q.clone();
-                p.experts = ex.clone();
-                p.skills = sk.clone();
+            let res = r.map(|t| {
+                p.experts = advisor::parse_experts(&t, &names);
+                p.skills = advisor::parse_skills(&t);
+                advisor::parse_areas(&t)
+            });
+            let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
+        })
+    }
+
+    // the questions expert answered: no areas (a clear prompt, or a round that is enough), or areas the advisor
+    // now turns into questions with options, on a request of its own
+    pub(super) fn advise_areas(&mut self, l: Learning, mut p: AdvisePending, res: Result<Vec<String>, String>, tx: &Sender<Ev>) -> Step {
+        let (d, r) = (self.c(DIM), self.c(RESET));
+        let areas = match res {
+            Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                return Step::Idle;
             }
-            let res = res.map(|_| ());
-            let _ = tx.send(Ev::AdviseQs(Box::new(p), res.map(|_| ())));
+            Err(e) if p.round > 1 => {
+                out(&format!("{}advisor: round {} failed ({}), the prompt is written from the answers so far{}\n", d, p.round, cut(&e, 80), r));
+                return self.advise_rewrite(p, tx);
+            }
+            Err(e) => return self.advise_qs(l, p, Err(e), tx),
+            Ok(a) => a,
+        };
+        if areas.is_empty() {
+            if p.round > 1 {
+                out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
+                return self.advise_rewrite(p, tx);
+            }
+            return self.advise_qs(l, p, Ok(()), tx);
+        }
+        let short: Vec<String> = areas.iter().map(|a| a.split(':').next().unwrap_or(a).trim().to_string()).collect();
+        out(&format!("{}advisor · questions expert: {} area{}: {}{}\n", d, areas.len(), if areas.len() == 1 { "" } else { "s" }, short.join(", "), r));
+        out(&format!("{}advisor · writing the questions{}\n", d, r));
+        let msgs = advisor::area_questions_request(&p.original, &areas, &p.answers);
+        p.areas.extend(areas);
+        let tx = tx.clone();
+        self.advise_thread(msgs, move |r| {
+            let mut p = p;
+            let res = r.map(|t| {
+                let got = advisor::new_questions(&p.qs, advisor::parse_questions(&t));
+                p.qs.extend(got);
+            });
+            let _ = tx.send(Ev::AdviseQs(Box::new(p), res));
         })
     }
 

@@ -23,12 +23,12 @@ fn questions_are_read_in_the_form_and_bad_ones_dropped() {
 
 #[test]
 fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
-    let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a")), &[], None));
+    let r = format!("{:?}", areas_request("make a tool", Some(("earlier q", "earlier a")), &[], None));
     assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
     // greetings get no questions, and no count is fixed for the model
-    assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("Every point that is open and would change the result is its own question") && r.contains("every real, different answer"), "{}", r);
+    assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("AREA: the area's short name") && r.contains("Do not stop because the list is getting long"), "{}", r);
     assert!(!r.contains("at most"), "{}", r);
-    assert!(!format!("{:?}", questions_request("x", None, &[], None)).contains("The chat so far"));
+    assert!(!format!("{:?}", areas_request("x", None, &[], None)).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
     assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
     // with /experts off no expert is offered
@@ -95,9 +95,9 @@ fn only_known_experts_stay_in_the_new_prompt() {
 #[test]
 fn the_advisor_picks_experts_even_with_no_questions() {
     let ex = [("programmer", "code"), ("planner", "plans"), ("skills", "skills")];
-    let r = format!("{:?}", questions_request("make a tool", None, &ex, None));
+    let r = format!("{:?}", areas_request("make a tool", None, &ex, None));
     assert!(r.contains("EXPERTS: none") && r.contains("planner: for every request to make") && r.contains("- programmer: code"), "{}", r);
-    assert!(!format!("{:?}", questions_request("make a tool", None, &[], None)).contains("EXPERTS"));
+    assert!(!format!("{:?}", areas_request("make a tool", None, &[], None)).contains("EXPERTS"));
     let names = ["programmer", "planner", "skills"];
     let t = "EXPERTS: planner, programmer, designer\nNONE";
     assert_eq!(parse_experts(t, &names), vec!["planner", "programmer"]);
@@ -114,10 +114,10 @@ fn the_advisor_picks_experts_even_with_no_questions() {
 
 #[test]
 fn the_advisor_names_the_skills_the_work_needs() {
-    let r = format!("{:?}", questions_request("make a tool", None, &[], Some("- shell-scripts: writing sh\n")));
+    let r = format!("{:?}", areas_request("make a tool", None, &[], Some("- shell-scripts: writing sh\n")));
     assert!(r.contains("SKILLS: none") && r.contains("- shell-scripts: writing sh") && r.contains("not from a fixed list"), "{}", r);
-    assert!(format!("{:?}", questions_request("x", None, &[], Some(""))).contains("(none)"));
-    assert!(!format!("{:?}", questions_request("x", None, &[], None)).contains("SKILLS"));
+    assert!(format!("{:?}", areas_request("x", None, &[], Some(""))).contains("(none)"));
+    assert!(!format!("{:?}", areas_request("x", None, &[], None)).contains("SKILLS"));
     let t = "EXPERTS: planner\nSKILLS: area-one, Area-Two, bad name!, area-one\nNONE";
     assert_eq!(parse_skills(t), vec!["area-one", "area-two", "bad"]);
     assert!(parse_skills("SKILLS: none\nNONE").is_empty());
@@ -138,6 +138,21 @@ fn a_later_round_asks_only_what_is_new() {
     assert_eq!(new.len(), 1);
     assert_eq!(new[0].text, "Which shell?");
     // the first round works out the field first
-    let r = format!("{:?}", questions_request("make a tool", None, &[], None));
-    assert!(r.contains("Work out which field it belongs to") && r.contains("not from a fixed list"), "{}", r);
+    let r = format!("{:?}", areas_request("make a tool", None, &[], None));
+    assert!(r.contains("which field it belongs to") && r.contains("not from a fixed list"), "{}", r);
+}
+
+#[test]
+fn the_areas_are_read_and_turned_into_a_questions_request() {
+    let t = "EXPERTS: planner\nAREA: layout: where each part lives\n**AREA:** libraries: which ones\narea: layout: where each part lives\nAREA:\nnot an area";
+    assert_eq!(parse_areas(t), vec!["layout: where each part lives", "libraries: which ones"]);
+    assert!(parse_areas("NONE").is_empty());
+    let many: String = (0..30).map(|i| format!("AREA: a{}: x\n", i)).collect();
+    assert_eq!(parse_areas(&many).len(), MAX_AREAS);
+    // the advisor's request holds the message and every area; a later one also what was asked and answered
+    let areas = vec!["layout: where each part lives".to_string()];
+    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[]));
+    assert!(r.contains("make a tool") && r.contains("- layout: where each part lives") && r.contains("Q: the question") && !r.contains("Asked already"), "{}", r);
+    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())]));
+    assert!(r.contains("Asked already") && r.contains("Which OS? -> Linux") && r.contains("never ask one of these again"), "{}", r);
 }

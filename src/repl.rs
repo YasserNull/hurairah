@@ -735,6 +735,7 @@ enum Ev {
     TopicSay(String),                  // a topic being learned: what it is doing now
     TopicAsk(String, bool, Sender<bool>), // a topic's question to the user (with its default); the answer goes back
     TopicEnd(Box<TopicDone>),
+    AdviseAreas(Box<AdvisePending>, Result<Vec<String>, String>), // /advisor: the areas the questions expert named
     AdviseQs(Box<AdvisePending>, Result<(), String>), // /advisor: the questions are in the pending
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
 }
@@ -2030,6 +2031,11 @@ impl Repl {
                 Ev::LearnKind(p, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.kind_done(l, *p, res, &tx));
+                    }
+                }
+                Ev::AdviseAreas(p, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.advise_areas(l, *p, res, &tx));
                     }
                 }
                 Ev::AdviseQs(p, res) => {

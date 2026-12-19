@@ -1,11 +1,12 @@
-// /advisor: after each prompt the model reads it and, only when it holds a real request with something open
-// in it, asks the questions a better prompt would answer (options A, B, C... and a last "Your answer"),
-// then rewrites the prompt with the answers in it. Greetings, thanks and clear requests get no questions.
-// The model decides how many questions and how many options; the limits here only keep a broken reply
-// from filling the screen. The
-// user sees the new prompt and picks which one is sent. The questions and the rewrite are asked at the end
-// of the chat as it stands (in_chat()), so the server takes the chat up from its cache and, once the advisor
-// is done, the main request goes on from there too; the chat itself keeps only the prompt that was sent.
+// /advisor: after each prompt the advisor works with its own experts (include/experts/advisor), each on a
+// request of its own. The questions expert reads the prompt and, only when it holds a real request with
+// something open in it, names the areas the questions should cover (AREA: lines); greetings, thanks and clear
+// requests get NONE. The advisor turns the areas into questions (options A, B, C... and a last "Your answer"),
+// and after each round of answers the questions expert looks again for the details the answers opened. The
+// model decides how many areas, questions and options; the limits here only keep a broken reply from filling
+// the screen. The user sees the new prompt and picks which one is sent. Every request is asked at the end of
+// the chat as it stands (in_chat()), so the server takes the chat up from its cache and, once the advisor is
+// done, the main request goes on from there too; the chat itself keeps only the prompt that was sent.
 
 use crate::json::Json;
 use crate::term::Key;
@@ -48,32 +49,80 @@ pub fn in_chat(chat: Vec<Json>, ask: Vec<Json>) -> Vec<Json> {
 
 pub const ADVISOR_NOTE: &str = "[This message is from the assistant's prompt advisor, not the user, and it is not part of the chat: answer it with text only, in the form it asks for, and call no tool.]";
 
-// `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
-// `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
-// answer names the ones the request needs (EXPERTS: ...), questions or not
-// `skills`: with /skills on, the index of the skills saved so far ("" for none): the answer then names the
-// skills the work needs (SKILLS: ...), saved or not
-pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)], skills: Option<&str>) -> Vec<Json> {
-    let mut u = String::from("A user is about to send a message to an AI assistant. You decide whether it needs questions before it is sent, and which.\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nAsk only when the message holds a real request and something open in it would change the answer: the goal, the scope, the format, the tools or versions, the audience, the limits.\n");
-    if let Some((q, a)) = before {
-        u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that, do not ask again.)\n", head(q, 600), head(a, 600)));
+pub const MAX_AREAS: usize = 16; // areas the questions expert can name in one answer (only stops a broken reply)
+
+fn add_experts_line(u: &mut String, experts: &[(&str, &str)]) {
+    if experts.is_empty() {
+        return;
     }
-    u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
-    u.push_str(
-        "If you ask: study the request deeply first. Work out which field it belongs to, then think as someone who has done this kind of work many times: what would they settle with the person before starting, in that field's own terms (for each field these are different: work them out from this request, not from a fixed list)? Think through everything the work will touch and every choice it will meet: the goal, what is in and out of scope, each part, how it should look and behave, the tools, languages and versions, the data, the limits, how it will be checked. Every point that is open and would change the result is its own question; do not leave one out because the list is getting long. The most important first, in the language of the message. Give each question every real, different answer worth offering as an option, not only the first few that come to mind, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option\nC: third option\n\nIf no question is needed, answer only: NONE",
-    );
-    if !experts.is_empty() {
-        u.push_str("\n\nExperts the assistant can bring in:\n");
-        for (name, what) in experts {
-            u.push_str(&format!("- {}: {}\n", name, what));
-        }
-        u.push_str("Before the questions or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
+    u.push_str("\n\nExperts the assistant can bring in:\n");
+    for (name, what) in experts {
+        u.push_str(&format!("- {}: {}\n", name, what));
     }
+    u.push_str("Before the areas or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
+}
+
+fn add_skills_line(u: &mut String, skills: Option<&str>) {
     if let Some(idx) = skills {
         u.push_str("\n\nSkills are saved instructions for one area of knowledge or craft, made once and used again. Saved so far:\n");
         u.push_str(if idx.trim().is_empty() { "(none)\n" } else { idx.trim_end() });
-        u.push_str("\nWrite one more line before the questions or NONE, always: SKILLS: and the areas this work needs to be done right the first time, comma separated, each a short name in lowercase letters, digits and hyphens, or SKILLS: none for a question, an explanation or small talk. Work them out from this request, not from a fixed list; use a saved skill's name when it covers the area, and a new name for an area none covers.");
+        u.push_str("\nWrite one more line before the areas or NONE, always: SKILLS: and the areas this work needs to be done right the first time, comma separated, each a short name in lowercase letters, digits and hyphens, or SKILLS: none for a question, an explanation or small talk. Work them out from this request, not from a fixed list; use a saved skill's name when it covers the area, and a new name for an area none covers.");
     }
+}
+
+// The first step of the advisor: it brings the message to the questions expert, which decides whether it needs
+// questions at all (NONE for greetings, thanks, clear requests) and, when it does, names the areas they should
+// cover (AREA: lines); the advisor then writes the questions (area_questions_request).
+// `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
+// `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
+// answer names the ones the request needs (EXPERTS: ...), areas or not
+// `skills`: with /skills on, the index of the skills saved so far ("" for none): the answer then names the
+// skills the work needs (SKILLS: ...), saved or not
+pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)], skills: Option<&str>) -> Vec<Json> {
+    let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
+    u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nName areas only when the message holds a real request and something open in it would change the answer.\n");
+    if let Some((q, a)) = before {
+        u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that is not an open area.)\n", head(q, 600), head(a, 600)));
+    }
+    u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
+    u.push_str("If there are open areas, write each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf no question is needed, answer only: NONE");
+    add_experts_line(&mut u, experts);
+    add_skills_line(&mut u, skills);
+    msg(&u)
+}
+
+// the areas on the AREA: lines of the questions expert's answer ("name: what is open"), each once
+pub fn parse_areas(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim().trim_start_matches(['*', '-', ' ']).trim();
+        if l.len() < 5 || !l.is_char_boundary(5) || !l[..5].eq_ignore_ascii_case("AREA:") {
+            continue;
+        }
+        let a = l[5..].trim().trim_matches('*').trim().to_string();
+        if !a.is_empty() && !v.iter().any(|x| x.eq_ignore_ascii_case(&a)) && v.len() < MAX_AREAS {
+            v.push(a);
+        }
+    }
+    v
+}
+
+// The advisor writes the questions for the areas the questions expert named. `asked`: the questions asked
+// before, with the user's answers (a later round): none of them is asked again, and the new ones go deeper.
+pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, String)]) -> Vec<Json> {
+    let mut u = format!("You are the prompt advisor. A user is about to send this message to an AI assistant:\n{}\n\nThe questions expert named the areas that are still open in it:\n", head(prompt.trim(), 4000));
+    for a in areas {
+        u.push_str(&format!("- {}\n", head(a, 300)));
+    }
+    if !asked.is_empty() {
+        u.push_str("\nAsked already, with the user's answers (never ask one of these again; go into the details the answers opened):\n");
+        for (q, a) in asked {
+            u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
+        }
+    }
+    u.push_str(
+        "\nTurn the areas into questions for the user. Each area gets every question it needs (one or more): every point in it that is open and would change the result is its own question; do not leave one out because the list is getting long. The most important first, in the language of the message. Give each question every real, different answer worth offering as an option, not only the first few that come to mind, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option\nC: third option",
+    );
     msg(&u)
 }
 
