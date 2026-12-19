@@ -87,6 +87,7 @@ mod tests {
         }
         assert!(ADVISOR_QUESTIONS.contains("not from a fixed list") && ADVISOR_SKILLS.contains("global"));
         // the foundation (what it is built with, how it is laid out, where it runs) before looks
+        assert!(ADVISOR_SKILLS.contains("never the thing this request builds"));
         assert!(ADVISOR_QUESTIONS.contains("The foundation comes first") && ADVISOR_QUESTIONS.contains("libraries") && ADVISOR_QUESTIONS.contains("how it is laid out"));
         // the chat's model is not offered them
         for n in ["questions", "prompt"] {
