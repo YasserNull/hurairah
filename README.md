@@ -98,10 +98,13 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/advisor on|off`: off by default. On, after each prompt you write the advisor works through its own experts
   (`include/experts/advisor`), each on a request of its own at the end of the chat, so the server reads only the
   advisor's message and the chat's cache stays:
-  1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions;
-     for a real request it works out the request's field and names the areas that are still open in it, the way
-     someone who has done this work many times would (`advisor · questions expert: 4 areas: ...`; nothing is
-     listed per topic).
+  1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions.
+     For a real request the questions go in two layers, each a request of its own to the questions expert, in
+     this order: the builder's layer (how it is made: languages, libraries, frameworks, versions, the project's
+     layout and parts, front end and back end, where it runs, its data, how it is tested; in another field the
+     same idea in that field's terms), then the user's layer (what it does, its features and ideas, how it looks
+     and is used), which is asked knowing the first layer's answers
+     (`advisor · questions expert · builder's layer: 4 areas: ...`; nothing is listed per topic).
   2. The advisor turns those areas into questions with options. The model decides how many questions and how
      many options each has, by the question (two, many, or combinations of options that fit together; an open
      question, like a name, has none). No option bundles two features: something the work may or may not
