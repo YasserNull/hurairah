@@ -135,7 +135,7 @@ fn the_skills_expert_names_the_skills_and_where_new_ones_go() {
 
 #[test]
 fn a_later_round_asks_only_what_is_new() {
-    let r = format!("{:?}", more_areas_request("make a tool", &["system: which OS".to_string()], &[("Which OS?".into(), "Linux".into())], 2));
+    let r = format!("{:?}", more_areas_request("make a tool", &["system: which OS".to_string()], &[("Which OS?".into(), "Linux".into())], 2, &[]));
     assert!(r.contains("round 2 of at most 3") && r.contains("- system: which OS") && r.contains("Which OS? -> Linux") && r.contains("answer only: ENOUGH") && r.contains("never one the answers already settle") && r.contains("You are the questions expert"), "{}", r);
     assert!(parse_questions("ENOUGH").is_empty());
     let asked = vec![Question { text: "Which OS?".into(), options: vec![], recommended: None }];
@@ -157,13 +157,13 @@ fn the_areas_are_read_and_turned_into_a_questions_request() {
     assert_eq!(parse_areas(&many).len(), MAX_AREAS);
     // the advisor's request holds the message and every area; a later one also what was asked and answered
     let areas = vec!["layout: where each part lives".to_string()];
-    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[]));
+    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[], &[]));
     assert!(r.contains("make a tool") && r.contains("- layout: where each part lives") && r.contains("Q: the question") && !r.contains("Asked already"), "{}", r);
     // no count of options is shown or implied: it follows the question, combinations included
     assert!(r.contains("The number of options follows the question") && r.contains("combinations") && !r.contains("C: third option"), "{}", r);
     // an optional feature is its own yes/no question, never bundled into an option
     assert!(r.contains("Never put two features, parts or extras together in one option") && r.contains("one per feature, with exactly two options, yes and no"), "{}", r);
-    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())]));
+    let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())], &[]));
     assert!(r.contains("Asked already") && r.contains("Which OS? -> Linux") && r.contains("never ask one of these again"), "{}", r);
 }
 
@@ -179,7 +179,7 @@ fn the_recommended_option_is_marked_read_and_taken_by_an_empty_line() {
     assert_eq!(answer_of(&qs[2], ""), "");
     // a word that only looks like it stays
     assert_eq!(parse_questions("Q: x\nA: not recommended here")[0].options, vec!["not recommended here"]);
-    let r = format!("{:?}", area_questions_request("make a tool", &["a: b".to_string()], &[]));
+    let r = format!("{:?}", area_questions_request("make a tool", &["a: b".to_string()], &[], &[]));
     assert!(r.contains("end that option with (Recommended)") && r.contains("at most one per question"), "{}", r);
 }
 
@@ -199,8 +199,24 @@ fn a_rewrite_without_the_answers_is_caught_and_the_answers_kept() {
 fn the_layers_have_their_own_requests_and_none_is_told_apart() {
     let r = format!("{:?}", areas_request("make a page in html", None, &[]));
     assert!(r.contains("builder's layer") && r.contains("naming a format or a platform does not settle the languages, libraries or layout") && r.contains("LAYER: none") && r.contains("answer only: NONE"), "{}", r);
-    let r = format!("{:?}", use_areas_request("make a page", &[("Which language?".into(), "JavaScript".into())]));
+    let r = format!("{:?}", use_areas_request("make a page", &[("Which language?".into(), "JavaScript".into())], &[]));
     assert!(r.contains("areas of the user's layer") && r.contains("Which language? -> JavaScript") && !r.contains("answer only: NONE"), "{}", r);
     assert!(says_none("NONE") && says_none("EXPERTS: none\nNONE") && says_none("**NONE**"));
     assert!(!says_none("LAYER: none") && !says_none("AREA: a: b") && !says_none("NONE\nAREA: a: b"));
+}
+
+#[test]
+fn what_the_message_settles_is_never_asked_again_and_what_goes_with_it_is() {
+    let r = format!("{:?}", areas_request("make a page in a markup language", None, &[]));
+    assert!(r.contains("SETTLED: one thing the message already fixes") && r.contains("WITH: the short name of something that must be chosen together") && r.contains("settling one part leaves the parts that go with it open"), "{}", r);
+    let t = "EXPERTS: planner\nSETTLED: the markup language named\nSETTLED: none\nWITH: styling: which styling language goes with it\nAREA: layout: files and folders\nWITH: none";
+    assert_eq!(parse_settled(t), vec!["the markup language named"]);
+    // a WITH line is an area, first
+    assert_eq!(parse_areas(t), vec!["styling: which styling language goes with it", "layout: files and folders"]);
+    let settled = vec!["the markup language named".to_string()];
+    let r = format!("{:?}", area_questions_request("x", &["layout: files".to_string()], &[], &settled));
+    assert!(r.contains("Already settled by the message itself") && r.contains("- the markup language named") && r.contains("never offer an option that puts something else in their place"), "{}", r);
+    assert!(!format!("{:?}", area_questions_request("x", &[], &[], &[])).contains("Already settled"));
+    assert!(format!("{:?}", use_areas_request("x", &[], &settled)).contains("- the markup language named"));
+    assert!(format!("{:?}", more_areas_request("x", &[], &[], 2, &settled)).contains("- the markup language named"));
 }

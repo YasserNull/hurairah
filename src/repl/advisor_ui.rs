@@ -17,6 +17,7 @@ pub(super) struct AdvisePending {
     pub round: usize,           // the round of questions being asked (1, 2... advisor::MAX_ROUNDS)
     pub layer: usize,           // round 1 goes in two layers: 1 the builder's (how it is made), 2 the user's (what it does, how it looks)
     pub clear: bool,            // the questions expert said NONE: no question at all
+    pub settled: Vec<String>,   // what the message itself already fixes: never asked again
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
@@ -58,13 +59,14 @@ impl Repl {
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let msgs = advisor::areas_request(line, None, &offered); // the chat is there before it
-        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, layer: 1, clear: false, fixed: None };
+        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, layer: 1, clear: false, settled: vec![], fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
             let res = r.map(|t| {
                 p.experts = advisor::parse_experts(&t, &names);
                 p.clear = advisor::says_none(&t);
+                p.settled = advisor::parse_settled(&t);
                 advisor::parse_areas(&t)
             });
             let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
@@ -96,6 +98,9 @@ impl Repl {
             Err(_) => return self.advise_qs(l, p, Ok(()), tx),
             Ok(a) => a,
         };
+        if p.round == 1 && p.layer == 1 && !p.settled.is_empty() {
+            out(&format!("{}advisor · settled by your message (not asked again): {}{}\n", d, p.settled.join(", "), r));
+        }
         if areas.is_empty() {
             if p.clear {
                 return self.advise_qs(l, p, Ok(()), tx);
@@ -110,7 +115,7 @@ impl Repl {
         let short: Vec<String> = areas.iter().map(|a| a.split(':').next().unwrap_or(a).trim().to_string()).collect();
         out(&format!("{}advisor · questions expert · {}: {} area{}: {}{}\n", d, Self::layer_name(&p), areas.len(), if areas.len() == 1 { "" } else { "s" }, short.join(", "), r));
         out(&format!("{}advisor · writing the questions{}\n", d, r));
-        let msgs = advisor::area_questions_request(&p.original, &areas, &p.answers);
+        let msgs = advisor::area_questions_request(&p.original, &areas, &p.answers, &p.settled);
         p.areas.extend(areas);
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
@@ -203,7 +208,7 @@ impl Repl {
         if p.round == 1 && p.layer == 1 {
             p.layer = 2;
             out(&format!("{}advisor · questions expert: the user's layer (what it does, how it looks and is used){}\n", d, r));
-            let msgs = advisor::use_areas_request(&p.original, &p.answers);
+            let msgs = advisor::use_areas_request(&p.original, &p.answers, &p.settled);
             let tx = tx.clone();
             return self.advise_thread(msgs, move |res| {
                 let res = res.map(|t| advisor::parse_areas(&t));
@@ -217,7 +222,7 @@ impl Repl {
         if p.round < advisor::MAX_ROUNDS {
             p.round += 1;
             out(&format!("{}advisor · questions expert: is the prompt enough now? (round {} of at most {}){}\n", d, p.round, advisor::MAX_ROUNDS, r));
-            let msgs = advisor::more_areas_request(&p.original, &p.areas, &p.answers, p.round);
+            let msgs = advisor::more_areas_request(&p.original, &p.areas, &p.answers, p.round, &p.settled);
             let tx = tx.clone();
             return self.advise_thread(msgs, move |res| {
                 let res = res.map(|t| advisor::parse_areas(&t));

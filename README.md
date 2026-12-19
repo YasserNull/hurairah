@@ -104,7 +104,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
      layout and parts, front end and back end, where it runs, its data, how it is tested; in another field the
      same idea in that field's terms), then the user's layer (what it does, its features and ideas, how it looks
      and is used), which is asked knowing the first layer's answers
-     (`advisor · questions expert · builder's layer: 4 areas: ...`; nothing is listed per topic).
+     (`advisor · questions expert · builder's layer: 4 areas: ...`; nothing is listed per topic). The builder's
+     layer first writes down what your message already settles (`settled by your message (not asked again): ...`):
+     every later request is told never to ask it again or offer something in its place, and what has to be
+     chosen together with a settled thing (the languages, libraries or tools that go with it) becomes an area.
   2. The advisor turns those areas into questions with options. The model decides how many questions and how
      many options each has, by the question (two, many, or combinations of options that fit together; an open
      question, like a name, has none). No option bundles two features: something the work may or may not

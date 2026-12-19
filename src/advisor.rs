@@ -102,18 +102,19 @@ pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&st
         u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that is not an open area.)\n", head(q, 600), head(a, 600)));
     }
     u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
-    u.push_str("If there are open areas in the builder's layer, write each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf the message needs questions but nothing in the builder's layer is open, answer only: LAYER: none\nIf no question is needed at all, answer only: NONE");
+    u.push_str("Unless no question is needed, start with what the message already settles, then what goes with it, then the open areas, each on its own line in exactly these forms, in the language of the message, and nothing else:\nSETTLED: one thing the message already fixes (a language, a format, a platform, a tool, a limit), in its own words: never asked again\nWITH: the short name of something that must be chosen together with a settled thing to build the result (the other languages or formats that work with it, its libraries, frameworks, tools, versions): what is open in it\nAREA: the area's short name: what is open in it for this request\nEvery settled thing that needs others to make a whole gets its WITH lines: settling one part leaves the parts that go with it open.\n\nIf the message needs questions but nothing in the builder's layer is open, answer only: LAYER: none\nIf no question is needed at all, answer only: NONE");
     add_experts_line(&mut u, experts);
     msg(&u)
 }
 
 // The second layer, once the builder's layer is answered (or had nothing open): the questions expert names
 // the areas of the user's layer, fitted to the answers so far.
-pub fn use_areas_request(prompt: &str, answers: &[(String, String)]) -> Vec<Json> {
+pub fn use_areas_request(prompt: &str, answers: &[(String, String)], settled: &[String]) -> Vec<Json> {
     let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
     u.push_str("\n\n");
     u.push_str(crate::experts::LAYER_USE.trim_end());
     u.push_str(&format!("\n\nThe message:\n{}\n", head(prompt.trim(), 4000)));
+    add_settled(&mut u, settled);
     if !answers.is_empty() {
         u.push_str("\nThe builder's layer, asked and answered:\n");
         for (q, a) in answers {
@@ -135,29 +136,61 @@ pub fn says_none(text: &str) -> bool {
     rest.len() == 1 && rest[0].trim_end_matches('.').eq_ignore_ascii_case("NONE")
 }
 
-// the areas on the AREA: lines of the questions expert's answer ("name: what is open"), each once
+// the areas on the AREA: lines of the questions expert's answer ("name: what is open"), each once; a WITH:
+// line (what must be chosen with a settled thing) is an area too, and comes first
 pub fn parse_areas(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for tag in ["WITH:", "AREA:"] {
+        let n = tag.len();
+        for line in text.lines() {
+            let l = line.trim().trim_start_matches(['*', '-', ' ']).trim();
+            if l.len() < n || !l.is_char_boundary(n) || !l[..n].eq_ignore_ascii_case(tag) {
+                continue;
+            }
+            let a = l[n..].trim().trim_matches('*').trim().to_string();
+            if !a.is_empty() && !a.eq_ignore_ascii_case("none") && !v.iter().any(|x| x.eq_ignore_ascii_case(&a)) && v.len() < MAX_AREAS {
+                v.push(a);
+            }
+        }
+    }
+    v
+}
+
+// what the message already settles, from the SETTLED: lines: never asked again, and every later request is
+// told so (a question that offers something else in its place would ask again what the user already said)
+pub fn parse_settled(text: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for line in text.lines() {
         let l = line.trim().trim_start_matches(['*', '-', ' ']).trim();
-        if l.len() < 5 || !l.is_char_boundary(5) || !l[..5].eq_ignore_ascii_case("AREA:") {
+        if l.len() < 8 || !l.is_char_boundary(8) || !l[..8].eq_ignore_ascii_case("SETTLED:") {
             continue;
         }
-        let a = l[5..].trim().trim_matches('*').trim().to_string();
-        if !a.is_empty() && !v.iter().any(|x| x.eq_ignore_ascii_case(&a)) && v.len() < MAX_AREAS {
+        let a = l[8..].trim().trim_matches('*').trim().to_string();
+        if !a.is_empty() && !a.eq_ignore_ascii_case("none") && !v.iter().any(|x| x.eq_ignore_ascii_case(&a)) && v.len() < MAX_AREAS {
             v.push(a);
         }
     }
     v
 }
 
+fn add_settled(u: &mut String, settled: &[String]) {
+    if settled.is_empty() {
+        return;
+    }
+    u.push_str("\nAlready settled by the message itself (never ask about these again, and never offer an option that puts something else in their place):\n");
+    for t in settled {
+        u.push_str(&format!("- {}\n", head(t, 300)));
+    }
+}
+
 // The advisor writes the questions for the areas the questions expert named. `asked`: the questions asked
 // before, with the user's answers (a later round): none of them is asked again, and the new ones go deeper.
-pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, String)]) -> Vec<Json> {
+pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, String)], settled: &[String]) -> Vec<Json> {
     let mut u = format!("You are the prompt advisor. A user is about to send this message to an AI assistant:\n{}\n\nThe questions expert named the areas that are still open in it:\n", head(prompt.trim(), 4000));
     for a in areas {
         u.push_str(&format!("- {}\n", head(a, 300)));
     }
+    add_settled(&mut u, settled);
     if !asked.is_empty() {
         u.push_str("\nAsked already, with the user's answers (never ask one of these again; go into the details the answers opened):\n");
         for (q, a) in asked {
@@ -175,12 +208,13 @@ pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, 
 // request's field, and names only the detail areas the answers opened or that are still open, or answers
 // ENOUGH. The advisor then writes their questions with every earlier answer kept (area_questions_request).
 // `round` is the round about to be asked (2 or more).
-pub fn more_areas_request(prompt: &str, areas: &[String], answers: &[(String, String)], round: usize) -> Vec<Json> {
+pub fn more_areas_request(prompt: &str, areas: &[String], answers: &[(String, String)], round: usize, settled: &[String]) -> Vec<Json> {
     let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
     u.push_str(&format!("\n\nThis is round {} of at most {} of questions.\n\nThe message:\n{}\n\nThe areas covered so far:\n", round, MAX_ROUNDS, head(prompt.trim(), 4000)));
     for a in areas {
         u.push_str(&format!("- {}\n", head(a, 300)));
     }
+    add_settled(&mut u, settled);
     u.push_str("\nThe questions asked so far, with the user's answers:\n");
     for (q, a) in answers {
         u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));

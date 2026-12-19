@@ -73,6 +73,8 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                     "Q: Which style?\nA: plain\nB: fancy\n\nQ: Which language?\nA: Rust\nB: Go"
                 } else if body.contains("Turn the areas into questions") {
                     questions
+                } else if questions.starts_with("Q:") && body.contains("settled tool") {
+                    "SETTLED: the tool kind named\nWITH: language: which language goes with it\nAREA: users: who uses it"
                 } else if questions.starts_with("Q:") {
                     // the questions expert: the areas the questions are written for
                     "AREA: language: which one it is written in\nAREA: users: who uses it"
@@ -297,4 +299,19 @@ fn the_builders_layer_is_asked_before_the_users_layer() {
     assert!(second.contains("Which language? -> Rust") && second.contains("Who uses it? -> only me"), "the user's layer knows the first answers");
     let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
     assert!(rw.contains("Which colors? -> light"), "the recommended answer was taken by the empty line");
+}
+
+// What the message already settles is shown, never asked again (every later request is told), and what must
+// be chosen with it becomes an area of its own
+#[test]
+fn what_the_message_settles_is_shown_and_passed_on() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a settled tool\na\na\ny\n");
+    assert!(out.contains("settled by your message (not asked again): the tool kind named"), "{}", out);
+    assert!(out.contains("builder's layer: 2 areas: language, users"), "{}", out);
+    let g = got.lock().unwrap();
+    let qs = g.iter().find(|b| b.contains("Turn the areas into questions")).unwrap();
+    assert!(qs.contains("Already settled by the message itself") && qs.contains("- the tool kind named") && qs.contains("- language: which language goes with it"), "settled not passed to the questions");
+    let user = g.iter().find(|b| b.contains("areas of the user's layer")).unwrap();
+    assert!(user.contains("- the tool kind named"), "settled not passed to the user's layer");
 }
