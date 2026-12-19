@@ -652,3 +652,17 @@ fn a_repeat_the_server_caught_is_named_on_screen() {
     assert!(out.contains("repeat caught by the server · text in the answer: went back to where the repeat began"), "{}", out);
     assert!(out.contains("the details of each repeat go to"), "{}", out);
 }
+
+
+#[test]
+fn a_repeat_the_engine_caught_is_named_on_screen() {
+    let (port, _got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let last = r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"strata_repeat":[{"guard":"engine","kind":"thinking","at":300,"repeated":"same thought","action":"went back 40 tokens, to before the loop, and barred the token that began it there","period":20,"semantic":false}]}"#;
+        sse(&[content("An answer."), last.to_string()])
+    }));
+    let out = run(port, "/steps off\nhi\n");
+    assert!(out.contains("repeat caught by the server · text in the thinking (engine): went back 40 tokens"), "{}", out);
+}

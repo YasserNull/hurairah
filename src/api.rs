@@ -42,7 +42,7 @@ pub struct Stats {
 }
 
 // One repeat the server's guards caught: which guard (exact: the same tokens again; idea: the same passages again
-// in the thinking), where (thinking, answer, tool call), at which output token, one copy of what was repeated,
+// in the thinking; engine: the engine's own loop guard, semantic when its output rows found it), where (thinking, answer, tool call), at which output token, one copy of what was repeated,
 // what was done, and for an exact repeat its length in tokens and the token that was changed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ServerRepeat {
@@ -53,6 +53,7 @@ pub struct ServerRepeat {
     pub action: String,
     pub period: Option<u64>,
     pub banned: Option<String>,
+    pub semantic: bool,
 }
 
 impl ServerRepeat {
@@ -64,10 +65,11 @@ impl ServerRepeat {
             "tool call" => "a tool call",
             k => k,
         };
-        if self.guard == "idea" {
-            format!("idea in {}", place)
-        } else {
-            format!("text in {}", place)
+        match (self.guard.as_str(), self.semantic) {
+            ("idea", _) => format!("idea in {}", place),
+            ("engine", true) => format!("idea in {} (engine)", place),
+            ("engine", false) => format!("text in {} (engine)", place),
+            _ => format!("text in {}", place),
         }
     }
 }
@@ -338,6 +340,7 @@ fn server_repeats(v: &Json) -> Vec<ServerRepeat> {
                     action: text(e, "action"),
                     period: num(e, "period"),
                     banned: e.get("banned_text").and_then(|x| x.as_str()).map(|x| x.to_string()),
+                    semantic: matches!(e.get("semantic"), Some(Json::Bool(true))),
                 })
                 .collect()
         })

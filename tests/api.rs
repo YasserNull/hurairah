@@ -303,3 +303,14 @@ fn strata_repeat_on_the_last_chunk_is_read() {
     let none = hurairah::json::parse(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#).unwrap();
     assert!(hurairah::api::parse_stats(&none).repeats.is_empty());
 }
+
+
+#[test]
+fn the_engines_own_loop_guard_is_named_apart() {
+    let v = hurairah::json::parse(r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"strata_repeat":[
+        {"guard":"engine","kind":"answer","at":40,"repeated":"again","action":"went back 7 tokens","period":4,"semantic":false},
+        {"guard":"engine","kind":"thinking","at":90,"repeated":"x","action":"barred","period":64,"semantic":true}]}"#).unwrap();
+    let s = hurairah::api::parse_stats(&v);
+    assert_eq!(s.repeats[0].label(), "text in the answer (engine)");
+    assert_eq!(s.repeats[1].label(), "idea in the thinking (engine)");
+}
