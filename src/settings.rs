@@ -65,12 +65,13 @@ pub struct Switches {
     pub advisor: bool,  // /advisor on: each prompt gets questions and a rewrite before it is sent
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
+    pub map_here: bool, // not kept: the project has an index (/init's map); set by the REPL
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
 }
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true }
     }
 }
 

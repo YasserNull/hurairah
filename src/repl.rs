@@ -901,6 +901,7 @@ pub struct Repl {
     backs: usize,             // times in a row hurairah went back to before a repeat
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
+    index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1211,6 +1212,7 @@ impl Repl {
             backs: 0,
             skill_ok: false,
             skills_yes: vec![],
+            index: vec![],
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1282,6 +1284,11 @@ impl Repl {
             Some(p) if self.sw.project => p.block(),
             _ => String::new(),
         };
+        // the index: the map tool, and the tree in the system prompt (set here only, so the prompt stays the same)
+        self.refresh_index();
+        if !self.index.is_empty() && !self.project_block.is_empty() {
+            self.project_block.push_str(&format!("\n## Files (from the index; the map tool gives a file's outline and links)\n{}\n", crate::init::index::tree_block(&self.index)));
+        }
         let sys = system_text(SYSTEM, &self.project_block);
         if !sys.is_empty() {
             self.messages.push(msg("system", &sys));
@@ -1941,6 +1948,13 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
+        // the index (once /init made one) follows the files: only changed files are read
+        {
+            let n = self.refresh_index();
+            if n > 0 {
+                out(&format!("{}· index: {} file{} changed{}\n", self.c(DIM), n, if n == 1 { "" } else { "s" }, self.c(RESET)));
+            }
+        }
         self.skills_yes.clear();
         self.drive = None;
         self.repeats.clear();
@@ -3249,6 +3263,23 @@ impl Repl {
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
+    // the project's index read again against the files (only changed files are read); how many changed
+    fn refresh_index(&mut self) -> usize {
+        let got = self.project_root().and_then(|r| crate::init::index::refresh(&r));
+        match got {
+            Some((files, n)) => {
+                self.sw.map_here = !files.is_empty();
+                self.index = files;
+                n
+            }
+            None => {
+                self.sw.map_here = false;
+                self.index.clear();
+                0
+            }
+        }
+    }
+
     // ---- tools ----
 
     // the next call of the last answer; with none left, the model answers again with the results
@@ -3320,6 +3351,24 @@ impl Repl {
                             self.add_result(&call, &format!("there is no expert named \"{}\". The experts are: {}.", want, names.join(", ")));
                         }
                     }
+                    continue;
+                }
+                "map" => {
+                    let action = call.arg("action").unwrap_or_default();
+                    let (text, line) = match action.trim() {
+                        "tree" => (crate::init::scan::tree(&self.index), "Map · tree".to_string()),
+                        "file" => {
+                            let p = call.arg("path").unwrap_or_default();
+                            (crate::init::index::file_text(&self.index, &p), format!("Map · {}", cut(p.trim(), 60)))
+                        }
+                        "find" => {
+                            let n = call.arg("name").unwrap_or_default();
+                            (crate::init::index::find_text(&self.index, &n), format!("Map · find {}", cut(n.trim(), 50)))
+                        }
+                        a => (format!("map: action must be tree, file or find, not {:?}", a), "Map · unknown action".to_string()),
+                    };
+                    self.tool_line(&line);
+                    self.add_result(&call, &text);
                     continue;
                 }
                 "skill" => {

@@ -340,3 +340,14 @@ fn a_call_written_as_text_says_it_is_being_written() {
     let out = TextCalls::new(Mode::Text).feed(Delta::Content("just an answer\n".into()));
     assert!(!out.iter().any(|d| matches!(d, Delta::CallText(_))));
 }
+
+#[test]
+fn the_map_tool_is_there_only_with_an_index() {
+    let mut sw = Switches::default();
+    assert!(!tools::defs(&sw).dump().contains("\"name\":\"map\""));
+    // no index is not a tool turned off
+    assert!(!tools::system_note(&sw, Mode::Native).contains("map (/init)"));
+    sw.map_here = true;
+    let d = tools::defs(&sw).dump();
+    assert!(d.contains("\"name\":\"map\"") && d.contains("instead of reading files"), "{}", d);
+}

@@ -179,12 +179,12 @@ fn switches_file() {
     let d = Switches::parse("");
     assert_eq!(
         d,
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true }
     );
     let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\nproject off\napproval on\njasosa off\nadvisor on\nskills off\n");
     assert_eq!(
         s,
-        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true }
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true }
     );
     // the two learn layers are apart from the main switch
     let l = Switches::parse("learn notes off\n");

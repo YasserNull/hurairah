@@ -16,7 +16,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 7] = ["search", "command", "research", "todo", "jasosa", "expert", "skill"];
+pub const NAMES: [&str; 8] = ["search", "command", "research", "todo", "jasosa", "expert", "skill", "map"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
 // what the model is told once the limit is reached, at the end of every request after it. It says plainly
@@ -102,6 +102,7 @@ fn on(sw: &Switches, name: &str) -> bool {
         "jasosa" => sw.jasosa && sw.jasosa_here,
         "expert" => sw.experts,
         "skill" => sw.skills,
+        "map" => sw.map_here,
         _ => false,
     }
 }
@@ -117,6 +118,9 @@ pub fn turn_on(name: &str) -> String {
     }
     if name == "skill" {
         return "/skills on".into();
+    }
+    if name == "map" {
+        return "/init".into();
     }
     format!("/{} on", name)
 }
@@ -143,6 +147,14 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         "expert" => (
             "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
             vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
+        ),
+        "map" => (
+            "The project's index, kept up to date: use it to find your way instead of reading files to look around. Action \"tree\": the folders and files. Action \"file\" with path: that file's outline (its definitions with line numbers), the project files it uses and the ones that use it. Action \"find\" with name: where a name is defined, from the outlines. Read a file itself only for the lines you need.",
+            vec![
+                ("action", "string", "tree, file or find"),
+                ("path", "string?", "file: the file's path from the project root"),
+                ("name", "string?", "find: a function, type or other name"),
+            ],
         ),
         "skill" => (
             "Skills are saved instructions for a kind of task, listed by name in the skill index. Action \"load\" with name gives a skill's full text: load one when the request matches its description, then follow it. Action \"save\" with name, description, body and scope designs a new skill; use it only as the skills expert, after the user asked for a skill by name; the user is asked to approve the draft first.",
@@ -209,7 +221,8 @@ pub fn defs(sw: &Switches) -> Json {
 pub fn system_note(sw: &Switches, mode: Mode) -> String {
     let ons: Vec<&str> = NAMES.iter().copied().filter(|n| on(sw, n)).collect();
     // jasosa on a server without note records is not a tool that is off: it is not there
-    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n) && (*n != "jasosa" || sw.jasosa_here)).collect();
+    // the map with no index yet is not off either: /init makes it
+    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n) && (*n != "jasosa" || sw.jasosa_here) && *n != "map").collect();
     let mut s = String::new();
     if !ons.is_empty() {
         s.push_str("You have tools and you call them yourself whenever the request needs them, without asking first. ");

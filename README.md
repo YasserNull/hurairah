@@ -110,6 +110,11 @@ not parse calls) is whole only at its end: until then a live line shows `· writ
 then the call is drawn the same way.
 
 - `search`: one web search; reads the best parts of the top two pages. Line: `· Searched "rust 1.97"`.
+- `map`: the project's index, once `/init` made one: `tree` (folders and files), `file` with a path (its outline
+  with line numbers, the project files it uses and the ones that use it), `find` with a name (where it is
+  defined). It answers from `.hurairah/map.jsonl`, not by reading files. Before each message the index follows
+  the files (only changed files are read again; `· index: 2 files changed`), and a chat starts with a short tree
+  of the project in the system prompt. Line: `· Map · src/main.rs`.
 - `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;
   the model gets the exit code and the first and last 4 KB of the output. Line: `· Ran ls -la · exit 0 · 0.1s`.
   Before each one it asks `run? ls -la` as a list like the `/` menu (Yes, No, Always: Up/Down and Enter, or `y`, `n`,
