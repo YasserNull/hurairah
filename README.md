@@ -79,26 +79,33 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
-- `/advisor on|off`: off by default. On, after each prompt you write the model first reads it. A greeting,
-  thanks, small talk or a clear request is sent as it is; a real request with something open in it gets
-  questions. The model decides how many questions and how many options each has (an open question, like a
-  name, has none); each ends with a `Your answer:` row: move onto it and type right there, Enter sends it and
-  the next question comes. The questions come from the request's field: the advisor works out what kind of work
-  it is and what someone who has done it many times would settle first (nothing is listed per topic). Once a round
-  is answered it looks again (`advisor · is the prompt enough now? (round 2 of at most 3)`): your answers can
-  open new points, so it asks only what they opened or what is still open, never a question twice, and stops at
-  "enough" or after 3 rounds. Then it rewrites your prompt with the answers in it, adds the experts the request
-  needs, shows it, and
-  you pick which one is sent (the new one, or yours as you wrote it). Ctrl+C at any step sends nothing. A prompt is also sent
-  as it is when the advisor fails. The questions and the rewrite are not in the chat: it holds only the prompt
-  that was sent. Commands (`/...`) and `@learn` are not advised. With `/experts on` the advisor also picks the
-  experts, questions or not: `@experts/planner` goes with every request to make, build, write, change, fix or
-  design something (not with a question or small talk), `@experts/programmer` when the work touches code; a clear
-  request is sent with them added (`advisor: the prompt is clear · experts: planner, programmer`).
-  With `/skills on` it also names the skills the work needs, worked out from the request (`@skill/<name>` is
-  added to the prompt): saved ones are loaded before the work; missing ones are listed under the new prompt
-  (`skills to make first`), and your yes to send it is the one yes for all of them: the model researches each,
-  writes it and saves it for every project, then loads it.
+- `/advisor on|off`: off by default. On, after each prompt you write the advisor works through its own experts
+  (`include/experts/advisor`), each on a request of its own at the end of the chat, so the server reads only the
+  advisor's message and the chat's cache stays:
+  1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions;
+     for a real request it works out the request's field and names the areas that are still open in it, the way
+     someone who has done this work many times would (`advisor · questions expert: 4 areas: ...`; nothing is
+     listed per topic).
+  2. The advisor turns those areas into questions with options. The model decides how many questions and how
+     many options each has (an open question, like a name, has none); each ends with a `Your answer:` row: move
+     onto it and type right there, Enter sends it and the next question comes.
+  3. Once a round is answered the questions expert looks again (`is the prompt enough now? (round 2 of at most 3)`):
+     it names the detail areas your answers opened, the advisor writes their questions with every earlier answer
+     kept (never a question twice), and it stops at "enough" or after 3 rounds.
+  4. With `/skills on`, for work, the skills expert names the skills it needs (`@skill/<name>` is added to the
+     prompt) and says for each new one where it is saved: this project, when it is about this project's own files
+     and choices, or every project, when it is a general craft (`skills expert: name (new, this project), ...`).
+     Saved ones are loaded before the work; missing ones are listed under the new prompt (`skills to make first`),
+     and your yes to send it is the one yes for all of them: the model researches each, writes it and saves it
+     where the skills expert said, then loads it.
+  5. The prompt expert writes the new prompt from your prompt and every answer; it is shown with the experts the
+     request needs, and you pick which one is sent (the new one, or yours as you wrote it).
+  Ctrl+C at any step sends nothing. A prompt is also sent as it is when the advisor fails. None of this is in the
+  chat: it holds only the prompt that was sent. Commands (`/...`) and `@learn` are not advised. With
+  `/experts on` the questions expert also picks the chat's experts, questions or not: `@experts/planner` goes with
+  every request to make, build, write, change, fix or design something (not with a question or small talk),
+  `@experts/programmer` when the work touches code; a clear request is sent with them added
+  (`advisor: the prompt is clear · experts: planner, programmer`).
 - `/jasosa on|off`: the `@jasosa` tool, on by default. Grey in the menu (and it says why) when the engine takes
   no note records (BadPolyStrata with jasosa); there the tool is not offered at all.
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
