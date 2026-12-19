@@ -658,5 +658,10 @@ fn the_line_at_the_end_of_a_request() {
     t.add(&Stats::default(), &ck(42, 0));
     t.repeats = 1;
     assert_eq!(summary_line(&t, 2.04, true), "· stopped in 2.0s · 1 turn · read 0 tok · wrote ~42 tok · 1 repeat caught");
+    // the code reviews: how many, the findings sent back to be fixed and what is still open
+    let r = Summary { turns: 1, reviews: 3, found: 2, left: 1, ..Summary::default() };
+    assert!(summary_line(&r, 1.0, false).ends_with(" · 3 reviews (2 findings to fix, 1 open)"), "{}", summary_line(&r, 1.0, false));
+    let ok = Summary { turns: 1, reviews: 1, ..Summary::default() };
+    assert!(summary_line(&ok, 1.0, false).ends_with(" · 1 review"));
     assert!(summary_line(&s, 7300.0, false).starts_with("· done in 2h 1m"));
 }

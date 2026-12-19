@@ -177,6 +177,8 @@ fn findings_still_open_after_the_last_round_are_written_down() {
     assert!(log.contains("· write calc") && log.contains("files: calc.py") && log.contains("- logic at calc.py:2"), "{}", log);
     // three reviews, two fix turns, nothing more
     assert_eq!(got.lock().unwrap().len(), 9);
+    // the request's summary line counts them
+    assert!(out.contains("· 3 reviews (2 findings to fix, 1 open)"), "{}", out);
 }
 
 #[test]

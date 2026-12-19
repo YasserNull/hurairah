@@ -1255,6 +1255,17 @@ pub fn summary_line(s: &Summary, secs: f64, stopped: bool) -> String {
     if s.repeats > 0 {
         parts.push(format!("{} caught", plural(s.repeats, "repeat")));
     }
+    // /code-reviewer: the reviews, what they sent back to be fixed, and what is still open (in review.md)
+    if s.reviews > 0 {
+        let mut rv = plural(s.reviews, "review");
+        if s.found > 0 {
+            rv.push_str(&format!(" ({} to fix", plural(s.found, "finding")));
+            rv.push_str(&if s.left > 0 { format!(", {} open)", s.left) } else { ")".to_string() });
+        } else if s.left > 0 {
+            rv.push_str(&format!(" ({} open)", s.left));
+        }
+        parts.push(rv);
+    }
     format!("· {}", parts.join(" · "))
 }
 
