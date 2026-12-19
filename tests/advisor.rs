@@ -159,6 +159,8 @@ fn the_areas_are_read_and_turned_into_a_questions_request() {
     let areas = vec!["layout: where each part lives".to_string()];
     let r = format!("{:?}", area_questions_request("make a tool", &areas, &[]));
     assert!(r.contains("make a tool") && r.contains("- layout: where each part lives") && r.contains("Q: the question") && !r.contains("Asked already"), "{}", r);
+    // no count of options is shown or implied: it follows the question, combinations included
+    assert!(r.contains("The number of options follows the question") && r.contains("combinations") && !r.contains("C: third option"), "{}", r);
     let r = format!("{:?}", area_questions_request("make a tool", &areas, &[("Which OS?".into(), "Linux".into())]));
     assert!(r.contains("Asked already") && r.contains("Which OS? -> Linux") && r.contains("never ask one of these again"), "{}", r);
 }
