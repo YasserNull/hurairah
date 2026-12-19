@@ -63,6 +63,20 @@ mod tests {
     }
 
     #[test]
+    fn code_is_written_unit_by_unit_with_the_why_commented() {
+        // the programmer writes the units and comments a line's reason; the planner makes each unit a step
+        assert!(PROGRAMMER.contains("units") && PROGRAMMER.contains("what it takes and gives back"));
+        assert!(PROGRAMMER.contains("Comment the why") && PROGRAMMER.contains("compiler version"));
+        assert!(PLANNER.contains("each unit becomes one step"));
+        for t in [PROGRAMMER, PLANNER] {
+            let l = t.to_lowercase();
+            for w in ["game", "bird", "button", "menu", "flappy"] {
+                assert!(!l.contains(w), "{}", w);
+            }
+        }
+    }
+
+    #[test]
     fn the_advisors_experts_are_its_own_and_name_no_topic() {
         for t in [ADVISOR_QUESTIONS, ADVISOR_PROMPT, ADVISOR_SKILLS] {
             assert!(t.len() > 200);
