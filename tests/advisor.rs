@@ -23,12 +23,12 @@ fn questions_are_read_in_the_form_and_bad_ones_dropped() {
 
 #[test]
 fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
-    let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a"))));
+    let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a")), &[]));
     assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
     // greetings get no questions, and no count is fixed for the model
     assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("as many questions as this request needs"), "{}", r);
     assert!(!r.contains("at most"), "{}", r);
-    assert!(!format!("{:?}", questions_request("x", None)).contains("The chat so far"));
+    assert!(!format!("{:?}", questions_request("x", None, &[])).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
     assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
     // with /experts off no expert is offered
@@ -36,7 +36,7 @@ fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
     // with it on, the experts and what each is for
     let ex = [("programmer", "software"), ("planner", "a plan first")];
     let r = format!("{:?}", rewrite_request("make a tool", &[], &ex));
-    assert!(r.contains("- programmer: software") && r.contains("- planner: a plan first") && r.contains("@experts/planner for a large task"), "{}", r);
+    assert!(r.contains("- programmer: software") && r.contains("- planner: a plan first") && r.contains("@experts/planner for every request to make"), "{}", r);
 }
 
 #[test]
@@ -90,4 +90,24 @@ fn only_known_experts_stay_in_the_new_prompt() {
     // with /experts off, an expert the advisor added goes
     assert_eq!(keep_known_experts("Fix the bug. @experts/programmer", "fix the bug", &[]), "Fix the bug.");
     assert_eq!(keep_known_experts("Plain prompt.", "plain", &names), "Plain prompt.");
+}
+
+#[test]
+fn the_advisor_picks_experts_even_with_no_questions() {
+    let ex = [("programmer", "code"), ("planner", "plans"), ("skills", "skills")];
+    let r = format!("{:?}", questions_request("make a tool", None, &ex));
+    assert!(r.contains("EXPERTS: none") && r.contains("planner: for every request to make") && r.contains("- programmer: code"), "{}", r);
+    assert!(!format!("{:?}", questions_request("make a tool", None, &[])).contains("EXPERTS"));
+    let names = ["programmer", "planner", "skills"];
+    let t = "EXPERTS: planner, programmer, designer\nNONE";
+    assert_eq!(parse_experts(t, &names), vec!["planner", "programmer"]);
+    assert!(parse_questions(t).is_empty());
+    assert_eq!(parse_experts("**EXPERTS:** @experts/planner\n\nQ: Which OS?\nA: Linux\nB: Android", &names), vec!["planner"]);
+    assert!(parse_experts("EXPERTS: none\nNONE", &names).is_empty());
+    assert!(parse_experts("NONE", &names).is_empty());
+    // the chosen experts go at the end, once
+    let chosen = vec!["planner".to_string(), "programmer".to_string()];
+    assert_eq!(with_experts("build it", &chosen), "build it\n@experts/planner @experts/programmer");
+    assert_eq!(with_experts("build it @experts/planner", &chosen), "build it @experts/planner\n@experts/programmer");
+    assert_eq!(with_experts("hi", &[]), "hi");
 }

@@ -11,6 +11,7 @@ pub(super) struct AdvisePending {
     pub answers: Vec<(String, String)>,
     pub own: String,            // what is typed on the "Your answer:" row of the question being asked
     pub pasting: bool,          // inside a paste on that row (a newline there is a space)
+    pub experts: Vec<String>,   // the experts the advisor chose for this prompt (added to it when it is sent)
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
@@ -56,15 +57,19 @@ impl Repl {
     pub(super) fn advise_start(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         out(&format!("{}advisor · reading your prompt{}\n", self.c(DIM), self.c(RESET)));
         let before = self.last_exchange();
-        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())));
-        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, fixed: None };
+        let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
+        let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
+        let msgs = advisor::questions_request(line, before.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), &offered);
+        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
-            let res = r.map(|t| advisor::parse_questions(&t));
-            if let Ok(q) = &res {
+            let res = r.map(|t| (advisor::parse_questions(&t), advisor::parse_experts(&t, &names)));
+            if let Ok((q, ex)) = &res {
                 p.qs = q.clone();
+                p.experts = ex.clone();
             }
+            let res = res.map(|_| ());
             let _ = tx.send(Ev::AdviseQs(Box::new(p), res.map(|_| ())));
         })
     }
@@ -81,9 +86,15 @@ impl Repl {
                 out(&format!("{}advisor failed ({}): sent as it is{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(()) if p.qs.is_empty() => {
+            Ok(()) if p.qs.is_empty() && p.experts.is_empty() => {
                 out(&format!("{}advisor: the prompt is clear, sent as it is{}\n", d, r));
                 self.submit_now(&p.original, tx)
+            }
+            Ok(()) if p.qs.is_empty() => {
+                // no questions, but experts for the work: the prompt goes with them
+                out(&format!("{}advisor: the prompt is clear · experts: {}{}\n", d, p.experts.join(", "), r));
+                let text = advisor::with_experts(&p.original, &p.experts);
+                self.submit_now(&text, tx)
             }
             Ok(()) => self.advise_ask(p),
         }
@@ -140,7 +151,8 @@ impl Repl {
             }
             Ok(t) => match advisor::clean_prompt(&t).map(|f| {
                 let names: Vec<&str> = if self.sw.experts { crate::experts::ALL.iter().map(|e| e.0).collect() } else { vec![] };
-                advisor::keep_known_experts(&f, &p.original, &names)
+                // the experts chosen at the start are there, whatever the rewrite did
+                advisor::with_experts(&advisor::keep_known_experts(&f, &p.original, &names), &p.experts)
             }) {
                 None => {
                     out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));

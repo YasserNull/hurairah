@@ -117,7 +117,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
         ),
         "expert" => (
-            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (a plan first, for a larger request: its parts, research, order of work). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
+            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
             vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
         ),
         "skill" => (

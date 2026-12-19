@@ -30,7 +30,9 @@ fn head(s: &str, n: usize) -> String {
 }
 
 // `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
-pub fn questions_request(prompt: &str, before: Option<(&str, &str)>) -> Vec<Json> {
+// `experts`: the experts there are (name, what for), empty when /experts is off; then the first line of the
+// answer names the ones the request needs (EXPERTS: ...), questions or not
+pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)]) -> Vec<Json> {
     let mut u = String::from("A user is about to send a message to an AI assistant. You decide whether it needs questions before it is sent, and which.\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nAsk only when the message holds a real request and something open in it would change the answer: the goal, the scope, the format, the tools or versions, the audience, the limits.\n");
     if let Some((q, a)) = before {
         u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that, do not ask again.)\n", head(q, 600), head(a, 600)));
@@ -39,6 +41,13 @@ pub fn questions_request(prompt: &str, before: Option<(&str, &str)>) -> Vec<Json
     u.push_str(
         "If you ask: ask as many questions as this request needs and no more (a small request may need one, a large one more), the most important first, in the language of the message. Give each question as many options as there are real, different answers worth offering, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option\nC: third option\n\nIf no question is needed, answer only: NONE",
     );
+    if !experts.is_empty() {
+        u.push_str("\n\nExperts the assistant can bring in:\n");
+        for (name, what) in experts {
+            u.push_str(&format!("- {}: {}\n", name, what));
+        }
+        u.push_str("Before the questions or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
+    }
     msg(&u)
 }
 
@@ -85,7 +94,7 @@ pub fn rewrite_request(prompt: &str, answers: &[(String, String)], experts: &[(&
         for (name, what) in experts {
             u.push_str(&format!("- {}: {}\n", name, what));
         }
-        u.push_str("Put @experts/<name> at the end of the new prompt for each expert this request really needs: @experts/programmer for work on code, @experts/planner for a large task that needs a plan before the work. More than one when the request needs more; none when no expert fits (a question, a short text). Use only the names above. If the user asks to make or design a skill, the new prompt must contain @experts/skills; never add it otherwise.\n");
+        u.push_str("Put @experts/<name> at the end of the new prompt for each expert this request needs: @experts/planner for every request to make, build, write, change, fix or design something, @experts/programmer when the work touches code. More than one when the request needs more; none when no expert fits (a question, a short text). Use only the names above. If the user asks to make or design a skill, the new prompt must contain @experts/skills; never add it otherwise.\n");
     }
     u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search, @command or @experts/... stays as it is). Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
     msg(&u)
@@ -115,6 +124,34 @@ pub fn keep_known_experts(fixed: &str, original: &str, names: &[&str]) -> String
         })
         .collect();
     lines.join("\n").trim().to_string()
+}
+
+// the experts named on the EXPERTS: line of the model's answer, each once, only those in `names`
+pub fn parse_experts(text: &str, names: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim().trim_matches('*').trim();
+        if l.len() < 8 || !l[..8].eq_ignore_ascii_case("EXPERTS:") {
+            continue;
+        }
+        for w in l[8..].split([',', ' ', ';']) {
+            let w = w.trim().trim_start_matches("@experts/").trim_matches(['*', '.', '`']).to_lowercase();
+            if names.contains(&w.as_str()) && !v.contains(&w) {
+                v.push(w);
+            }
+        }
+    }
+    v
+}
+
+// the prompt with @experts/<name> at its end for each chosen expert it does not name yet
+pub fn with_experts(prompt: &str, chosen: &[String]) -> String {
+    let have = crate::experts::mentioned(prompt);
+    let add: Vec<String> = chosen.iter().filter(|n| !have.contains(n)).map(|n| format!("@experts/{}", n)).collect();
+    if add.is_empty() {
+        return prompt.to_string();
+    }
+    format!("{}\n{}", prompt.trim_end(), add.join(" "))
 }
 
 // the model's rewrite as the prompt: the text without a code fence or quotes around it; None when empty

@@ -9,7 +9,7 @@ pub const SKILLS: &str = include_str!("../include/experts/skills.txt");
 // the experts there are, by name, with what the model reads them for
 pub const ALL: [(&str, &str); 3] = [
     ("programmer", "software: code, builds, tests, libraries, bugs, projects"),
-    ("planner", "a plan first: the goal, its parts, what to research, the order of the work"),
+    ("planner", "for every request to make or change something: research first, then the parts and the order, written one part at a time"),
     ("skills", "designs a skill (only when the user asks by name, or an advisor says so)"),
 ];
 
