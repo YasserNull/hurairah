@@ -251,6 +251,32 @@ fn at_most_eight_tool_calls_per_message() {
 }
 
 #[test]
+fn a_model_that_calls_past_the_limit_ends_the_message() {
+    // the model calls a tool even when no tools are offered: one refusal that says plainly that no tool runs
+    // again, then the message ends (before, the refusal brought the same call back with no end)
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if n > 20 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        let call = format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"todo","arguments":"{{\"items\": [\"step\"]}}"}}}}]}}}}]}}"#, n);
+        sse(&[call, done("tool_calls")])
+    }));
+    let out = run(port, "/steps off\ngo\n");
+    assert!(out.contains("this message ends here"), "{}", out);
+    assert!(!out.contains("runaway"), "{}", out);
+    let got = got.lock().unwrap();
+    // 8 calls run, the 9th answer's call is refused, the 10th answer's call ends the message
+    assert_eq!(got.len(), 10, "{}", got.len());
+    assert!(!got[8].contains(r#""tools":["#), "{}", got[8]);
+    assert!(got[8].contains("limit of 8 tool calls for this message is reached"), "{}", got[8]);
+    assert!(got[9].contains("limit of 8 tool calls for this message is reached"), "{}", got[9]);
+    assert!(!got[7].contains("limit of 8 tool calls"), "{}", got[7]);
+}
+
+#[test]
 fn auto_approval_runs_commands_without_asking_and_off_asks_again() {
     let mk = || {
         server(Box::new(|path, _body, n| {

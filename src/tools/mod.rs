@@ -19,6 +19,30 @@ use crate::settings::Switches;
 pub const NAMES: [&str; 7] = ["search", "command", "research", "todo", "jasosa", "expert", "skill"];
 pub const MAX_CALLS: usize = 8; // tool calls for one message of the user
 
+// what the model is told once the limit is reached, at the end of every request after it. It says plainly
+// that no tool runs again, so the model does not try the same call again.
+pub fn limit_note() -> String {
+    format!(
+        "(The limit of {} tool calls for this message is reached. No tool can run again until the user writes: do not call any tool. Answer the user now with what you have, and say what is left undone.)",
+        MAX_CALLS
+    )
+}
+
+// adds a note to the end of the last message's text (the request's tail, so the cached prefix is kept)
+pub fn tail_note(messages: &mut [Json], note: &str) {
+    if let Some(Json::Obj(kv)) = messages.last_mut() {
+        match kv.iter_mut().find(|(k, _)| k == "content") {
+            Some((_, Json::Str(c))) => {
+                c.push_str("\n\n");
+                c.push_str(note);
+            }
+            Some((_, Json::Arr(parts))) => parts.push(Json::obj(vec![("type", Json::str("text")), ("text", Json::str(note))])),
+            Some((_, v)) => *v = Json::str(note),
+            None => kv.push(("content".to_string(), Json::str(note))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
     Xml,   // <tool_call><function=NAME><parameter=NAME>

@@ -896,6 +896,7 @@ pub struct Repl {
     call_n: usize,            // tool calls in this chat, for their ids
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
+    capped: bool,             // the limit of tool calls for it was hit: no call runs again, the model answers
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1202,6 +1203,7 @@ impl Repl {
             call_n: 0,
             queue: VecDeque::new(),
             turn_calls: 0,
+            capped: false,
             skill_ok: false,
             empty_calls: 0,
             spy_calls: 0,
@@ -1251,6 +1253,7 @@ impl Repl {
         self.commands_ok = false;
         self.queue.clear();
         self.turn_calls = 0;
+        self.capped = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
@@ -1958,6 +1961,7 @@ impl Repl {
         self.messages.push(m);
         self.queue.clear();
         self.turn_calls = 0;
+        self.capped = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         self.skill_ok = crate::experts::mentioned(line).iter().any(|n| n == "skills");
@@ -2843,7 +2847,11 @@ impl Repl {
         // the system prompt says which tools are on; near the end of the context older results are cut
         let note = self.system_text();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
-        let messages = tools::wire(&self.messages, &note, self.mode, full);
+        let mut messages = tools::wire(&self.messages, &note, self.mode, full);
+        if self.turn_calls >= tools::MAX_CALLS {
+            // at the end of the last message, not in the system prompt, so the cached prefix stays the same
+            tools::tail_note(&mut messages, &tools::limit_note());
+        }
         // past the limit of calls for one message, no tools: the model answers with what it has
         let defs = if self.mode == Mode::Native && self.turn_calls < tools::MAX_CALLS { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
@@ -3133,6 +3141,16 @@ impl Repl {
                     }
                     return Step::Idle;
                 }
+                if self.capped {
+                    // the model was told that no tool runs again for this message and still called one: a refusal
+                    // would bring the same call back (the same context gives the same call), so the message ends
+                    out(&format!("{}· the model called a tool again after the limit of {} calls: this message ends here{}\n\n", dim, tools::MAX_CALLS, r));
+                    let said = a.content.trim();
+                    self.messages.push(msg("assistant", if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { said }));
+                    self.drive = None;
+                    self.save();
+                    return Step::Idle;
+                }
                 if a.text_calls && self.mode == Mode::Native {
                     // the server left the model's calls in the text: from now on the model writes them as text
                     self.mode = Mode::Text;
@@ -3225,8 +3243,10 @@ impl Repl {
                 self.turn_calls += 1;
             }
             if self.turn_calls > tools::MAX_CALLS {
+                // this call and any left in the queue are refused; the next answer is the last of this message
+                self.capped = true;
                 self.tool_line(&format!("{} not run · {} tool calls for one message is the most", name, tools::MAX_CALLS));
-                self.add_result(&call, &format!("not run: {} tool calls for one message is the most. Answer now with what you have.", tools::MAX_CALLS));
+                self.add_result(&call, "not run.");
                 continue;
             }
             if !tools::NAMES.contains(&name.as_str()) {
