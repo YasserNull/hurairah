@@ -194,3 +194,13 @@ fn a_rewrite_without_the_answers_is_caught_and_the_answers_kept() {
     // the prompt expert is told every answer counts, the recommended ones too
     assert!(hurairah::experts::ADVISOR_PROMPT.contains("took the one marked as recommended") && !hurairah::experts::ADVISOR_PROMPT.contains("as short as it can be"));
 }
+
+#[test]
+fn the_layers_have_their_own_requests_and_none_is_told_apart() {
+    let r = format!("{:?}", areas_request("make a page in html", None, &[]));
+    assert!(r.contains("builder's layer") && r.contains("naming a format or a platform does not settle the languages, libraries or layout") && r.contains("LAYER: none") && r.contains("answer only: NONE"), "{}", r);
+    let r = format!("{:?}", use_areas_request("make a page", &[("Which language?".into(), "JavaScript".into())]));
+    assert!(r.contains("areas of the user's layer") && r.contains("Which language? -> JavaScript") && !r.contains("answer only: NONE"), "{}", r);
+    assert!(says_none("NONE") && says_none("EXPERTS: none\nNONE") && says_none("**NONE**"));
+    assert!(!says_none("LAYER: none") && !says_none("AREA: a: b") && !says_none("NONE\nAREA: a: b"));
+}

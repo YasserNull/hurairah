@@ -95,14 +95,44 @@ fn add_experts_line(u: &mut String, experts: &[(&str, &str)]) {
 // (the skills the work needs are the skills expert's: skills_request)
 pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)]) -> Vec<Json> {
     let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
-    u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nName areas only when the message holds a real request and something open in it would change the answer.\n");
+    u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nName areas only when the message holds a real request and something open in it would change the answer.\n\n");
+    u.push_str(crate::experts::LAYER_BUILD.trim_end());
+    u.push('\n');
     if let Some((q, a)) = before {
         u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that is not an open area.)\n", head(q, 600), head(a, 600)));
     }
     u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
-    u.push_str("If there are open areas, write each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf no question is needed, answer only: NONE");
+    u.push_str("If there are open areas in the builder's layer, write each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf the message needs questions but nothing in the builder's layer is open, answer only: LAYER: none\nIf no question is needed at all, answer only: NONE");
     add_experts_line(&mut u, experts);
     msg(&u)
+}
+
+// The second layer, once the builder's layer is answered (or had nothing open): the questions expert names
+// the areas of the user's layer, fitted to the answers so far.
+pub fn use_areas_request(prompt: &str, answers: &[(String, String)]) -> Vec<Json> {
+    let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
+    u.push_str("\n\n");
+    u.push_str(crate::experts::LAYER_USE.trim_end());
+    u.push_str(&format!("\n\nThe message:\n{}\n", head(prompt.trim(), 4000)));
+    if !answers.is_empty() {
+        u.push_str("\nThe builder's layer, asked and answered:\n");
+        for (q, a) in answers {
+            u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
+        }
+    }
+    u.push_str("\nWrite each open area of the user's layer on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf nothing in the user's layer is open, answer only: LAYER: none");
+    msg(&u)
+}
+
+// whether the questions expert's answer is NONE (no question at all), its EXPERTS: line aside; "LAYER: none"
+// is not NONE: only this layer has nothing open
+pub fn says_none(text: &str) -> bool {
+    let rest: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim().trim_matches('*').trim())
+        .filter(|l| !l.is_empty() && !(l.len() >= 8 && l.is_char_boundary(8) && l[..8].eq_ignore_ascii_case("EXPERTS:")))
+        .collect();
+    rest.len() == 1 && rest[0].trim_end_matches('.').eq_ignore_ascii_case("NONE")
 }
 
 // the areas on the AREA: lines of the questions expert's answer ("name: what is open"), each once

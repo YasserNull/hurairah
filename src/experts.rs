@@ -14,6 +14,11 @@ pub const SKILLS: &str = include_str!("../include/experts/skills.txt");
 pub const ADVISOR_QUESTIONS: &str = include_str!("../include/experts/advisor/questions.txt");
 pub const ADVISOR_PROMPT: &str = include_str!("../include/experts/advisor/prompt.txt");
 pub const ADVISOR_SKILLS: &str = include_str!("../include/experts/advisor/skills.txt");
+// the two layers of questions, asked in this order, each on a request of its own to the questions expert:
+// the builder's (how it is made: languages, libraries, layout, parts, where it runs) and the user's (what it
+// does, how it looks and is used)
+pub const LAYER_BUILD: &str = include_str!("../include/experts/advisor/layer_build.txt");
+pub const LAYER_USE: &str = include_str!("../include/experts/advisor/layer_use.txt");
 
 // the experts there are, by name, with what the model reads them for
 pub const ALL: [(&str, &str); 3] = [
@@ -78,7 +83,7 @@ mod tests {
 
     #[test]
     fn the_advisors_experts_are_its_own_and_name_no_topic() {
-        for t in [ADVISOR_QUESTIONS, ADVISOR_PROMPT, ADVISOR_SKILLS] {
+        for t in [ADVISOR_QUESTIONS, ADVISOR_PROMPT, ADVISOR_SKILLS, LAYER_BUILD, LAYER_USE] {
             assert!(t.len() > 200);
             let l = t.to_lowercase();
             for w in ["game", "bird", "canvas", "react", "python", "website", "flappy"] {
