@@ -6,6 +6,15 @@ pub const PROGRAMMER: &str = include_str!("../include/experts/programmer.txt");
 pub const PLANNER: &str = include_str!("../include/experts/planner.txt");
 pub const SKILLS: &str = include_str!("../include/experts/skills.txt");
 
+// The advisor's own experts: it calls them on its requests before a prompt is sent, one request each, at the
+// end of the chat (the cache stays). They are not offered to the chat's model (not in ALL, not by the tool).
+// questions: names the areas the advisor's questions should cover; prompt: writes the new prompt from the
+// answers; skills: names the skills the work needs and where each new one is saved (the skills expert above
+// writes them later, at the start of the work).
+pub const ADVISOR_QUESTIONS: &str = include_str!("../include/experts/advisor/questions.txt");
+pub const ADVISOR_PROMPT: &str = include_str!("../include/experts/advisor/prompt.txt");
+pub const ADVISOR_SKILLS: &str = include_str!("../include/experts/advisor/skills.txt");
+
 // the experts there are, by name, with what the model reads them for
 pub const ALL: [(&str, &str); 3] = [
     ("programmer", "software: code, builds, tests, libraries, bugs, projects"),
@@ -51,5 +60,21 @@ mod tests {
         assert!(text("programmer").unwrap().contains("git"));
         assert!(text("planner").unwrap().contains("checklist"));
         assert!(text("skills").unwrap().contains("skill"));
+    }
+
+    #[test]
+    fn the_advisors_experts_are_its_own_and_name_no_topic() {
+        for t in [ADVISOR_QUESTIONS, ADVISOR_PROMPT, ADVISOR_SKILLS] {
+            assert!(t.len() > 200);
+            let l = t.to_lowercase();
+            for w in ["game", "bird", "canvas", "react", "python", "website", "flappy"] {
+                assert!(!l.contains(w), "{}: {}", w, &t[..60]);
+            }
+        }
+        assert!(ADVISOR_QUESTIONS.contains("not from a fixed list") && ADVISOR_SKILLS.contains("global"));
+        // the chat's model is not offered them
+        for n in ["questions", "prompt"] {
+            assert!(text(n).is_none() && !ALL.iter().any(|e| e.0 == n));
+        }
     }
 }
