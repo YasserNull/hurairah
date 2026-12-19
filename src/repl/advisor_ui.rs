@@ -288,20 +288,30 @@ impl Repl {
                 out(&format!("{}advisor failed ({}): sent as you wrote it{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(t) => match advisor::clean_prompt(&t).map(|f| {
+            Ok(t) => {
                 let names: Vec<&str> = if self.sw.experts { crate::experts::ALL.iter().map(|e| e.0).collect() } else { vec![] };
-                // the experts and skills chosen at the start are there, whatever the rewrite did
-                self.with_extras(&p, &advisor::keep_known_experts(&f, &p.original, &names))
-            }) {
-                None => {
-                    out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));
-                    self.submit_now(&p.original, tx)
+                let got = advisor::clean_prompt(&t).filter(|f| !advisor::answers_left_out(f, &p.original, &p.answers));
+                match got {
+                    // the experts and skills chosen at the start are there, whatever the rewrite did
+                    Some(f) => {
+                        let fixed = self.with_extras(&p, &advisor::keep_known_experts(&f, &p.original, &names));
+                        p.fixed = None;
+                        self.advise_review(p, fixed)
+                    }
+                    None if p.answers.is_empty() => {
+                        out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));
+                        self.submit_now(&p.original, tx)
+                    }
+                    // the prompt expert wrote nothing, or your prompt again without your answers: they go as a
+                    // list under it, so none is lost
+                    None => {
+                        out(&format!("{}advisor: the prompt expert left your answers out; they are added under your prompt{}\n", d, r));
+                        let fixed = self.with_extras(&p, &advisor::with_answers(&p.original, &p.answers));
+                        p.fixed = None;
+                        self.advise_review(p, fixed)
+                    }
                 }
-                Some(fixed) => {
-                    p.fixed = None;
-                    self.advise_review(p, fixed)
-                }
-            },
+            }
         }
     }
 

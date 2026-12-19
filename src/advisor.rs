@@ -339,6 +339,41 @@ pub fn with_experts(prompt: &str, chosen: &[String]) -> String {
     format!("{}\n{}", prompt.trim_end(), add.join(" "))
 }
 
+// The prompt expert's text without what is not the prompt's own words (@experts/..., @skill/..., an
+// "Experts:" line), spaces collapsed: what is compared with the original
+fn body_of(t: &str) -> String {
+    t.lines()
+        .filter(|l| {
+            let l = l.trim().to_lowercase();
+            !l.starts_with("experts:") && !l.starts_with("skills:")
+        })
+        .flat_map(|l| l.split_whitespace())
+        .filter(|w| !w.starts_with('@'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Whether the prompt expert left the answers out: there were answers, and its prompt is the original again
+// (or no longer than it, a few characters aside). A rewrite with answers in it is always longer; a small model
+// can copy the message back with only the experts added, and then every answer would be lost.
+pub fn answers_left_out(fixed: &str, original: &str, answers: &[(String, String)]) -> bool {
+    if answers.is_empty() {
+        return false;
+    }
+    let (f, o) = (body_of(fixed), body_of(original));
+    f.to_lowercase() == o.to_lowercase() || f.chars().count() < o.chars().count() + 10
+}
+
+// The prompt with the answers as a list under it, written by hurairah itself: what goes when the prompt expert
+// left them out or wrote nothing, so an answer is never lost
+pub fn with_answers(original: &str, answers: &[(String, String)]) -> String {
+    let mut s = format!("{}\n\nMy answers to the advisor's questions:\n", original.trim_end());
+    for (q, a) in answers {
+        s.push_str(&format!("- {} {}\n", q.trim(), a.trim()));
+    }
+    s.trim_end().to_string()
+}
+
 // the model's rewrite as the prompt: the text without a code fence or quotes around it; None when empty
 pub fn clean_prompt(text: &str) -> Option<String> {
     let mut t = text.trim();

@@ -55,7 +55,10 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 g.lock().unwrap().push(format!("ADVISOR {}", body));
                 // a later round: ENOUGH, but a prompt with "more please" gets one new question in round 2 (and one
                 // already asked, which is dropped)
-                let text = if body.contains("You are the prompt expert") {
+                let text = if body.contains("You are the prompt expert") && body.contains("echo me") {
+                    // a model that copies the message back with only the experts: the answers would be lost
+                    "echo me\n\nExperts: @experts/planner @experts/programmer"
+                } else if body.contains("You are the prompt expert") {
                     "Make a CLI tool in Rust; the user wants: my own words."
                 } else if body.contains("You are the skills expert") {
                     if body.contains("skilled") { "SKILL: area-one | project\nSKILL: area-two | global" } else { "SKILLS: none" }
@@ -257,4 +260,17 @@ fn the_recommended_option_is_taken_by_enter() {
     let g = got.lock().unwrap();
     let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
     assert!(rw.contains("Which language? -> Python\\n") && !rw.contains("Python (Recommended)"), "{}", &rw[rw.find("answered").unwrap_or(0)..][..300.min(rw.len())]);
+}
+
+// The prompt expert copied the message back without the answers (seen on a real model): the answers are not
+// lost, they go as a list under the prompt, and the user is told.
+#[test]
+fn answers_are_never_lost_when_the_prompt_expert_copies_the_message_back() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\necho me\nb\nmy own words\ny\n");
+    assert!(out.contains("the prompt expert left your answers out"), "{}", out);
+    assert!(out.contains("My answers to the advisor's questions:\n- Which language? Python\n- Who uses it? my own words"), "{}", out);
+    let g = got.lock().unwrap();
+    let main = g.iter().find(|b| !b.starts_with("ADVISOR")).unwrap();
+    assert!(main.contains("Which language? Python") && main.contains("Who uses it? my own words"), "the answers are not in the sent prompt");
 }

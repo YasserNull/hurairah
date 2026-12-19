@@ -182,3 +182,15 @@ fn the_recommended_option_is_marked_read_and_taken_by_an_empty_line() {
     let r = format!("{:?}", area_questions_request("make a tool", &["a: b".to_string()], &[]));
     assert!(r.contains("end that option with (Recommended)") && r.contains("at most one per question"), "{}", r);
 }
+
+#[test]
+fn a_rewrite_without_the_answers_is_caught_and_the_answers_kept() {
+    let a = vec![("Which language?".to_string(), "Rust".to_string())];
+    assert!(answers_left_out("make a tool\n\nExperts: @experts/planner @experts/programmer\n@skill/x", "make a tool", &a));
+    assert!(answers_left_out("Make a tool.", "make a tool", &a));
+    assert!(!answers_left_out("Make a command line tool written in Rust for my own use.", "make a tool", &a));
+    assert!(!answers_left_out("make a tool", "make a tool", &[])); // no answers: nothing to lose
+    assert_eq!(with_answers("make a tool ", &a), "make a tool\n\nMy answers to the advisor's questions:\n- Which language? Rust");
+    // the prompt expert is told every answer counts, the recommended ones too
+    assert!(hurairah::experts::ADVISOR_PROMPT.contains("took the one marked as recommended") && !hurairah::experts::ADVISOR_PROMPT.contains("as short as it can be"));
+}
