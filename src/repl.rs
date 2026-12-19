@@ -886,6 +886,7 @@ pub struct Repl {
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
+    empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
@@ -1180,6 +1181,7 @@ impl Repl {
             queue: VecDeque::new(),
             turn_calls: 0,
             skill_ok: false,
+            empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
@@ -1225,6 +1227,7 @@ impl Repl {
         self.commands_ok = false;
         self.queue.clear();
         self.turn_calls = 0;
+        self.empty_calls = 0;
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
         self.todo.clear();
@@ -1936,6 +1939,7 @@ impl Repl {
         self.messages.push(m);
         self.queue.clear();
         self.turn_calls = 0;
+        self.empty_calls = 0;
         self.spy_calls = 0;
         self.skill_ok = crate::experts::mentioned(line).iter().any(|n| n == "skills");
         Step::Answering(self.ask(tx.clone()))
@@ -3224,8 +3228,12 @@ impl Repl {
                         Some(c) if !c.trim().is_empty() => c,
                         _ => {
                             self.tool_line("command · no command given");
-                            // a call that ran nothing does not use up the message's calls
-                            self.turn_calls = self.turn_calls.saturating_sub(1);
+                            // a call that ran nothing does not use up the message's calls, twice; after that it
+                            // counts, so a model that sends empty calls again and again still meets the limit
+                            self.empty_calls += 1;
+                            if self.empty_calls <= 2 {
+                                self.turn_calls = self.turn_calls.saturating_sub(1);
+                            }
                             self.add_result(&call, "no command: give {\"cmd\": \"...\"}");
                             continue;
                         }
