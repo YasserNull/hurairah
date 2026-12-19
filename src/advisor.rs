@@ -1,14 +1,17 @@
-// /advisor: after each prompt the model reads it and asks the questions a better prompt would answer
-// (options A, B, C... and a last "Your answer"), then rewrites the prompt with the answers in it. The
+// /advisor: after each prompt the model reads it and, only when it holds a real request with something open
+// in it, asks the questions a better prompt would answer (options A, B, C... and a last "Your answer"),
+// then rewrites the prompt with the answers in it. Greetings, thanks and clear requests get no questions.
+// The model decides how many questions and how many options; the limits here only keep a broken reply
+// from filling the screen. The
 // user sees the new prompt and picks which one is sent. The questions and the rewrite are requests of
 // their own: they are not part of the chat, so the chat holds only the prompt that was sent.
 
 use crate::json::Json;
 use crate::term::Key;
 
-pub const MAX_QUESTIONS: usize = 5;
-pub const MAX_OPTIONS: usize = 5;
-pub const MIN_OPTIONS: usize = 2;
+pub const MAX_QUESTIONS: usize = 12;
+pub const MAX_OPTIONS: usize = 10;
+pub const MIN_OPTIONS: usize = 0; // an open question (a name, a path) has only "Your answer"
 pub const YOURS: &str = "Your answer";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,15 +31,14 @@ fn head(s: &str, n: usize) -> String {
 
 // `before`: the last exchange of the chat as (user, assistant), when there is one: what the prompt may refer to
 pub fn questions_request(prompt: &str, before: Option<(&str, &str)>) -> Vec<Json> {
-    let mut u = String::from("A user is about to send a prompt to an AI assistant. Find what is missing or open in it that would change the answer: the goal, the scope, the format, the tools or versions, the audience, the limits.\n");
+    let mut u = String::from("A user is about to send a message to an AI assistant. You decide whether it needs questions before it is sent, and which.\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nAsk only when the message holds a real request and something open in it would change the answer: the goal, the scope, the format, the tools or versions, the audience, the limits.\n");
     if let Some((q, a)) = before {
-        u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the prompt already settles by that, do not ask again.)\n", head(q, 600), head(a, 600)));
+        u.push_str(&format!("\nThe chat so far ended with:\nUser: {}\nAssistant: {}\n(What the message already settles by that, do not ask again.)\n", head(q, 600), head(a, 600)));
     }
-    u.push_str(&format!("\nThe prompt:\n{}\n\n", head(prompt.trim(), 4000)));
-    u.push_str(&format!(
-        "Ask at most {} questions, the most important first, in the language of the prompt. Each has {} to {} short options that are real, different answers. Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option\nC: third option\n\nIf the prompt is already clear enough to answer well, answer only: NONE",
-        MAX_QUESTIONS, MIN_OPTIONS, MAX_OPTIONS
-    ));
+    u.push_str(&format!("\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
+    u.push_str(
+        "If you ask: ask as many questions as this request needs and no more (a small request may need one, a large one more), the most important first, in the language of the message. Give each question as many options as there are real, different answers worth offering, and write each option with enough detail to choose from (a short phrase, or a full sentence when that helps). A question that has no sensible options (a name, a path, a number only the user knows) has no option lines: the user types the answer. Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option\nC: third option\n\nIf no question is needed, answer only: NONE",
+    );
     msg(&u)
 }
 

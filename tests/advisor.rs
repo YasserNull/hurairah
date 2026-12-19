@@ -5,21 +5,29 @@ use hurairah::advisor::*;
 fn questions_are_read_in_the_form_and_bad_ones_dropped() {
     let t = "Q: Which language?\nA: Rust\nB) Python\nC. Go\n\n**Q: Who reads it?**\nA: me\nB: a team\nD: skipped letter\n\nQ: one option only\nA: x";
     let qs = parse_questions(t);
-    assert_eq!(qs.len(), 2, "{:?}", qs);
+    assert_eq!(qs.len(), 3, "{:?}", qs);
     assert_eq!((qs[0].text.as_str(), qs[0].options.clone()), ("Which language?", vec!["Rust".to_string(), "Python".into(), "Go".into()]));
     assert_eq!(qs[1].options, vec!["me", "a team"]); // D is not the next letter
+    assert_eq!(qs[2].options, vec!["x"]); // the model decides how many options, one too
     assert!(parse_questions("NONE").is_empty());
     assert!(parse_questions("just words").is_empty());
-    // at most 5 questions, 5 options
-    let many: String = (0..8).map(|i| format!("Q: q{}\nA: a\nB: b\nC: c\nD: d\nE: e\nF: f\n\n", i)).collect();
+    // an open question has no options: only "Your answer"
+    let open = parse_questions("Q: What is the project called?\n\nQ: Which OS?\nA: Linux\nB: Android (Termux)");
+    assert_eq!((open.len(), open[0].options.len(), open[1].options.len()), (2, 0, 2));
+    // the model picks the counts; the limits only stop a broken reply
+    let many: String = (0..20).map(|i| format!("Q: q{}\n{}\n", i, (0..14).map(|j| format!("{}: o{}\n", (b'A' + j) as char, j)).collect::<String>())).collect();
     let qs = parse_questions(&many);
     assert_eq!((qs.len(), qs[0].options.len()), (MAX_QUESTIONS, MAX_OPTIONS));
+    assert_eq!((MAX_QUESTIONS, MAX_OPTIONS), (12, 10));
 }
 
 #[test]
 fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
     let r = format!("{:?}", questions_request("make a tool", Some(("earlier q", "earlier a"))));
     assert!(r.contains("make a tool") && r.contains("User: earlier q") && r.contains("answer only: NONE"), "{}", r);
+    // greetings get no questions, and no count is fixed for the model
+    assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("as many questions as this request needs"), "{}", r);
+    assert!(!r.contains("at most"), "{}", r);
     assert!(!format!("{:?}", questions_request("x", None)).contains("The chat so far"));
     let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())]));
     assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
