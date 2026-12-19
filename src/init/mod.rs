@@ -259,7 +259,7 @@ pub fn add_checks(notes: &str, lines: &[String]) -> String {
 pub enum Auto {
     Nothing,        // an index is there already (or no project)
     Empty,          // an empty folder: .hurairah/, an AGENTS.md from the request, and an empty index that grows
-    Indexed(usize), // files but no index: the scan by code made one (the model's part of /init is not run)
+    Files,          // files but no index: the whole /init runs first, with no questions and no review
 }
 
 // the AGENTS.md of an empty folder: the request it starts from; /init replaces it once there are files
@@ -284,7 +284,5 @@ pub fn auto(root: &Path, request: &str) -> std::io::Result<Auto> {
         scan::save_map(&map_file(root), &[])?;
         return Ok(Auto::Empty);
     }
-    let s = scan::scan(root, &[]);
-    scan::save_map(&map_file(root), &s.files)?;
-    Ok(Auto::Indexed(s.files.len()))
+    Ok(Auto::Files)
 }

@@ -269,3 +269,26 @@ fn project_lessons_need_learn_on_and_n_saves_none() {
     assert!(out.contains("no project lesson saved"), "{}", out);
     assert!(!proj.join(".hurairah/lessons/lessons.json").exists());
 }
+
+#[test]
+fn the_first_message_in_a_project_with_no_index_learns_it_first() {
+    let (port, seen) = fake();
+    let (home, proj) = setup("auto");
+    let out = run(port, &home, &proj, "what does this project do?\n");
+    for l in ["· this project has no index yet: learning it first", "· learned the project", "wrote AGENTS.md and .hurairah/notes.md", "hello back"] {
+        assert!(out.contains(l), "{:?} not in {}", l, out);
+    }
+    // no review and no questions were asked
+    assert!(!out.contains("Save AGENTS.md and notes?") && !out.contains("question 1/"), "{}", out);
+    let agents = std::fs::read_to_string(proj.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("Build with `cargo build`"), "{}", agents);
+    assert!(proj.join(".hurairah/map.jsonl").exists());
+    // the message went after it, with AGENTS.md in the chat
+    let seen = seen.lock().unwrap();
+    let chat = seen.iter().rev().find(|b| b.contains("what does this project do?")).unwrap();
+    assert!(chat.contains("Build with `cargo build`"), "{}", chat);
+    // a second run does not learn it again
+    drop(seen);
+    let out = run(port, &home, &proj, "and now?\n");
+    assert!(!out.contains("no index yet"), "{}", out);
+}

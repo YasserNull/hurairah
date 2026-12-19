@@ -91,9 +91,8 @@ fn the_first_request_sets_up_a_project_with_no_index() {
     std::fs::create_dir_all(&full).unwrap();
     std::fs::write(full.join("a.py"), "import b\n").unwrap();
     std::fs::write(full.join("b.py"), "def f(): pass\n").unwrap();
-    assert_eq!(auto(&full, "fix it").unwrap(), Auto::Indexed(2));
-    assert!(!full.join("AGENTS.md").exists());
-    let files = hurairah::init::scan::load_map(&map_file(&full));
-    assert_eq!(links(&files), vec![("a.py".to_string(), "b.py".to_string())]);
+    // files and no index: the whole /init runs (in the REPL); nothing written here
+    assert_eq!(auto(&full, "fix it").unwrap(), Auto::Files);
+    assert!(!full.join("AGENTS.md").exists() && !map_file(&full).exists());
     let _ = std::fs::remove_dir_all(&base);
 }

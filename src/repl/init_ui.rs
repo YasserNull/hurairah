@@ -107,7 +107,7 @@ impl Repl {
         Step::Idle
     }
 
-    fn init_start(&mut self, again: bool, tx: &Sender<Ev>) -> Step {
+    pub(super) fn init_start(&mut self, again: bool, tx: &Sender<Ev>) -> Step {
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         let root = match &self.project {
             Some(p) => p.root.clone(),
@@ -178,6 +178,9 @@ impl Repl {
         if self.tty && !l.phase.is_empty() {
             out("\n");
         }
+        if self.init_then.is_some() {
+            return self.init_done_auto(l, done, tx);
+        }
         let draft = match &done.res {
             Ok(dr) => dr.clone(),
             Err(e) if e == UNCHANGED => {
@@ -199,6 +202,48 @@ impl Repl {
         let checks = init::checks(&draft.commands);
         let p = InitPending { done, draft, q: 0, answers: vec![], drafts_only: false, checks, ci: 0, checked: vec![], run_all: false };
         self.init_next_check(Box::new(p), tx)
+    }
+
+    // an automatic /init (the first message in a project with no index): the draft is saved as it is, with no
+    // questions, no review and no checks, and the message that was waiting goes. Whatever happens, the index
+    // is kept, so the next message does not start /init again.
+    fn init_done_auto(&mut self, l: Learning, done: InitDone, tx: &Sender<Ev>) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let keep_index = |done: &InitDone| {
+            if !init::map_file(&done.root).exists() {
+                let _ = scan::save_map(&init::map_file(&done.root), &done.files);
+            }
+        };
+        match &done.res {
+            Ok(draft) => match init::apply(&done.root, draft, &done.files) {
+                Ok(w) => {
+                    init::log(&done.root, "saved", vec![("from", Json::str("auto"))]);
+                    let what = match w {
+                        Wrote::Agents => "wrote AGENTS.md and .hurairah/notes.md",
+                        Wrote::Draft(_) => "kept your AGENTS.md (the draft is in .hurairah/AGENTS.draft.md) and wrote .hurairah/notes.md",
+                    };
+                    let when = self.project_now();
+                    out(&format!("{}· learned the project ({} files): {}; {}{}\n", d, done.files.len(), what, when, r));
+                }
+                Err(e) => {
+                    keep_index(&done);
+                    out(&format!("{}· /init could not write: {}{}\n", red, e, r));
+                }
+            },
+            Err(e) if e == CANCELLED || l.cancel.load(Ordering::Relaxed) => {
+                keep_index(&done);
+                init::log(&done.root, "stopped", vec![]);
+                out(&format!("{}· /init stopped; the index is kept, /init goes on from what it learned{}\n", d, r));
+                return self.after_auto_init(false, tx);
+            }
+            Err(e) => {
+                keep_index(&done);
+                init::log(&done.root, "failed", vec![("error", Json::str(e))]);
+                out(&format!("{}· /init: {} (the index is kept; /init tries again){}\n", red, e, r));
+            }
+        }
+        let _ = self.refresh_index();
+        self.after_auto_init(true, tx)
     }
 
     // the build and test commands the draft names, by the /command rules, then the review

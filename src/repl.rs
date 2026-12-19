@@ -910,6 +910,7 @@ pub struct Repl {
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
+    init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1221,6 +1222,7 @@ impl Repl {
             skill_ok: false,
             skills_yes: vec![],
             index: vec![],
+            init_then: None,
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1956,8 +1958,13 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
-        // a project with no index: an empty folder is set up from this request, files get an index
-        self.auto_init(line);
+        // a project with no index: an empty folder is set up from this request; files are learned first
+        // (not for @learn, which is about the chat, not a request for work)
+        if learn_ui::learn_mention(line).is_none() {
+            if let Some(s) = self.auto_init(line, tx) {
+                return s;
+            }
+        }
         // the index (once /init made one) follows the files: only changed files are read
         {
             let n = self.refresh_index();
@@ -3284,11 +3291,11 @@ impl Repl {
 
     // the first message in a project with no index (and the project context on): make one, so the map
     // tool works from the start; an empty folder also gets an AGENTS.md from this request
-    fn auto_init(&mut self, line: &str) {
-        if !self.sw.project || line.trim().is_empty() || command(line).is_some() {
-            return;
+    fn auto_init(&mut self, line: &str, tx: &Sender<Ev>) -> Option<Step> {
+        if !self.sw.project || line.trim().is_empty() || command(line).is_some() || self.init_then.is_some() {
+            return None;
         }
-        let Some(root) = self.project_root() else { return };
+        let root = self.project_root()?;
         let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         match crate::init::auto(&root, line) {
             Ok(crate::init::Auto::Nothing) => {}
@@ -3296,12 +3303,34 @@ impl Repl {
                 let when = self.project_now();
                 out(&format!("{}· empty project: made .hurairah/ and AGENTS.md from this request; the index follows the files from now on ({}){}\n", d, when, r));
             }
-            Ok(crate::init::Auto::Indexed(n)) => {
-                let _ = self.project_now();
-                out(&format!("{}· indexed the project: {} files for the map tool (/init also writes AGENTS.md and notes){}\n", d, n, r));
+            Ok(crate::init::Auto::Files) => {
+                // the whole /init first (no questions, no review, no checks), then this message
+                out(&format!("{}· this project has no index yet: learning it first (AGENTS.md, notes and the index, no questions), then your message goes{}\n", d, r));
+                self.init_then = Some(line.to_string());
+                let s = self.init_start(false, tx);
+                if matches!(s, Step::Idle) {
+                    self.init_then = None;
+                    return None;
+                }
+                return Some(s);
             }
             Err(e) => out(&format!("{}could not set up {}: {}{}\n", red, root.display(), e, r)),
         }
+        None
+    }
+
+    // after an automatic /init: the message that was waiting goes (or not, when the user stopped it)
+    fn after_auto_init(&mut self, send: bool, tx: &Sender<Ev>) -> Step {
+        let Some(line) = self.init_then.take() else { return Step::Idle };
+        if !send {
+            out(&format!("{}your message was not sent; send it again to go on{}\n\n", self.c(DIM), self.c(RESET)));
+            return Step::Idle;
+        }
+        let s = self.submit(&line, tx);
+        if matches!(s, Step::Answering(_)) {
+            self.started();
+        }
+        s
     }
 
     // the project's index read again against the files (only changed files are read); how many changed

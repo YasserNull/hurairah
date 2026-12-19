@@ -165,9 +165,11 @@ the text after `</think>` is shown as the answer, and a reply that came only as 
 
 The first message in a project with no index sets one up by itself (with `/init on`, the default): an empty folder
 gets `.hurairah/`, an `AGENTS.md` that holds the request it starts from, and an empty index that follows the files
-as they are made (`· empty project: made .hurairah/ and AGENTS.md from this request`); a folder with files gets the
-index from the scan by code (`· indexed the project: 12 files for the map tool`), for the `map` tool. The model's
-part of `/init` (AGENTS.md and notes from the files) still runs only when you type `/init`.
+as they are made (`· empty project: made .hurairah/ and AGENTS.md from this request`); a folder with files is learned
+by the whole `/init` first, with no questions, no review and no build checks (`· this project has no index yet:
+learning it first`), its AGENTS.md (or the draft beside yours), notes and index are saved, and then the message
+goes with them. Ctrl+C stops it, keeps the index and does not send the message. `@learn` does not start it. Type
+`/init` to learn it again with the review and the questions.
 
 hurairah runs in a project: the nearest folder above the one it started in that has `.git`, else that folder
 (`$HOME` and `/` are never a project). Everything it keeps about a project is in `<root>/.hurairah/`, which git
