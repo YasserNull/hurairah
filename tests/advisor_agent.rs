@@ -57,8 +57,10 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 // already asked, which is dropped)
                 let text = if body.contains("Rewrite this prompt") {
                     "Make a CLI tool in Rust; the user wants: my own words."
-                } else if body.contains("You are checking a prompt") {
-                    if body.contains("more please") && body.contains("round 2 of") { "Q: Which style?\nA: plain\nB: fancy\n\nQ: Which language?\nA: Rust\nB: Go" } else { "ENOUGH" }
+                } else if body.contains("is the message now enough") {
+                    if body.contains("more please") && body.contains("round 2 of") { "AREA: style: how it looks" } else { "ENOUGH" }
+                } else if body.contains("Turn the areas into questions") && body.contains("Asked already") {
+                    "Q: Which style?\nA: plain\nB: fancy\n\nQ: Which language?\nA: Rust\nB: Go"
                 } else if body.contains("Turn the areas into questions") {
                     questions
                 } else if questions.starts_with("Q:") {
@@ -194,11 +196,15 @@ fn answers_can_open_a_new_round_of_questions() {
     assert!(out.contains("ANSWERED"), "{}", out);
     let g = got.lock().unwrap();
     // the check of round 2 saw both answers of round 1; the rewrite got all three
-    let check = g.iter().find(|b| b.contains("You are checking a prompt") && b.contains("round 2 of")).unwrap();
-    assert!(check.contains("Which language? -> Rust") && check.contains("Who uses it? -> a team"), "{}", check);
+    let check = g.iter().find(|b| b.contains("is the message now enough") && b.contains("round 2 of")).unwrap();
+    assert!(check.contains("You are the questions expert") && check.contains("Which language? -> Rust") && check.contains("Who uses it? -> a team") && check.contains("- users: who uses it"), "{}", check);
+    // the round's questions were written for the new area with every earlier answer kept
+    let qs2 = g.iter().find(|b| b.contains("Turn the areas into questions") && b.contains("Asked already")).unwrap();
+    assert!(qs2.contains("- style: how it looks") && qs2.contains("Which language? -> Rust") && qs2.contains("Who uses it? -> a team"), "{}", qs2);
+    assert!(out.contains("questions expert: 1 area: style"), "{}", out);
     let rw = g.iter().find(|b| b.contains("Rewrite this prompt")).unwrap();
-    assert!(rw.contains("Which style? -> fancy"), "{}", rw);
-    assert_eq!(g.iter().filter(|b| b.contains("You are checking a prompt")).count(), 2);
+    assert!(rw.contains("Which style? -> fancy") && rw.contains("Which language? -> Rust"), "{}", rw);
+    assert_eq!(g.iter().filter(|b| b.contains("is the message now enough")).count(), 2);
 }
 
 // The questions expert names the areas first; the advisor then writes the questions for them on a request of

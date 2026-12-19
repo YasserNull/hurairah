@@ -201,16 +201,12 @@ impl Repl {
         // the round is answered: is the prompt enough now? (the answers can open new points)
         if p.round < advisor::MAX_ROUNDS {
             p.round += 1;
-            out(&format!("{}advisor · is the prompt enough now? (round {} of at most {}){}\n", self.c(DIM), p.round, advisor::MAX_ROUNDS, self.c(RESET)));
-            let msgs = advisor::more_request(&p.original, &p.answers, p.round);
+            out(&format!("{}advisor · questions expert: is the prompt enough now? (round {} of at most {}){}\n", self.c(DIM), p.round, advisor::MAX_ROUNDS, self.c(RESET)));
+            let msgs = advisor::more_areas_request(&p.original, &p.areas, &p.answers, p.round);
             let tx = tx.clone();
             return self.advise_thread(msgs, move |r| {
-                let mut p = p;
-                let res = r.map(|t| {
-                    let got = advisor::new_questions(&p.qs, advisor::parse_questions(&t));
-                    p.qs.extend(got);
-                });
-                let _ = tx.send(Ev::AdviseQs(Box::new(p), res));
+                let res = r.map(|t| advisor::parse_areas(&t));
+                let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
             });
         }
         self.advise_rewrite(p, tx)

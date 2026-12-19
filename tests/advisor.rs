@@ -129,8 +129,8 @@ fn the_advisor_names_the_skills_the_work_needs() {
 
 #[test]
 fn a_later_round_asks_only_what_is_new() {
-    let r = format!("{:?}", more_request("make a tool", &[("Which OS?".into(), "Linux".into())], 2));
-    assert!(r.contains("round 2 of at most 3") && r.contains("Which OS? -> Linux") && r.contains("answer only: ENOUGH") && r.contains("never one already asked"), "{}", r);
+    let r = format!("{:?}", more_areas_request("make a tool", &["system: which OS".to_string()], &[("Which OS?".into(), "Linux".into())], 2));
+    assert!(r.contains("round 2 of at most 3") && r.contains("- system: which OS") && r.contains("Which OS? -> Linux") && r.contains("answer only: ENOUGH") && r.contains("never one the answers already settle") && r.contains("You are the questions expert"), "{}", r);
     assert!(parse_questions("ENOUGH").is_empty());
     let asked = vec![Question { text: "Which OS?".into(), options: vec![] }];
     let got = parse_questions("Q: which  os?\nA: x\n\nQ: Which shell?\nA: bash\nB: zsh\n\nQ: Which shell?\nA: sh");

@@ -126,15 +126,22 @@ pub fn area_questions_request(prompt: &str, areas: &[String], asked: &[(String, 
     msg(&u)
 }
 
-// After a round of answers: is the prompt enough now? The answers can open new points (a choice brings its own
-// details), so the advisor looks again, as someone who knows the request's field, and asks only what is new or
-// still open, or answers ENOUGH. `round` is the round about to be asked (2 or more).
-pub fn more_request(prompt: &str, answers: &[(String, String)], round: usize) -> Vec<Json> {
-    let mut u = format!("You are checking a prompt the user is about to send to an AI assistant, round {} of at most {} of questions.\n\nThe prompt:\n{}\n\nThe questions asked so far, with the user's answers:\n", round, MAX_ROUNDS, head(prompt.trim(), 4000));
+// After a round of answers the advisor brings them to the questions expert: is the prompt enough now? The
+// answers often open new points (a choice brings its own details), so it looks again, as someone who knows the
+// request's field, and names only the detail areas the answers opened or that are still open, or answers
+// ENOUGH. The advisor then writes their questions with every earlier answer kept (area_questions_request).
+// `round` is the round about to be asked (2 or more).
+pub fn more_areas_request(prompt: &str, areas: &[String], answers: &[(String, String)], round: usize) -> Vec<Json> {
+    let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
+    u.push_str(&format!("\n\nThis is round {} of at most {} of questions.\n\nThe message:\n{}\n\nThe areas covered so far:\n", round, MAX_ROUNDS, head(prompt.trim(), 4000)));
+    for a in areas {
+        u.push_str(&format!("- {}\n", head(a, 300)));
+    }
+    u.push_str("\nThe questions asked so far, with the user's answers:\n");
     for (q, a) in answers {
         u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
     }
-    u.push_str("\nThink again as someone who has done this kind of work many times, in this request's field. With these answers, is the prompt now enough to do the work right the first time? Answers often open new points: a choice that was made brings details of its own that now matter. If it is enough, answer only: ENOUGH. If not, ask only the questions these answers raise or that are still open and would change the result, never one already asked, the most important first, in the language of the prompt, each with every real, different answer worth offering as an option (a question with no sensible options has no option lines). Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option");
+    u.push_str("\nWith these answers, is the message now enough to do the work right the first time? Answers often open new points: a choice that was made brings details of its own that now matter. If it is enough, answer only: ENOUGH. If not, name only the areas these answers opened or that are still open and would change the result: a new area, or the new details inside an area already covered; never one the answers already settle. Each on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it now");
     msg(&u)
 }
 
