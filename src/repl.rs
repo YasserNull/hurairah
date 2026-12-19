@@ -3899,10 +3899,21 @@ impl Repl {
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
                     Ok(items) => {
+                        // /steps: a step is marked done only in its own turn; the others it marked go back to open
+                        let (items, reopened) = if self.sw.steps && self.sw.todo {
+                            let driving = self.drive.as_ref().map(|d| (self.todo.iter().position(|t| t.text == d.text).unwrap_or(usize::MAX), d.text.clone()));
+                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())))
+                        } else {
+                            (items, vec![])
+                        };
                         for l in todo::lines(&items) {
                             out(&format!("{}\n", todo_line(&l, self.tty)));
                         }
                         let mut res = todo::result(&items);
+                        if !reopened.is_empty() {
+                            out(&format!("{}· kept open (each is done in its own step): {}{}\n", self.c(DIM), cut(&reopened.join(", "), 120), self.c(RESET)));
+                            res.push_str(&format!("\n{}", todo::reopened_note(&reopened)));
+                        }
                         self.todo = items;
                         self.todo_new = true;
                         // the list written outside a step: this turn only plans; the code is written in the steps,

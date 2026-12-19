@@ -823,3 +823,25 @@ fn the_turn_that_writes_the_list_only_plans() {
     // in the step, the command runs (its output goes back to the model)
     assert!(got.iter().skip(4).any(|b| b.contains("unit one\\n") && b.contains("exit code 0")), "the step's command ran");
 }
+
+// In step 1's turn the model marks every step done at once (seen on a real model): the others stay open and
+// each still comes as its own turn
+#[test]
+fn a_step_cannot_mark_the_others_done() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[todo_call("t1", r#"[{"text": "unit one"}, {"text": "unit two"}, {"text": "unit three"}]"#), done("tool_calls")]),
+            2 => sse(&[content("The plan."), done("stop")]),
+            3 => sse(&[todo_call("t2", r#"[{"text": "unit one", "done": true}, {"text": "unit two", "done": true}, {"text": "unit three", "done": true}]"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Did turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command off\nmake the thing\n");
+    assert!(out.contains("· kept open (each is done in its own step): unit two, unit three"), "{}", out);
+    assert!(out.contains("· step 2/3: unit two") && out.contains("· step 3/3: unit three"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[3].contains("Not marked done, still open: unit two; unit three"), "the model is told");
+}

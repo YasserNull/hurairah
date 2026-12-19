@@ -31,6 +31,34 @@ pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
     Ok(v)
 }
 
+// A step is marked done only in its own turn. `driving`: the step being driven now (its place and text), None
+// outside a step (the turn that plans). A step newly marked done that is not that one goes back to open, and
+// is returned: a model that wrote much at once marks the rest done in one go, and those steps would never be
+// checked, tested or reviewed. A step that was done already in the list before stays done.
+pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>) -> (Vec<Item>, Vec<String>) {
+    let mut reopened = Vec::new();
+    let mut v = new;
+    for (k, it) in v.iter_mut().enumerate() {
+        if !it.done || old.iter().any(|o| o.done && o.text == it.text) {
+            continue;
+        }
+        if matches!(driving, Some((i, t)) if it.text == t || k == i) {
+            continue;
+        }
+        it.done = false;
+        reopened.push(it.text.clone());
+    }
+    (v, reopened)
+}
+
+// what the model is told about the steps guard() kept open
+pub fn reopened_note(reopened: &[String]) -> String {
+    format!(
+        "Not marked done, still open: {}. A step is marked done only in its own turn (when its code is written already, that turn checks, tests and fixes it), so each of these comes to you as its own turn.",
+        reopened.join("; ")
+    )
+}
+
 // the lines shown, the first open step marked as the one going on
 pub fn lines(items: &[Item]) -> Vec<String> {
     let current = items.iter().position(|i| !i.done);
@@ -96,7 +124,7 @@ pub fn continue_prompt(i: usize, total: usize, text: &str) -> String {
 // The planner was brought in but no to-do list was written: the plan goes into the to-do tool now, so the work
 // goes one step (one unit of code) at a time; what the answer already did is marked done
 pub fn plan_prompt() -> String {
-    "The planner's instructions were followed for this request, but no to-do list was written, so the work is not split into steps. Write the plan into the to-do tool now: one item per step, one unit of code (a function, a type or a small part) per step, in the order they depend on each other, each with the check that shows it works. Mark done the steps that are already finished and checked; anything written in one go without a check stays open, to be checked and fixed as its own step. Only the to-do list in this turn: the steps come after it, one at a time.".to_string()
+    "The planner's instructions were followed for this request, but no to-do list was written, so the work is not split into steps. Write the plan into the to-do tool now: one item per step, one unit of code (a function, a type or a small part) per step, in the order they depend on each other, each with the check that shows it works. Leave every step open: a step whose code was already written is checked, tested and fixed in its own turn. Only the to-do list in this turn: the steps come after it, one at a time.".to_string()
 }
 
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
@@ -118,4 +146,30 @@ pub fn test_prompt(changed: &[String]) -> String {
         "You changed these files in this request: {}.\nNow test the work before you call it done: run the project's tests, or write a test for what changed and run it (a build or a run that shows it works counts where no test fits), with the command tool. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it, and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.",
         list.join(", ")
     )
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn it(t: &str, d: bool) -> Item {
+        Item { text: t.into(), done: d }
+    }
+
+    #[test]
+    fn only_the_driven_step_is_marked_done() {
+        let old = vec![it("a", true), it("b", false), it("c", false), it("d", false)];
+        // in step b's turn the model marks b, c and d done: c and d stay open
+        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("c", true), it("d", true)], Some((1, "b")));
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, true, false, false]);
+        assert_eq!(re, vec!["c", "d"]);
+        // the step reworded in place still counts as itself
+        let (v, re) = guard(&old, vec![it("a", true), it("b, reworded", true), it("c", false), it("d", false)], Some((1, "b")));
+        assert!(v[1].done && re.is_empty());
+        // the planning turn (no step): nothing is newly done; what was done before stays done
+        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("e", true)], None);
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false, false]);
+        assert_eq!(re, vec!["b", "e"]);
+        assert!(reopened_note(&re).contains("b; e") && reopened_note(&re).contains("its own turn"));
+    }
 }
