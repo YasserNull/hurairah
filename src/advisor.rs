@@ -38,10 +38,15 @@ fn head(s: &str, n: usize) -> String {
 // its own with only the advisor's message would push the chat out of the engine and the whole chat would be
 // read again. The model is told that the message is the advisor's and that it answers in text.
 pub fn in_chat(chat: Vec<Json>, ask: Vec<Json>) -> Vec<Json> {
+    in_chat_with(chat, ask, ADVISOR_NOTE)
+}
+
+// the same for another helper with its own note (the code reviewer: review::NOTE)
+pub fn in_chat_with(chat: Vec<Json>, ask: Vec<Json>, note: &str) -> Vec<Json> {
     let mut v = chat;
     for m in ask {
         let c = m.get("content").and_then(Json::as_str).unwrap_or("").to_string();
-        let text = format!("{}\n\n{}", ADVISOR_NOTE, c);
+        let text = format!("{}\n\n{}", note, c);
         v.push(Json::obj(vec![("role", Json::str("user")), ("content", Json::str(&text))]));
     }
     v
