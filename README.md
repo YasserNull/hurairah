@@ -94,7 +94,9 @@ The model has four tools and calls them itself when a request needs them; you do
 
 While the model writes a call, it shows as it comes: a line `· writing command` (or the tool's name), then what
 the call says, dim: the command, the lines of a file it writes, the search, the to-do items. The line under the
-answer gives the writing speed and tokens, counting the call.
+answer gives the writing speed and tokens, counting the call. A call the model writes as text (a server that does
+not parse calls) is whole only at its end: until then a live line shows `· writing a tool call · ~N tokens · speed`,
+then the call is drawn the same way.
 
 - `search`: one web search; reads the best parts of the top two pages. Line: `· Searched "rust 1.97"`.
 - `command`: runs a shell command (`sh -c`) in the folder hurairah started in, 60 s at most, stdin closed;

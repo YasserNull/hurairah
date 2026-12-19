@@ -797,6 +797,7 @@ impl ModelLive {
                 self.chunks += 1;
             }
             Delta::Content(_) | Delta::ToolCall { .. } => self.chunks += 1,
+            Delta::CallText(_) => {}
             Delta::Done { stats, .. } => {
                 let secs = self.step_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 let wrote = stats.tokens.unwrap_or(self.chunks);
@@ -1065,6 +1066,7 @@ struct Answer {
     req: Json,                          // the request, as sent
     view: tools::ArgView,               // the tool call being written, drawn as it comes
     view_at: Option<usize>,             // which call that is (its index)
+    held: u64,                          // pieces of a call written as text, held until it is whole
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -1083,6 +1085,12 @@ pub fn live_line(secs: f64, any_output: bool, hidden_thinking: bool, think_chunk
         }
         _ => format!("· waiting for the model · {:.1}s", secs),
     })
+}
+
+// the live line while a tool call written as text is held until it is whole: how much and how fast
+pub fn call_live_line(pieces: u64, secs: f64) -> String {
+    let rate = rate(pieces, secs).map(|r| format!(" · {}", speed(r))).unwrap_or_default();
+    format!("· writing a tool call · ~{} tokens{} · {:.1}s", pieces, rate, secs)
 }
 
 // what this side measured while an answer streamed, in seconds from the request
@@ -2871,6 +2879,7 @@ impl Repl {
             md: crate::render::Md::default(),
             view: tools::ArgView::default(),
             view_at: None,
+            held: 0,
             req: sent,
         }
     }
@@ -2879,7 +2888,12 @@ impl Repl {
         if !self.tty || holding() {
             return;
         }
-        match live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress) {
+        let line = if a.held > 0 {
+            Some(call_live_line(a.held, a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0)))
+        } else {
+            live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress)
+        };
+        match line {
             Some(t) => {
                 let line: String = t.chars().take(self.cols.saturating_sub(1)).collect();
                 out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
@@ -2899,7 +2913,7 @@ impl Repl {
     fn show_delta(&self, a: &mut Answer, d: Delta) {
         let dim = self.c(DIM);
         // a tool call's pieces count too: writing a file in a call is writing
-        if matches!(d, Delta::Reasoning(_) | Delta::Content(_) | Delta::ToolCall { .. }) {
+        if matches!(d, Delta::Reasoning(_) | Delta::Content(_) | Delta::ToolCall { .. } | Delta::CallText(_)) {
             a.chunks += 1;
             if a.first_at.is_none() {
                 a.first_at = Some(Instant::now());
@@ -2941,6 +2955,14 @@ impl Repl {
                 a.ends_nl = t.ends_with('\n');
             }
             Delta::Done { .. } => a.done = Some(d),
+            // a call written as text is held until it is whole: the live line says it is being written
+            Delta::CallText(_) => {
+                if a.held == 0 {
+                    self.end_thinking(a);
+                }
+                a.held += 1;
+                self.draw_live(a);
+            }
             Delta::ToolCall { index, id, name, args } => {
                 a.text_calls |= index >= 1000;
                 self.show_call(a, index, name.as_deref(), &args);
@@ -2985,6 +3007,7 @@ impl Repl {
             out(&format!("{}· writing {}{}\n", dim, name.unwrap_or("a tool call"), r));
             a.view = tools::ArgView::default();
             a.view_at = Some(index);
+            a.held = 0;
             a.any_output = true;
             a.ends_nl = true;
         }

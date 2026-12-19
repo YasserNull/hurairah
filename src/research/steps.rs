@@ -77,7 +77,7 @@ impl Brain for Engine {
                         prompt = stats.prompt;
                         cached = stats.cached;
                     }
-                    api::Delta::Progress { .. } | api::Delta::ToolCall { .. } => {}
+                    api::Delta::Progress { .. } | api::Delta::ToolCall { .. } | api::Delta::CallText(_) => {}
                 }
             });
             match r {

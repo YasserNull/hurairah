@@ -603,3 +603,10 @@ fn replay_draws_the_whole_chat() {
     let md = replay(&[m("assistant", "**bold**")], true, true, false, 80);
     assert!(md.contains("\x1b[1m") && !md.contains("**"));
 }
+
+#[test]
+fn the_live_line_while_a_text_call_is_held() {
+    let l = hurairah::repl::call_live_line(120, 4.0);
+    assert_eq!(l, "· writing a tool call · ~120 tokens · 30.0 tok/s · 4.0s");
+    assert_eq!(hurairah::repl::call_live_line(3, 0.0), "· writing a tool call · ~3 tokens · 0.0s");
+}

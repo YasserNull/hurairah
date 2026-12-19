@@ -449,6 +449,10 @@ impl TextCalls {
                     self.push(ch, &mut out);
                 }
                 self.release(&mut out);
+                // a call being written is held: say that writing goes on
+                if !self.stop && (self.in_block || (self.text_mode && self.line.trim_start().trim_start_matches('`').starts_with("CALL "))) {
+                    out.push(Delta::CallText(t));
+                }
             }
             Delta::Done { .. } => {
                 self.flush(&mut out);

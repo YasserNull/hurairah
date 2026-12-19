@@ -56,6 +56,9 @@ pub enum Delta {
     // a piece of a tool call (OpenAI streaming): the first piece of a call has its id and name, the
     // rest add to its arguments, a JSON text that comes in parts
     ToolCall { index: usize, id: Option<String>, name: Option<String>, args: String },
+    // text that went into a tool call the model writes as text, held until the call is whole (only to show
+    // that writing goes on; the call itself comes as a ToolCall when it is done)
+    CallText(String),
     // the end of the answer: why it stopped and the numbers the server reports
     Done { finish: Option<String>, stats: Stats },
 }

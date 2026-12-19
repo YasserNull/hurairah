@@ -323,3 +323,20 @@ fn a_call_is_drawn_as_its_values_while_it_streams() {
     assert_eq!(ArgView::default().feed(r#"{"action": "load", "name": "x"}"#), "load\nx");
     assert_eq!(ArgView::default().feed("{}"), "");
 }
+
+#[test]
+fn a_call_written_as_text_says_it_is_being_written() {
+    use hurairah::tools::{Mode, TextCalls};
+    let mut tc = TextCalls::new(Mode::Native);
+    let mut out = vec![];
+    for p in ["Sure.\n<tool_call>", "{\"name\": \"command\", ", "\"arguments\": {\"cmd\": \"ls\"}}", "</tool_call>"] {
+        out.extend(tc.feed(Delta::Content(p.to_string())));
+    }
+    let held = out.iter().filter(|d| matches!(d, Delta::CallText(_))).count();
+    // the pieces while the block is open, not the plain text and not the closing piece
+    assert_eq!(held, 3, "{:?}", out);
+    assert!(out.iter().any(|d| matches!(d, Delta::ToolCall { name: Some(n), .. } if n == "command")));
+    // plain text says nothing
+    let out = TextCalls::new(Mode::Text).feed(Delta::Content("just an answer\n".into()));
+    assert!(!out.iter().any(|d| matches!(d, Delta::CallText(_))));
+}
