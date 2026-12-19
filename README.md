@@ -25,6 +25,15 @@ read 3000 tok at 2000 tok/s (+200 cached) · wrote 22 tok at 20.0 tok/s (~16 thi
 
 The numbers come from the server; where it leaves one out, hurairah times it itself and marks it `~`.
 
+When a whole request is over (all its turns: tool calls, steps, checks, the testing turn), one more line sums it up,
+from the message you sent to the end (the advisor's questions included):
+
+```
+· done in 1m 23s · 6 turns · 7 tool calls · 3 steps · read 11,000 tok (+15,000 cached) · wrote 2,000 tok (~700 thinking)
+```
+
+`stopped in` after Ctrl+C; `· 1 repeat caught` when a repeat was caught.
+
 Works on Linux and in Termux on Android (needs `stty`, which both have).
 
 ## Using it

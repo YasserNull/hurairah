@@ -465,6 +465,8 @@ fn steps_go_to_the_model_one_at_a_time() {
     for l in ["· step 1/3: part one", "· step done: part one", "· step 2/3: part two", "· step 3/3: part three", "Wrote part three."] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
+    // the request's line at its end: all its turns and steps
+    assert!(out.contains("· done in ") && out.contains(" · 6 turns · 2 tool calls · 3 steps · read "), "{}", out);
     // part two was marked done by the model: hurairah does not say it closed it
     assert!(!out.contains("· step done: part two"), "{}", out);
     let got = got.lock().unwrap();

@@ -630,3 +630,26 @@ fn changed_files_between_two_looks() {
     assert_eq!(changed_files(&before, &after), vec!["a.rs", "c.rs", "b.rs"]);
     assert!(changed_files(&before, &before).is_empty());
 }
+
+#[test]
+fn the_line_at_the_end_of_a_request() {
+    use hurairah::api::Stats;
+    use hurairah::repl::{summary_line, Summary};
+    let mut s = Summary::default();
+    let st = |prompt: u64, cached: u64, tokens: u64| Stats { prompt: Some(prompt), cached: Some(cached), tokens: Some(tokens), ..Default::default() };
+    let ck = |chunks: u64, think: u64| Clock { chunks, think_chunks: think, ..Default::default() };
+    s.add(&st(12000, 2000, 1500), &ck(1500, 600));
+    s.add(&st(14000, 13000, 500), &ck(500, 100));
+    s.calls = 7;
+    s.steps = 3;
+    assert_eq!(
+        summary_line(&s, 83.4, false),
+        "· done in 1m 23s · 2 turns · 7 tool calls · 3 steps · read 11,000 tok (+15,000 cached) · wrote 2,000 tok (~700 thinking)"
+    );
+    // no server numbers: the stream's count, marked as a guess; a repeat; stopped
+    let mut t = Summary::default();
+    t.add(&Stats::default(), &ck(42, 0));
+    t.repeats = 1;
+    assert_eq!(summary_line(&t, 2.04, true), "· stopped in 2.0s · 1 turn · read 0 tok · wrote ~42 tok · 1 repeat caught");
+    assert!(summary_line(&s, 7300.0, false).starts_with("· done in 2h 1m"));
+}

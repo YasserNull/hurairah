@@ -950,6 +950,9 @@ pub struct Repl {
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
+    sum: Summary,             // this request's numbers, for the line at its end
+    sum_from: Option<Instant>, // when this request started (None: no request going)
+    stopped_request: bool,     // the request ended with Ctrl+C
     tested: bool,              // this request had its testing turn
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1157,6 +1160,86 @@ pub fn call_live_line(pieces: u64, secs: f64) -> String {
     format!("· writing a tool call · ~{} tokens{} · {:.1}s", pieces, rate, secs)
 }
 
+// What a whole request took, from the message to the end of its last turn (steps, checks and tests included):
+// printed once it is over, as one line.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Summary {
+    pub turns: u64,    // answers the model wrote for it
+    pub calls: u64,    // tool calls run
+    pub steps: u64,    // /steps turns (steps and the checks asked for)
+    pub repeats: u64,  // repeats caught (by hurairah or the server)
+    pub read: u64,     // prompt tokens read
+    pub cached: u64,   // prompt tokens the server already had
+    pub wrote: u64,    // tokens written, thinking included
+    pub thinking: u64, // of them, thinking (counted from the stream)
+    pub guessed: bool, // some written counts are from the stream, not the server
+}
+
+impl Summary {
+    // one answer's numbers
+    pub fn add(&mut self, st: &api::Stats, ck: &Clock) {
+        self.turns += 1;
+        self.read += st.read().unwrap_or(0);
+        self.cached += st.cached.unwrap_or(0);
+        match st.tokens {
+            Some(n) => self.wrote += n,
+            None => {
+                self.wrote += ck.chunks;
+                self.guessed |= ck.chunks > 0;
+            }
+        }
+        self.thinking += ck.think_chunks;
+    }
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn duration(secs: f64) -> String {
+    let s = secs.round() as u64;
+    match s {
+        0..=59 => format!("{:.1}s", secs),
+        60..=3599 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+// the line at the end of a request: how long, how many turns and calls, what was read and written
+pub fn summary_line(s: &Summary, secs: f64, stopped: bool) -> String {
+    let plural = |n: u64, one: &str| format!("{} {}{}", n, one, if n == 1 { "" } else { "s" });
+    let mut parts = vec![format!("{} in {}", if stopped { "stopped" } else { "done" }, duration(secs))];
+    parts.push(plural(s.turns, "turn"));
+    if s.calls > 0 {
+        parts.push(plural(s.calls, "tool call"));
+    }
+    if s.steps > 0 {
+        parts.push(plural(s.steps, "step"));
+    }
+    let mut read = format!("read {} tok", thousands(s.read));
+    if s.cached > 0 {
+        read.push_str(&format!(" (+{} cached)", thousands(s.cached)));
+    }
+    parts.push(read);
+    let mut wrote = format!("wrote {}{} tok", if s.guessed { "~" } else { "" }, thousands(s.wrote));
+    if s.thinking > 0 {
+        wrote.push_str(&format!(" (~{} thinking)", thousands(s.thinking)));
+    }
+    parts.push(wrote);
+    if s.repeats > 0 {
+        parts.push(format!("{} caught", plural(s.repeats, "repeat")));
+    }
+    format!("· {}", parts.join(" · "))
+}
+
 // what this side measured while an answer streamed, in seconds from the request
 #[derive(Debug, Clone, Default)]
 pub struct Clock {
@@ -1269,6 +1352,9 @@ impl Repl {
             init_then: None,
             at_start: vec![],
             jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
+            sum: Summary::default(),
+            sum_from: None,
+            stopped_request: false,
             tested: false,
             empty_calls: 0,
             spy_calls: 0,
@@ -2024,6 +2110,8 @@ impl Repl {
         }
         self.skills_yes.clear();
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+        self.sum = Summary::default();
+        self.sum_from = Some(Instant::now());
         self.tested = false;
         self.drive = None;
         self.went_on = false;
@@ -3212,6 +3300,8 @@ impl Repl {
                 if let Some(p) = stats.prompt {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
                 }
+                let ck = self.clock(&a);
+                self.sum.add(&stats, &ck);
                 // what the server's repeat guards caught in this answer: named on screen, written to loop.md
                 for rp in &stats.repeats {
                     out(&format!("{}· repeat caught by the server · {}: {}{}\n", dim, rp.label(), rp.action, r));
@@ -3314,12 +3404,15 @@ impl Repl {
             Err(e) => {
                 match e {
                     StreamError::Cancelled => {
+                        self.stopped_request = true;
                         let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);
                         out(&format!("{}[stopped] {}{}\n\n", dim, line, r));
                     }
                     StreamError::Failed(e) => out(&format!("{}error: {}{}\n\n", red, e, r)),
                 }
                 self.queue.clear();
+                let ck = self.clock(&a);
+                self.sum.add(&api::Stats::default(), &ck);
                 self.end_jobs();
                 if !a.content.is_empty() {
                     self.messages.push(msg("assistant", &a.content));
@@ -3368,6 +3461,7 @@ impl Repl {
                 let total = self.todo.len();
                 out(&format!("{}· step {}/{}: no check ran, asking for it{}\n", dim, i + 1, total, r));
                 let prompt = todo::check_prompt(i, total, &dr.text);
+                self.sum.steps += 1;
                 self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
@@ -3383,16 +3477,24 @@ impl Repl {
         let text = self.todo[i].text.clone();
         let total = self.todo.len();
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
+        self.sum.steps += 1;
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
     // the answer to the message is over: every job still running is stopped
+    // (the request is over too: its summary line)
     fn end_jobs(&mut self) {
         let was = self.jobs.lock().unwrap().stop_all();
         for c in was {
             out(&format!("{}· stopped the job left running: {}{}\n", self.c(DIM), cut(&c, 80), self.c(RESET)));
         }
+        if let Some(t) = self.sum_from.take() {
+            if self.sum.turns > 0 {
+                out(&format!("{}{}{}\n\n", self.c(DIM), summary_line(&self.sum, t.elapsed().as_secs_f64(), self.stopped_request), self.c(RESET)));
+            }
+        }
+        self.stopped_request = false;
     }
 
     // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
@@ -3502,6 +3604,7 @@ impl Repl {
                 }
             } else {
                 self.turn_calls += 1;
+                self.sum.calls += 1;
             }
             if self.turn_calls > self.sw.calls {
                 // this call and any left in the queue are refused; the next answer is the last of this message
@@ -3825,6 +3928,7 @@ impl Repl {
 
     // an entry of loop.md (looplog.rs); the first one of a chat says where the file is
     fn log_loop(&mut self, kind: &str, what: &str, matched: &str, action: &str) {
+        self.sum.repeats += 1;
         let step = self.drive.as_ref().map(|d| {
             let i = self.todo.iter().position(|t| t.text == d.text).map(|i| i + 1).unwrap_or(0);
             format!("{}/{} {}", i, self.todo.len(), d.text)
