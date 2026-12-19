@@ -52,7 +52,15 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                 http("text/event-stream", &c)
             } else {
                 g.lock().unwrap().push(format!("ADVISOR {}", body));
-                let text = if body.contains("Rewrite this prompt") { "Make a CLI tool in Rust; the user wants: my own words." } else { questions };
+                // a later round: ENOUGH, but a prompt with "more please" gets one new question in round 2 (and one
+                // already asked, which is dropped)
+                let text = if body.contains("Rewrite this prompt") {
+                    "Make a CLI tool in Rust; the user wants: my own words."
+                } else if body.contains("You are checking a prompt") {
+                    if body.contains("more please") && body.contains("round 2 of") { "Q: Which style?\nA: plain\nB: fancy\n\nQ: Which language?\nA: Rust\nB: Go" } else { "ENOUGH" }
+                } else {
+                    questions
+                };
                 http("application/json", &format!(r#"{{"choices":[{{"message":{{"role":"assistant","content":{}}}}}]}}"#, j(text)))
             };
             let _ = s.write_all(r.as_bytes());
@@ -151,10 +159,10 @@ fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
     let msgs = |v: &Json| v.get("messages").and_then(Json::as_arr).unwrap().to_vec();
     let mains: Vec<Json> = g.iter().filter(|b| !b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
     let advs: Vec<Json> = g.iter().filter(|b| b.starts_with("ADVISOR")).map(|b| parse(b)).collect();
-    assert_eq!((mains.len(), advs.len()), (2, 4), "{:?}", g);
-    // the second prompt's two advisor requests (questions, rewrite) and the main request after them
+    assert_eq!((mains.len(), advs.len()), (2, 6), "{:?}", g);
+    // the second prompt's three advisor requests (questions, is it enough, rewrite) and the main request after them
     let main = msgs(&mains[1]);
-    for a in &advs[2..] {
+    for a in &advs[3..] {
         let am = msgs(a);
         assert_eq!(am.len(), main.len(), "the chat and one advisor message");
         assert_eq!(am[..am.len() - 1], main[..main.len() - 1], "the same chat before it");
@@ -165,4 +173,23 @@ fn the_advisor_asks_at_the_end_of_the_chat_with_the_main_requests_start() {
     }
     // the chat itself holds no advisor message
     assert!(main.iter().all(|m| !m.get("content").and_then(Json::as_str).unwrap_or("").contains(hurairah::advisor::ADVISOR_NOTE)));
+}
+
+// After a round is answered, the advisor checks whether the prompt is enough: a new round asks only what the
+// answers opened (nothing asked twice), and it stops at ENOUGH or after the last round.
+#[test]
+fn answers_can_open_a_new_round_of_questions() {
+    let (port, got) = fake(QS);
+    let out = run(port, "/advisor on\nmake a tool, more please\na\nb\nb\ny\n");
+    assert!(out.contains("is the prompt enough now? (round 2 of at most 3)"), "{}", out);
+    assert!(out.contains("round 2: 1 more question") && out.contains("Which style? (3/3)"), "{}", out);
+    assert!(out.contains("is the prompt enough now? (round 3 of at most 3)") && out.contains("the prompt is enough now"), "{}", out);
+    assert!(out.contains("ANSWERED"), "{}", out);
+    let g = got.lock().unwrap();
+    // the check of round 2 saw both answers of round 1; the rewrite got all three
+    let check = g.iter().find(|b| b.contains("You are checking a prompt") && b.contains("round 2 of")).unwrap();
+    assert!(check.contains("Which language? -> Rust") && check.contains("Who uses it? -> a team"), "{}", check);
+    let rw = g.iter().find(|b| b.contains("Rewrite this prompt")).unwrap();
+    assert!(rw.contains("Which style? -> fancy"), "{}", rw);
+    assert_eq!(g.iter().filter(|b| b.contains("You are checking a prompt")).count(), 2);
 }

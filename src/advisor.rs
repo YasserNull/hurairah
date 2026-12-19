@@ -14,6 +14,7 @@ pub const MAX_QUESTIONS: usize = 12;
 pub const MAX_OPTIONS: usize = 10;
 pub const MIN_OPTIONS: usize = 0; // an open question (a name, a path) has only "Your answer"
 pub const YOURS: &str = "Your answer";
+pub const MAX_ROUNDS: usize = 3; // rounds of questions: after each, the advisor checks whether the prompt is enough
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
@@ -74,6 +75,30 @@ pub fn questions_request(prompt: &str, before: Option<(&str, &str)>, experts: &[
         u.push_str("\nWrite one more line before the questions or NONE, always: SKILLS: and the areas this work needs to be done right the first time, comma separated, each a short name in lowercase letters, digits and hyphens, or SKILLS: none for a question, an explanation or small talk. Work them out from this request, not from a fixed list; use a saved skill's name when it covers the area, and a new name for an area none covers.");
     }
     msg(&u)
+}
+
+// After a round of answers: is the prompt enough now? The answers can open new points (a choice brings its own
+// details), so the advisor looks again, as someone who knows the request's field, and asks only what is new or
+// still open, or answers ENOUGH. `round` is the round about to be asked (2 or more).
+pub fn more_request(prompt: &str, answers: &[(String, String)], round: usize) -> Vec<Json> {
+    let mut u = format!("You are checking a prompt the user is about to send to an AI assistant, round {} of at most {} of questions.\n\nThe prompt:\n{}\n\nThe questions asked so far, with the user's answers:\n", round, MAX_ROUNDS, head(prompt.trim(), 4000));
+    for (q, a) in answers {
+        u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
+    }
+    u.push_str("\nThink again as someone who has done this kind of work many times, in this request's field. With these answers, is the prompt now enough to do the work right the first time? Answers often open new points: a choice that was made brings details of its own that now matter. If it is enough, answer only: ENOUGH. If not, ask only the questions these answers raise or that are still open and would change the result, never one already asked, the most important first, in the language of the prompt, each with every real, different answer worth offering as an option (a question with no sensible options has no option lines). Use exactly this form, one item per line, a blank line between questions, and nothing else:\nQ: the question\nA: first option\nB: second option");
+    msg(&u)
+}
+
+// the questions of a later round that were not asked already (same text, case and spaces aside)
+pub fn new_questions(asked: &[Question], got: Vec<Question>) -> Vec<Question> {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let mut v: Vec<Question> = Vec::new();
+    for q in got {
+        if !asked.iter().chain(v.iter()).any(|a| norm(&a.text) == norm(&q.text)) {
+            v.push(q);
+        }
+    }
+    v
 }
 
 // The questions in the model's text; empty for NONE, for no question, or for text that is not in the form.

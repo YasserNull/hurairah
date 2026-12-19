@@ -13,6 +13,7 @@ pub(super) struct AdvisePending {
     pub pasting: bool,          // inside a paste on that row (a newline there is a space)
     pub experts: Vec<String>,   // the experts the advisor chose for this prompt (added to it when it is sent)
     pub skills: Vec<String>,    // the skills the advisor says the work needs (added as @skill/<name>)
+    pub round: usize,           // the round of questions being asked (1, 2... advisor::MAX_ROUNDS)
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
 
@@ -59,7 +60,7 @@ impl Repl {
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let index = if self.sw.skills { Some(crate::skills::index(self.project_root().as_deref())) } else { None };
         let msgs = advisor::questions_request(line, None, &offered, index.as_deref()); // the chat is there before it
-        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], fixed: None };
+        let p = AdvisePending { original: line.to_string(), qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
@@ -77,6 +78,27 @@ impl Repl {
     // the questions came: ask the first, or send the prompt as it is
     pub(super) fn advise_qs(&mut self, l: Learning, p: AdvisePending, res: Result<(), String>, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
+        // a later round: its new questions, or (none, or it failed) the rewrite with the answers there are
+        if p.round > 1 {
+            return match res {
+                Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
+                    out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
+                    Step::Idle
+                }
+                Err(e) => {
+                    out(&format!("{}advisor: round {} failed ({}), the prompt is written from the answers so far{}\n", d, p.round, cut(&e, 80), r));
+                    self.advise_rewrite(p, tx)
+                }
+                Ok(()) if p.idx >= p.qs.len() => {
+                    out(&format!("{}advisor: the prompt is enough now{}\n", d, r));
+                    self.advise_rewrite(p, tx)
+                }
+                Ok(()) => {
+                    out(&format!("{}advisor · round {}: {} more question{}{}\n", d, p.round, p.qs.len() - p.idx, if p.qs.len() - p.idx == 1 { "" } else { "s" }, r));
+                    self.advise_ask(p)
+                }
+            };
+        }
         match res {
             Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
                 out(&format!("{}advisor stopped, nothing sent{}\n\n", d, r));
@@ -138,6 +160,26 @@ impl Repl {
         if p.idx < p.qs.len() {
             return self.advise_ask(p);
         }
+        // the round is answered: is the prompt enough now? (the answers can open new points)
+        if p.round < advisor::MAX_ROUNDS {
+            p.round += 1;
+            out(&format!("{}advisor · is the prompt enough now? (round {} of at most {}){}\n", self.c(DIM), p.round, advisor::MAX_ROUNDS, self.c(RESET)));
+            let msgs = advisor::more_request(&p.original, &p.answers, p.round);
+            let tx = tx.clone();
+            return self.advise_thread(msgs, move |r| {
+                let mut p = p;
+                let res = r.map(|t| {
+                    let got = advisor::new_questions(&p.qs, advisor::parse_questions(&t));
+                    p.qs.extend(got);
+                });
+                let _ = tx.send(Ev::AdviseQs(Box::new(p), res));
+            });
+        }
+        self.advise_rewrite(p, tx)
+    }
+
+    // every round is answered: the new prompt is written from the prompt and all the answers
+    fn advise_rewrite(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
         out(&format!("{}advisor · writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
         // with /experts on, the advisor may name experts in the new prompt
         let experts: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };

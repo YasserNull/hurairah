@@ -126,3 +126,18 @@ fn the_advisor_names_the_skills_the_work_needs() {
     assert_eq!(with_skills("build it", &names), "build it\n@skill/area-one");
     assert_eq!(with_skills("build it @skill/area-one", &names), "build it @skill/area-one");
 }
+
+#[test]
+fn a_later_round_asks_only_what_is_new() {
+    let r = format!("{:?}", more_request("make a tool", &[("Which OS?".into(), "Linux".into())], 2));
+    assert!(r.contains("round 2 of at most 3") && r.contains("Which OS? -> Linux") && r.contains("answer only: ENOUGH") && r.contains("never one already asked"), "{}", r);
+    assert!(parse_questions("ENOUGH").is_empty());
+    let asked = vec![Question { text: "Which OS?".into(), options: vec![] }];
+    let got = parse_questions("Q: which  os?\nA: x\n\nQ: Which shell?\nA: bash\nB: zsh\n\nQ: Which shell?\nA: sh");
+    let new = new_questions(&asked, got);
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].text, "Which shell?");
+    // the first round works out the field first
+    let r = format!("{:?}", questions_request("make a tool", None, &[], None));
+    assert!(r.contains("Work out which field it belongs to") && r.contains("not from a fixed list"), "{}", r);
+}
