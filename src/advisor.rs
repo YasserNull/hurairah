@@ -72,14 +72,49 @@ pub fn parse_questions(text: &str) -> Vec<Question> {
     out
 }
 
-// `answers`: each question with what the user chose or wrote
-pub fn rewrite_request(prompt: &str, answers: &[(String, String)]) -> Vec<Json> {
+// `answers`: each question with what the user chose or wrote; `experts`: the experts the assistant can be
+// told to bring in (name, what for), empty when /experts is off. The advisor puts @experts/<name> in the
+// new prompt for each one the request needs, so the user sees them before it is sent.
+pub fn rewrite_request(prompt: &str, answers: &[(String, String)], experts: &[(&str, &str)]) -> Vec<Json> {
     let mut u = format!("Rewrite this prompt for an AI assistant as one clear, complete prompt that has the user's answers worked in.\n\nThe user's prompt:\n{}\n\nWhat the user answered when asked:\n", head(prompt.trim(), 4000));
     for (q, a) in answers {
         u.push_str(&format!("- {} -> {}\n", head(q, 300), head(a, 600)));
     }
-    u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search or @command stays as it is). If the user asks to make or design a skill, the new prompt must contain @experts/skills. Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
+    if !experts.is_empty() {
+        u.push_str("\nExperts the assistant can bring in, each by the word @experts/<name> in the prompt:\n");
+        for (name, what) in experts {
+            u.push_str(&format!("- {}: {}\n", name, what));
+        }
+        u.push_str("Put @experts/<name> at the end of the new prompt for each expert this request really needs: @experts/programmer for work on code, @experts/planner for a large task that needs a plan before the work. More than one when the request needs more; none when no expert fits (a question, a short text). Use only the names above. If the user asks to make or design a skill, the new prompt must contain @experts/skills; never add it otherwise.\n");
+    }
+    u.push_str("\nRules: write it as the user speaking to the assistant, in the language of the user's prompt. Keep every fact, name, number, path and @tool word of the original (an @search, @command or @experts/... stays as it is). Add the answers as details, goals or limits. Add nothing the user did not say: no new facts, no invented requirements. Not longer than it needs to be. Answer with the new prompt only: no title, no quotes, no explanation.");
     msg(&u)
+}
+
+// the new prompt without an @experts/<name> the advisor added that is not one of `names` (the user's own
+// stay as written: the chat tells them when an expert does not exist)
+pub fn keep_known_experts(fixed: &str, original: &str, names: &[&str]) -> String {
+    let theirs = crate::experts::mentioned(original);
+    let added: Vec<String> = crate::experts::mentioned(fixed).into_iter().filter(|n| !names.contains(&n.as_str()) && !theirs.contains(n)).collect();
+    if added.is_empty() {
+        return fixed.to_string();
+    }
+    let lines: Vec<String> = fixed
+        .lines()
+        .map(|l| {
+            l.split(' ')
+                .filter(|w| {
+                    let w = w.trim_end_matches([':', ',', '.', ';', '!', '?']);
+                    let n = w.strip_prefix("@experts/").or_else(|| w.strip_prefix("@expert/"));
+                    !matches!(n, Some(n) if added.iter().any(|a| a == n))
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    lines.join("\n").trim().to_string()
 }
 
 // the model's rewrite as the prompt: the text without a code fence or quotes around it; None when empty

@@ -117,7 +117,9 @@ impl Repl {
             return self.advise_ask(p);
         }
         out(&format!("{}advisor · writing the new prompt{}\n", self.c(DIM), self.c(RESET)));
-        let msgs = advisor::rewrite_request(&p.original, &p.answers);
+        // with /experts on, the advisor may name experts in the new prompt
+        let experts: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
+        let msgs = advisor::rewrite_request(&p.original, &p.answers, &experts);
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let _ = tx.send(Ev::AdviseText(Box::new(p), r));
@@ -136,7 +138,10 @@ impl Repl {
                 out(&format!("{}advisor failed ({}): sent as you wrote it{}\n", d, cut(&e, 100), r));
                 self.submit_now(&p.original, tx)
             }
-            Ok(t) => match advisor::clean_prompt(&t) {
+            Ok(t) => match advisor::clean_prompt(&t).map(|f| {
+                let names: Vec<&str> = if self.sw.experts { crate::experts::ALL.iter().map(|e| e.0).collect() } else { vec![] };
+                advisor::keep_known_experts(&f, &p.original, &names)
+            }) {
                 None => {
                     out(&format!("{}advisor: no new prompt came, sent as you wrote it{}\n", d, r));
                     self.submit_now(&p.original, tx)

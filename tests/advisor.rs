@@ -29,8 +29,14 @@ fn requests_hold_the_prompt_the_chat_end_and_the_answers() {
     assert!(r.contains("a greeting, thanks") && r.contains("(hi, hello") && r.contains("as many questions as this request needs"), "{}", r);
     assert!(!r.contains("at most"), "{}", r);
     assert!(!format!("{:?}", questions_request("x", None)).contains("The chat so far"));
-    let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())]));
+    let r = format!("{:?}", rewrite_request("make a tool", &[("Which language?".into(), "Rust".into())], &[]));
     assert!(r.contains("Which language? -> Rust") && r.contains("@tool word"), "{}", r);
+    // with /experts off no expert is offered
+    assert!(!r.contains("@experts/programmer") && !r.contains("Experts the assistant"), "{}", r);
+    // with it on, the experts and what each is for
+    let ex = [("programmer", "software"), ("planner", "a plan first")];
+    let r = format!("{:?}", rewrite_request("make a tool", &[], &ex));
+    assert!(r.contains("- programmer: software") && r.contains("- planner: a plan first") && r.contains("@experts/planner for a large task"), "{}", r);
 }
 
 #[test]
@@ -72,4 +78,16 @@ fn your_answer_is_typed_on_its_row() {
     // a long answer shows its end
     assert_eq!(own_shown("short", 10), "short");
     assert_eq!(own_shown("abcdefghij", 5), "…ghij");
+}
+
+#[test]
+fn only_known_experts_stay_in_the_new_prompt() {
+    let names = ["programmer", "planner", "skills"];
+    let fixed = "Build a Flappy Bird clone in Rust.\n@experts/planner @experts/designer @experts/programmer";
+    assert_eq!(keep_known_experts(fixed, "flappy bird", &names), "Build a Flappy Bird clone in Rust.\n@experts/planner @experts/programmer");
+    // the user's own word stays, even for an expert there is not
+    assert_eq!(keep_known_experts("Do it @experts/designer", "do it @experts/designer", &names), "Do it @experts/designer");
+    // with /experts off, an expert the advisor added goes
+    assert_eq!(keep_known_experts("Fix the bug. @experts/programmer", "fix the bug", &[]), "Fix the bug.");
+    assert_eq!(keep_known_experts("Plain prompt.", "plain", &names), "Plain prompt.");
 }

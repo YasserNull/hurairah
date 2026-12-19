@@ -61,8 +61,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   thanks, small talk or a clear request is sent as it is; a real request with something open in it gets
   questions. The model decides how many questions and how many options each has (an open question, like a
   name, has none); each ends with a `Your answer:` row: move onto it and type right there, Enter sends it and
-  the next question comes. Then it rewrites your prompt with the answers in it, shows it, and you pick which
-  one is sent (the new one, or yours as you wrote it). Ctrl+C at any step sends nothing. A prompt is also sent
+  the next question comes. Then it rewrites your prompt with the answers in it, adds the experts the request
+  needs (`@experts/programmer` for code, `@experts/planner` for a large task, with `/experts on`), shows it, and
+  you pick which one is sent (the new one, or yours as you wrote it). Ctrl+C at any step sends nothing. A prompt is also sent
   as it is when the advisor fails. The questions and the rewrite are not in the chat: it holds only the prompt
   that was sent. Commands (`/...`) and `@learn` are not advised.
 - `/jasosa on|off`: the `@jasosa` tool, on by default. Grey in the menu (and it says why) when the engine takes
