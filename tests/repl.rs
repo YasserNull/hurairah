@@ -332,7 +332,7 @@ fn auto_scroll_command() {
 #[test]
 fn at_menu_lists_mentions() {
     // "@" at the start of a word shows the tools that can be named
-    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@search", "@command", "@research", "@jasosa", "@learn"]);
+    assert_eq!(texts(&menu("@", &levels(), None, true)), vec!["@search", "@command", "@research", "@jasosa", "@learn", "@experts/programmer", "@experts/planner"]);
     assert_eq!(texts(&menu("@s", &levels(), None, true)), vec!["@search"]);
     let m = menu("Hello , @re", &levels(), None, true);
     assert_eq!(texts(&m), vec!["@research"]);
