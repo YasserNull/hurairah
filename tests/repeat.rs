@@ -27,6 +27,16 @@ fn a_call_repeats_only_when_nothing_that_changes_ran_since() {
 }
 
 #[test]
+fn an_edit_or_a_write_changes_files_so_the_check_after_it_runs_again() {
+    for tool in ["edit", "write"] {
+        let mut l = Log::default();
+        l.add("command", r#"{"cmd": "make test"}"#);
+        l.add(tool, r#"{"path": "a.c", "old": "x", "new": "y"}"#);
+        assert_eq!(l.earlier("command", r#"{"cmd": "make test"}"#), None, "{}", tool);
+    }
+}
+
+#[test]
 fn jasosa_runs_again_on_purpose_and_clear_forgets() {
     let mut l = Log::default();
     l.add("jasosa", r#"{"action":"run"}"#);

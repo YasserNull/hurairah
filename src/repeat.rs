@@ -6,9 +6,9 @@
 // - A repeated answer: hurairah goes back to before it and tells the model it was about to write it again
 //   (greedy answers give the same tokens for the same context, so the context must change).
 //
-// What may change a result: command (it can touch anything) and skill (it can save a file). Any other call
-// reads only. A call counts as a repeat when an identical call ran earlier and no call that may change
-// anything ran after it. jasosa is left out: fixing an answer runs it many times on purpose.
+// What may change a result: command (it can touch anything), edit and write (they change a file) and skill (it
+// can save a file). Any other call reads only. A call counts as a repeat when an identical call ran earlier and
+// no call that may change anything ran after it. jasosa is left out: fixing an answer runs it many times on purpose.
 
 use crate::json::{self, Json};
 
@@ -62,7 +62,7 @@ fn sorted(v: &Json) -> Json {
 }
 
 pub fn changes(name: &str) -> bool {
-    matches!(name.trim(), "command" | "skill")
+    matches!(name.trim(), "command" | "edit" | "write" | "skill")
 }
 
 fn watched(name: &str) -> bool {
