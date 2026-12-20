@@ -3889,8 +3889,11 @@ impl Repl {
     // gets in place of the task message.
     fn step_submit(&mut self, i: usize, total: usize, fix: Option<String>, tx: &Sender<Ev>) -> Step {
         let item = self.todo[i].clone();
+        // the files later steps create: left to them (a worker for step 1 also wrote step 2's main.c)
+        let later = todo::later_files(&self.todo, &item.text);
+        let later = if later.is_empty() || fix.is_some() { String::new() } else { format!("\nFiles that later steps create (leave them to those steps; read them only if they exist): {}.", later.join(", ")) };
         if !self.fission_on() {
-            let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text));
+            let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text) + &later);
             return self.submit_now(&prompt, tx);
         }
         if self.fission.is_none() {
@@ -3900,7 +3903,7 @@ impl Repl {
         }
         let request = self.request_line.clone().unwrap_or_default();
         let run = self.fission.as_mut().expect("made above");
-        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports));
+        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports) + &later);
         // the main chat waits; the worker starts with the shared prefix alone
         run.main = Some((std::mem::take(&mut self.messages), self.prompt_used));
         // the files as they are now, to say what the step changed (the reviewer's snapshot when it took one)
@@ -4405,6 +4408,11 @@ impl Repl {
                     self.tool_line(&format!("{} · not run: plan first (the planner, then the steps)", name));
                     self.add_result(&call, todo::PLAN_FIRST);
                 }
+                "write" if self.later_step_file(&call.arg("path").unwrap_or_default()).is_some() => {
+                    let (rel, note) = self.later_step_file(&call.arg("path").unwrap_or_default()).unwrap_or_default();
+                    self.tool_line(&format!("write {} · not run: a later step's file", cut(&rel, 60)));
+                    self.add_result(&call, &note);
+                }
                 "edit" | "write" if self.plan_only && self.drive.is_none() => {
                     self.tool_line(&format!("{} · not run now: the plan is saved, this goes in its step", name));
                     self.add_result(&call, todo::PLAN_ONLY);
@@ -4458,6 +4466,15 @@ impl Repl {
                         if let Some(f) = tools::write::writes_code(&cmd, &cwd) {
                             self.tool_line(&format!("Did not run {} · it writes {}: plan first (the planner, then the steps)", cut(&cmd, 60), f));
                             self.add_result(&call, todo::PLAN_FIRST);
+                            continue;
+                        }
+                    }
+                    // /steps: a command that creates a later step's file is that step's work, as with the write tool
+                    if self.drive.is_some() {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if let Some((rel, note)) = tools::write::writes_code(&cmd, &cwd).and_then(|f| self.later_step_file(&f)) {
+                            self.tool_line(&format!("Did not run {} · it creates {}: a later step's file", cut(&cmd, 60), rel));
+                            self.add_result(&call, &note);
                             continue;
                         }
                     }
@@ -4697,6 +4714,20 @@ impl Repl {
             return Err(tools::edit::too_big_note(&tools::edit::shown(cwd, path), base, so_far, e.removed.len()));
         }
         Ok(())
+    }
+
+    // /steps: a new file the step being worked on would create that a later open step names and this step does
+    // not (its path as the model sees it, and what the model gets back); None when it is this step's to write
+    fn later_step_file(&self, path: &str) -> Option<(String, String)> {
+        let dr = self.drive.as_ref()?;
+        let cwd = std::env::current_dir().ok()?;
+        let full = tools::edit::resolve(&cwd, path).ok()?;
+        if full.exists() {
+            return None;
+        }
+        let rel = tools::edit::shown(&cwd, &full);
+        let (j, text) = todo::later_owner(&self.todo, &dr.text, &rel)?;
+        Some((rel.clone(), todo::later_note(&rel, j, &text)))
     }
 
     // edit: the change is made in the folder hurairah runs in (where commands run), and the result goes back

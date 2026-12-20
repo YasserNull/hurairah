@@ -296,3 +296,71 @@ fn putting_in_new_lines_is_not_a_rewrite() {
     assert!(got[3].contains("would replace or remove 60 of the 100 lines"), "{}", got[3]);
     assert!(files[0].starts_with("v1 = 1\n") && files[0].contains("v50 = 50\nw0 = 0\n") && files[0].contains("w59 = 0\nv51 = 51\n"), "{}\n{}", files[0], out);
 }
+
+#[test]
+fn a_step_does_not_create_a_later_steps_file() {
+    // a real run: the worker for step 1 (the build file) also wrote main.c, step 2's file. Creating a file that a
+    // later step names and this step does not is refused, with the write tool and with a command; the later step
+    // then writes it
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let todo = r#"{"items": [{"text": "Write build.sh that compiles the app"}, {"text": "Write main.c with the main loop"}]}"#;
+        match n {
+            1 => sse(&[call("t1", "todo", todo), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            // step 1: its own file, then step 2's file twice (refused), then its check
+            3 => sse(&[call("w1", "write", r#"{"path": "build.sh", "content": "cc main.c -o app\n"}"#), done("tool_calls")]),
+            4 => sse(&[call("w2", "write", r#"{"path": "main.c", "content": "int main(void){return 0;}\n"}"#), done("tool_calls")]),
+            5 => sse(&[call("c1", "command", r#"{"cmd": "cat > main.c <<'EOF'\nint main(void){return 1;}\nEOF"}"#), done("tool_calls")]),
+            6 => sse(&[call("c2", "command", r#"{"cmd": "sh -n build.sh"}"#), done("tool_calls")]),
+            7 => sse(&[content("Step one is done."), done("stop")]),
+            // step 2: its own file
+            8 => sse(&[call("w3", "write", r#"{"path": "main.c", "content": "int main(void){return 2;}\n"}"#), done("tool_calls")]),
+            9 => sse(&[call("c3", "command", r#"{"cmd": "test -s main.c"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission off\nmake the app\n", &["main.c"]);
+    assert_eq!(files[0], "int main(void){return 2;}\n", "{}", out);
+    assert!(out.contains("write main.c · not run: a later step's file"), "{}", out);
+    assert!(out.contains("it creates main.c: a later step's file"), "{}", out);
+    let got = got.lock().unwrap();
+    // step 1's message names the file it leaves to step 2
+    assert!(got[2].contains("Files that later steps create (leave them to those steps") && got[2].contains("main.c"), "{}", got[2]);
+    assert!(got[4].contains("not written: main.c is the work of step 2"), "{}", got[4]);
+    assert!(got[5].contains("not written: main.c is the work of step 2"), "{}", got[5]);
+}
+
+#[test]
+fn a_fission_worker_does_not_create_a_later_steps_file() {
+    // a real run: the worker for step 1 (the build file) also wrote main.c, step 2's file. Creating a file that a
+    // later step names and this step does not is refused, with the write tool and with a command; the later step
+    // then writes it
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let todo = r#"{"items": [{"text": "Write build.sh that compiles the app"}, {"text": "Write main.c with the main loop"}]}"#;
+        match n {
+            1 => sse(&[call("t1", "todo", todo), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            // step 1: its own file, then step 2's file twice (refused), then its check
+            3 => sse(&[call("w1", "write", r#"{"path": "build.sh", "content": "cc main.c -o app\n"}"#), done("tool_calls")]),
+            4 => sse(&[call("w2", "write", r#"{"path": "main.c", "content": "int main(void){return 0;}\n"}"#), done("tool_calls")]),
+            5 => sse(&[call("c1", "command", r#"{"cmd": "cat > main.c <<'EOF'\nint main(void){return 1;}\nEOF"}"#), done("tool_calls")]),
+            6 => sse(&[call("c2", "command", r#"{"cmd": "sh -n build.sh"}"#), done("tool_calls")]),
+            7 => sse(&[content("Step one is done."), done("stop")]),
+            // step 2: its own file
+            8 => sse(&[call("w3", "write", r#"{"path": "main.c", "content": "int main(void){return 2;}\n"}"#), done("tool_calls")]),
+            9 => sse(&[call("c3", "command", r#"{"cmd": "test -s main.c"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission on\nmake the app\n", &["main.c"]);
+    assert_eq!(files[0], "int main(void){return 2;}\n", "{}", out);
+    assert!(out.contains("write main.c · not run: a later step's file"), "{}", out);
+    assert!(out.contains("it creates main.c: a later step's file"), "{}", out);
+    assert!(got.lock().unwrap().iter().any(|b| b.contains("Files that later steps create")));
+}

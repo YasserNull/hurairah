@@ -181,6 +181,93 @@ pub fn run_prompt() -> String {
     "Your testing only looked at the files or built them (a listing, `file`, a build): that shows the program exists, not that it works. Run it now with the command tool, with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`), and read its output and exit code. A program that keeps running (a window, a server, a loop) passes only with evidence that it does its work: a server answering, its log lines, or for a window a headless display (`xvfb-run`) and a check that the window exists (`xdotool search --name`, `xwininfo -root -tree`) where those are installed. If it exits at once with an error or shows no sign of working, find the cause and fix it, then run it again. If it cannot be verified here, say so plainly instead of saying it works.".to_string()
 }
 
+// The file names a step's text and context name (main.c, src/app/view.py, include/x.h): words with a file
+// extension, past quotes and punctuation. A version (3.0) or a number is not one: its extension starts with a letter.
+pub fn named_files(item: &Item) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for w in item.text.split_whitespace().chain(item.context.split_whitespace()) {
+        let w = w.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '/' | '.' | '-' | '+')));
+        let w = w.trim_end_matches('.').trim_start_matches("./");
+        let Some((stem, ext)) = w.rsplit_once('.') else { continue };
+        let name = stem.rsplit('/').next().unwrap_or(stem);
+        if name.is_empty() || ext.is_empty() || ext.len() > 8 || !ext.starts_with(|c: char| c.is_ascii_alphabetic()) || !ext.chars().all(|c| c.is_ascii_alphanumeric()) || w.contains("://") {
+            continue;
+        }
+        if !v.iter().any(|x| x == w) {
+            v.push(w.to_string());
+        }
+    }
+    v
+}
+
+// does a name a step gives stand for this path (relative to the project)? a bare name matches the file of that
+// name in any folder (main.c and src/main.c), a path matches itself
+fn names(name: &str, rel: &str) -> bool {
+    rel == name || (!name.contains('/') && rel.rsplit('/').next() == Some(name)) || rel.ends_with(&format!("/{}", name))
+}
+
+// A new file the step being worked on would create that a later open step names and this step does not: it is
+// that step's work (a worker for step 1 that wrote main.c, step 2's file, left step 2 nothing to build on and
+// mixed two units in one turn). The later step (counted from 0) and its text; None when it is this step's file.
+pub fn later_owner(items: &[Item], current: &str, rel: &str) -> Option<(usize, String)> {
+    let at = items.iter().position(|i| i.text == current)?;
+    if named_files(&items[at]).iter().any(|n| names(n, rel)) {
+        return None;
+    }
+    items.iter().enumerate().skip(at + 1).find(|(_, i)| !i.done && named_files(i).iter().any(|n| names(n, rel))).map(|(j, i)| (j, i.text.clone()))
+}
+
+// what the model gets back for such a file
+pub fn later_note(rel: &str, j: usize, text: &str) -> String {
+    format!("not written: {} is the work of step {} ({}), which comes after this one. Write only this step's own part now; that step creates its file in its own turn. If this step truly needs the file, write what this step needs in a file of its own, or say in your answer why the plan should change.", rel, j + 1, text.trim())
+}
+
+// the files later steps create, for a step's message: leave them to those steps
+pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
+    let Some(at) = items.iter().position(|i| i.text == current) else { return vec![] };
+    let own = named_files(&items[at]);
+    let mut v: Vec<String> = Vec::new();
+    for i in items.iter().skip(at + 1).filter(|i| !i.done) {
+        for n in named_files(i) {
+            if !own.contains(&n) && !v.contains(&n) {
+                v.push(n);
+            }
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn it(t: &str, c: &str) -> Item {
+        Item { text: t.into(), done: false, context: c.into() }
+    }
+
+    #[test]
+    fn files_named_by_steps_and_who_owns_them() {
+        let items = vec![
+            it("Create CMakeLists.txt that builds the app with gtk+-3.0", ""),
+            it("Write src/main.c with the window and the main loop", "uses app.h"),
+            it("Add the button handler", "in `main.c`, calls on_click() from app.h"),
+        ];
+        assert_eq!(named_files(&items[0]), vec!["CMakeLists.txt"]);
+        assert_eq!(named_files(&items[1]), vec!["src/main.c", "app.h"]);
+        // step 1 writing main.c: step 2's file
+        let (j, t) = later_owner(&items, &items[0].text, "src/main.c").unwrap();
+        assert_eq!(j, 1);
+        assert!(t.contains("main loop"));
+        assert!(later_note("src/main.c", j, &t).contains("step 2"));
+        // its own file, a file no step names: free
+        assert!(later_owner(&items, &items[0].text, "CMakeLists.txt").is_none());
+        assert!(later_owner(&items, &items[0].text, "notes.txt").is_none());
+        // step 2 names main.c itself: not a later step's
+        assert!(later_owner(&items, &items[1].text, "src/main.c").is_none());
+        assert_eq!(later_files(&items, &items[0].text), vec!["src/main.c", "app.h", "main.c"]);
+    }
+}
+
 // the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
 pub fn test_prompt(changed: &[String]) -> String {
     let mut list: Vec<String> = changed.iter().take(20).cloned().collect();
