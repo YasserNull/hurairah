@@ -76,6 +76,34 @@ pub fn task_prompt(i: usize, total: usize, step: &crate::tools::todo::Item, requ
     s
 }
 
+// A step's check as hurairah saw it run: the command, its exit code (None: stopped, a signal, or it could not
+// run) and the last lines of its output, for a check that failed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub cmd: String,
+    pub code: Option<i32>,
+    pub tail: String,
+}
+
+impl Check {
+    pub fn passed(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+// the lines of a failed check's output a report keeps
+pub const TAIL_LINES: usize = 2;
+
+// the check from the command and what the command tool gave back ("exit code N after ...", then the output)
+pub fn check_of(cmd: &str, result: &str) -> Check {
+    let first = result.lines().next().unwrap_or("");
+    let code = first.strip_prefix("exit code ").and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok());
+    let lines: Vec<&str> = result.lines().skip(1).map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
+    let tail = if code.is_none() && !first.is_empty() { format!("{}{}{}", first.trim(), if tail.is_empty() { "" } else { "\n" }, tail) } else { tail };
+    Check { cmd: cmd.trim().to_string(), code, tail }
+}
+
 // the planner's instructions, with the part about each step's context when fission is on
 pub fn planner(on: bool) -> String {
     let p = crate::experts::PLANNER.trim_end();
@@ -145,6 +173,19 @@ mod tests {
         let t = task_prompt(15, 16, &it, &"x".repeat(REQUEST_MAX + 10), &many);
         assert!(t.contains("(5 earlier steps not listed)") && !t.contains("Step 5 done") && t.contains("Step 6 done") && t.contains("Step 15 done"), "{}", t);
         assert!(t.contains("[the rest of the request is cut]"));
+    }
+
+    #[test]
+    fn a_check_is_read_from_the_command_result() {
+        let c = check_of(" cargo test ", "exit code 101 after 2.0s\nrunning 3 tests\n\ntest a ... FAILED\nerror: 1 failed\n");
+        assert_eq!((c.cmd.as_str(), c.code, c.tail.as_str()), ("cargo test", Some(101), "test a ... FAILED\nerror: 1 failed"));
+        assert!(!c.passed());
+        assert!(check_of("make", "exit code 0 after 0.1s\n(no output)").passed());
+        // stopped, a signal or could not run: no code, and why is kept
+        let s = check_of("sleep 99", "stopped: the time limit after 60.0s\n(no output)");
+        assert_eq!(s.code, None);
+        assert!(s.tail.starts_with("stopped: the time limit"), "{}", s.tail);
+        assert_eq!(check_of("x", "could not run: no such file").code, None);
     }
 
     #[test]

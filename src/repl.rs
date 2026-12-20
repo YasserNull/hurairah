@@ -74,6 +74,7 @@ struct Drive {
     asked: bool,  // the model was asked once to run the check it skipped
     cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
     resumed: bool, // it was given one more turn to finish after such an end
+    check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
 }
 
 // ---------- the / menu (pure, tested) ----------
@@ -3666,7 +3667,7 @@ impl Repl {
         let total = self.todo.len();
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.plan_only = false;
@@ -4445,6 +4446,12 @@ impl Repl {
             out("\r\x1b[2K");
         }
         self.tool_line(line);
+        // a step's last command and how it ended: /fission's report says it from this, not from the model
+        if call.name == "command" && !call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false) {
+            if let Some(d) = self.drive.as_mut() {
+                d.check = Some(crate::fission::check_of(&call.arg("cmd").unwrap_or_default(), text));
+            }
+        }
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn
         if call.name == "command" && self.fix_on() {
             let cwd = std::env::current_dir().unwrap_or_default();
@@ -4458,13 +4465,13 @@ impl Repl {
         self.next_call(tx)
     }
 
-    // errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
-    // turn); inside a step, the step fixes its own check (with the edit tool)
     // /fission works only on top of /steps and /todo
     fn fission_on(&self) -> bool {
         self.sw.fission && self.sw.steps && self.sw.todo
     }
 
+    // errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
+    // turn); inside a step, the step fixes its own check (with the edit tool)
     fn fix_on(&self) -> bool {
         self.sw.steps && self.sw.todo && self.drive.is_none() && !self.plan_only && self.fix_planning.is_none() && self.fix_rounds < tools::errors::MAX_ROUNDS
     }
