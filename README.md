@@ -68,7 +68,12 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
   passes. Once per request, after its steps; it needs `/command` on and a project index. What the testing turn
-  changes is read by the code reviewer like any other part.
+  changes is read by the code reviewer like any other part. The testing turn runs the program itself, with a time
+  limit, and reads its output and exit code: `ls`, `file` or a build only show that it exists. A program that keeps
+  running (a window, a server) passes only with evidence (a server answering, its logs, `xvfb-run` with `xdotool`
+  or `xwininfo` where installed), and when it cannot be checked the model says so. A testing turn that only looked
+  at or built the files is asked once to run it (`· tests: the program was only looked at or built, not run`);
+  still no run, you are told (`· tests: no command ran the program, so it is not known to work`).
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
@@ -79,7 +84,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
-  already is checked, tested and reviewed. The programmer expert always comes with the planner, and every work
+  already is checked, tested and reviewed. Each step's message lists the files later steps create, and a step
+  (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
+  belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner, and every work
   request is planned first: with no planner, list or step yet in a request, a write or edit of a code file (or a
   command that writes one) is not run (`plan first (the planner, then the steps)`), even when the advisor passed
   the prompt as clear. A step's check builds the project when it has a way to build. An answer that writes the same
@@ -93,7 +100,11 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   that changed code (`· code review: reading what this part changed (calc.py)`). It reads only what the part
   changed (a diff taken from the files as they were when the part started, so it works with or without git and
   after commits) and looks for bugs, logic errors (a state left active, something set up and never connected or
-  never reached), useless code and a clearly better algorithm. It does not nitpick: a finding needs a concrete
+  never reached), useless code and a clearly better algorithm. It traces the program's flow from its entry point
+  through the part: code that builds but never starts its work, or starts it on something already freed, is a
+  finding. Build output and dependency folders (`build/`, `target/`, `node_modules/` and the like) are never part of
+  the project's files, in a git project with no ignore file too, so the reviewer reads the code and not what a build
+  generated. It does not nitpick: a finding needs a concrete
   reason (the input and what goes wrong, the line never used, the cost), style and taste are never reported, and a
   line with a comment giving its reason is not called useless. Findings come back as a turn that fixes them and runs
   the check again (`· fixing what the review found (round 1 of 2)`); after 2 such rounds a last review says what is
@@ -237,7 +248,9 @@ then the call is drawn the same way.
   instructions back to follow for the request. Now there are two: `planner` (`include/experts/planner.txt`: the goal, the parts, what to look up, which experts, the order of the work and a checklist) and `programmer` (`include/experts/programmer.txt`):
   git, timing and input logs, step by step edits, checks of libraries and versions, tests, index.md, Todo.md,
   Notes.md, and /learn for what it learns. `@experts/programmer` or `@experts/planner` in a message asks for it; an expert can call another one; `/experts off` takes it away.
-- `skill` (`/skills on|off`, on by default; `/skills list` shows them): a skill is a folder with a `SKILL.md` (name, description, body), global in `~/.hurairah/skills` or per project in `<project>/.hurairah/skills` (the project one wins on a name clash). The model sees the index (name: description) and loads a skill when a request matches. The `skills` expert (`@experts/skills make a skill for ...`) understands the subject first (questions, research, files), then writes the skill; it designs only when you name it or an advisor says so, shows the draft and asks before saving (`/approval on` saves without asking); saving never overwrites.
+- `skill` (`/skills on|off`, on by default; `/skills list` shows them): a skill is a folder with a `SKILL.md` (name, description, body), global in `~/.hurairah/skills` or per project in `<project>/.hurairah/skills` (the project one wins on a name clash). The model sees the index (name: description) and loads a skill when a request matches. The `skills` expert (`@experts/skills make a skill for ...`) understands the subject first (questions, research, files), then writes the skill; it designs only when you name it or an advisor says so, shows the draft and asks before saving (`/approval on` saves without asking); saving never overwrites. A skill stays general: the craft, never one request's names, titles, sizes or
+features, which belong in the prompt and AGENTS.md; a skill the advisor named for every project that holds what the
+request quotes, a size or a number from it is not saved, and the model is told which details to take out.
 - `jasosa` (only where the engine takes note records, BadPolyStrata with jasosa; `/jasosa on|off`): the model fixes
   its own answer with note records and nothing else. Give it a question and its right answer, e.g.
   `use only @jasosa so that you answer this right: "..." The right answer: ...`. The model then calls, by itself:
