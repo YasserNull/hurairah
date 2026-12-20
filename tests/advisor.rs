@@ -229,3 +229,12 @@ fn the_programmer_never_comes_without_the_planner() {
     assert_eq!(parse_experts("EXPERTS: programmer", &["programmer"]), vec!["programmer"]); // no planner offered
     assert!(parse_experts("EXPERTS: none", &names).is_empty());
 }
+
+#[test]
+fn the_gate_leans_to_asking() {
+    let r = format!("{:?}", areas_request("make a thing", None, &[]));
+    assert!(r.contains("When you are unsure, it is not clear") && r.contains("every choice the work needs is made in the message itself"), "{}", r);
+    let r = format!("{:?}", recheck_request("make a thing", &[]));
+    assert!(r.contains("A first reading said") && r.contains("answer only: CLEAR") && !r.contains("answer only: NONE") && r.contains("builder's layer"), "{}", r);
+    assert!(says_clear("CLEAR") && says_clear("EXPERTS: none\nCLEAR.") && !says_clear("NONE") && !says_clear("CLEAR\nAREA: a: b"));
+}

@@ -83,7 +83,7 @@ fn add_experts_line(u: &mut String, experts: &[(&str, &str)]) {
     for (name, what) in experts {
         u.push_str(&format!("- {}: {}\n", name, what));
     }
-    u.push_str("Before the areas or NONE, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
+    u.push_str("Before the other lines, write one line, always: EXPERTS: and the names this message needs, comma separated, or EXPERTS: none. planner: for every request to make, build, write, change, fix or design something, small or large; never for a question, an explanation or small talk. programmer: when the work touches code. skills: only when the user asks to make or design a skill. Use only the names above.");
 }
 
 // The first step of the advisor: it brings the message to the questions expert, which decides whether it needs
@@ -95,7 +95,7 @@ fn add_experts_line(u: &mut String, experts: &[(&str, &str)]) {
 // (the skills the work needs are the skills expert's: skills_request)
 pub fn areas_request(prompt: &str, before: Option<(&str, &str)>, experts: &[(&str, &str)]) -> Vec<Json> {
     let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
-    u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is.\nName areas only when the message holds a real request and something open in it would change the answer.\n\n");
+    u.push_str("\n\nAnswer only NONE, with nothing else, when the message is:\n- a greeting, thanks, a reaction or small talk (hi, hello, thanks, ok, how are you, nice);\n- a short follow-up that the chat so far already settles;\n- a request that is clear enough to answer well as it is: every choice the work needs is made in the message itself.\nA request to make or change something that leaves a choice open (what it is built with, how it is laid out, what it does) is not clear. When you are unsure, it is not clear: name its areas.\n\n");
     u.push_str(crate::experts::LAYER_BUILD.trim_end());
     u.push('\n');
     if let Some((q, a)) = before {
@@ -123,6 +123,30 @@ pub fn use_areas_request(prompt: &str, answers: &[(String, String)], settled: &[
     }
     u.push_str("\nWrite each open area of the user's layer on its own line in exactly this form, in the language of the message, and nothing else:\nAREA: the area's short name: what is open in it for this request\n\nIf nothing in the user's layer is open, answer only: LAYER: none");
     msg(&u)
+}
+
+// The second look: the questions expert answered NONE (no question at all). Before the message goes as it is,
+// it is asked once more, with the builder's layer and without the easy way out: a request to make or change
+// something leaves choices open unless the message makes them, and when unsure it asks. Its answer is CLEAR,
+// or the same SETTLED, WITH and AREA lines as the first request.
+pub fn recheck_request(prompt: &str, experts: &[(&str, &str)]) -> Vec<Json> {
+    let mut u = String::from(crate::experts::ADVISOR_QUESTIONS.trim_end());
+    u.push_str("\n\nA first reading said this message needs no question at all and can go to the assistant as it is. Read it again before it goes. Answer only CLEAR when the message is a greeting, thanks or small talk, a question that only asks for an answer or an explanation, or a request where every choice the work needs is already made in the message itself. A request to make or change something is not clear while any choice the builder must make is open (what it is built with, the libraries or tools, how it is laid out, what it does and shows): name those areas. When you are unsure, it is not clear.\n\n");
+    u.push_str(crate::experts::LAYER_BUILD.trim_end());
+    u.push_str(&format!("\n\nThe message:\n{}\n\n", head(prompt.trim(), 4000)));
+    u.push_str("If it is not clear, write what it settles, what goes with it, and the open areas of the builder's layer, each on its own line in exactly these forms, in the language of the message, and nothing else:\nSETTLED: one thing the message already fixes\nWITH: the short name of something that must be chosen together with a settled thing: what is open in it\nAREA: the area's short name: what is open in it for this request\nIf it needs questions but nothing in the builder's layer is open, answer only: LAYER: none\nIf it is clear, answer only: CLEAR");
+    add_experts_line(&mut u, experts);
+    msg(&u)
+}
+
+// whether the second look's answer is CLEAR, its EXPERTS: line aside
+pub fn says_clear(text: &str) -> bool {
+    let rest: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim().trim_matches('*').trim())
+        .filter(|l| !l.is_empty() && !(l.len() >= 8 && l.is_char_boundary(8) && l[..8].eq_ignore_ascii_case("EXPERTS:")))
+        .collect();
+    rest.len() == 1 && rest[0].trim_end_matches('.').eq_ignore_ascii_case("CLEAR")
 }
 
 // whether the questions expert's answer is NONE (no question at all), its EXPERTS: line aside; "LAYER: none"

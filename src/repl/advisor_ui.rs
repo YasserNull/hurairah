@@ -17,6 +17,7 @@ pub(super) struct AdvisePending {
     pub round: usize,           // the round of questions being asked (1, 2... advisor::MAX_ROUNDS)
     pub layer: usize,           // round 1 goes in two layers: 1 the builder's (how it is made), 2 the user's (what it does, how it looks)
     pub clear: bool,            // the questions expert said NONE: no question at all
+    pub rechecked: bool,        // NONE was looked at a second time (it said CLEAR, or named areas)
     pub settled: Vec<String>,   // what the message itself already fixes: never asked again
     pub fixed: Option<String>,  // the rewrite, while the user picks which prompt is sent
 }
@@ -59,13 +60,37 @@ impl Repl {
         let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
         let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
         let msgs = advisor::areas_request(line, None, &offered); // the chat is there before it
-        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, layer: 1, clear: false, settled: vec![], fixed: None };
+        let p = AdvisePending { original: line.to_string(), areas: vec![], qs: vec![], idx: 0, answers: vec![], own: String::new(), pasting: false, experts: vec![], skills: vec![], round: 1, layer: 1, clear: false, rechecked: false, settled: vec![], fixed: None };
         let tx = tx.clone();
         self.advise_thread(msgs, move |r| {
             let mut p = p;
             let res = r.map(|t| {
                 p.experts = advisor::parse_experts(&t, &names);
                 p.clear = advisor::says_none(&t);
+                p.settled = advisor::parse_settled(&t);
+                advisor::parse_areas(&t)
+            });
+            let _ = tx.send(Ev::AdviseAreas(Box::new(p), res));
+        })
+    }
+
+    // the questions expert said NONE: it reads the message once more, with no NONE to answer, before it goes
+    fn advise_recheck(&mut self, p: AdvisePending, tx: &Sender<Ev>) -> Step {
+        out(&format!("{}advisor · questions expert: a second look before it goes as it is{}\n", self.c(DIM), self.c(RESET)));
+        let offered: Vec<(&str, &str)> = if self.sw.experts { crate::experts::ALL.to_vec() } else { vec![] };
+        let names: Vec<&'static str> = offered.iter().map(|e| e.0).collect();
+        let msgs = advisor::recheck_request(&p.original, &offered);
+        let tx = tx.clone();
+        self.advise_thread(msgs, move |r| {
+            let mut p = p;
+            p.rechecked = true;
+            let res = r.map(|t| {
+                for e in advisor::parse_experts(&t, &names) {
+                    if !p.experts.contains(&e) {
+                        p.experts.push(e);
+                    }
+                }
+                p.clear = advisor::says_clear(&t);
                 p.settled = advisor::parse_settled(&t);
                 advisor::parse_areas(&t)
             });
@@ -102,6 +127,10 @@ impl Repl {
             out(&format!("{}advisor · settled by your message (not asked again): {}{}\n", d, p.settled.join(", "), r));
         }
         if areas.is_empty() {
+            // NONE: a second look before the prompt goes as it is (asking is better than guessing)
+            if p.clear && !p.rechecked && p.round == 1 && p.layer == 1 {
+                return self.advise_recheck(p, tx);
+            }
             if p.clear {
                 return self.advise_qs(l, p, Ok(()), tx);
             }

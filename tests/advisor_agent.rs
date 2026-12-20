@@ -63,6 +63,11 @@ fn fake(questions: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
                     "echo me\n\nExperts: @experts/planner @experts/programmer"
                 } else if body.contains("You are the prompt expert") {
                     "Make a CLI tool in Rust; the user wants: my own words."
+                } else if body.contains("A first reading said") {
+                    // the second look after NONE: a prompt with "unclear" in it has areas after all
+                    if body.contains("unclear") { "EXPERTS: planner\nAREA: language: which one it is written in" } else { "CLEAR" }
+                } else if body.contains("Turn the areas into questions") && body.contains("unclear") {
+                    "Q: Which language?\nA: Rust\nB: Go (Recommended)"
                 } else if body.contains("areas of the user's layer") {
                     // the second layer: areas only for a prompt that asks for them
                     if body.contains("layered") { "AREA: looks: the colors" } else { "LAYER: none" }
@@ -162,8 +167,9 @@ fn a_clear_prompt_goes_as_it_is_and_off_asks_nothing() {
     let (port, got) = fake("NONE");
     let out = run(port, "/advisor on\nwhat is 2+2\n");
     assert!(out.contains("the prompt is clear, sent as it is") && out.contains("ANSWERED"), "{}", out);
-    // only the questions expert was asked: no areas, so no questions request
-    assert_eq!(got.lock().unwrap().iter().filter(|b| b.starts_with("ADVISOR")).count(), 1);
+    // NONE gets a second look (CLEAR here), and no questions request
+    assert!(out.contains("a second look before it goes as it is"), "{}", out);
+    assert_eq!(got.lock().unwrap().iter().filter(|b| b.starts_with("ADVISOR")).count(), 2);
     // off (the default): the model is asked nothing but the chat
     let (port, got) = fake(QS);
     run(port, "what is 2+2\n/advisor on\n/advisor off\nand 3+3\n");
@@ -326,4 +332,20 @@ fn what_the_message_settles_is_shown_and_passed_on() {
     assert!(qs.contains("Already settled by the message itself") && qs.contains("- the tool kind named") && qs.contains("- language: which language goes with it"), "settled not passed to the questions");
     let user = g.iter().find(|b| b.contains("areas of the user's layer")).unwrap();
     assert!(user.contains("- the tool kind named"), "settled not passed to the user's layer");
+}
+
+// The first reading said NONE for a request that leaves choices open (seen on a real model): the second look
+// names its areas, and the questions are asked after all
+#[test]
+fn none_gets_a_second_look_and_an_unclear_request_is_asked_about() {
+    let (port, got) = fake("NONE");
+    let out = run(port, "/advisor on\nmake an unclear thing\n\ny\n");
+    assert!(out.contains("a second look before it goes as it is"), "{}", out);
+    assert!(out.contains("builder's layer: 1 area: language") && out.contains("Which language? (1/1)"), "{}", out);
+    assert!(!out.contains("the prompt is clear, sent as it is"), "{}", out);
+    let g = got.lock().unwrap();
+    let second = g.iter().find(|b| b.contains("A first reading said")).unwrap();
+    assert!(second.contains("When you are unsure, it is not clear") && second.contains("answer only: CLEAR") && !second.contains("answer only: NONE"), "the second look has no NONE");
+    let rw = g.iter().find(|b| b.contains("You are the prompt expert")).unwrap();
+    assert!(rw.contains("Which language? -> Go"), "the recommended answer was taken");
 }
