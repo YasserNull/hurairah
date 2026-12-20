@@ -971,7 +971,7 @@ pub struct Repl {
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
-    touched: std::collections::HashMap<PathBuf, (usize, usize)>, // /edit-only: per file, its lines when this step first edited it and the lines its edits changed
+    touched: std::collections::HashMap<PathBuf, (usize, usize)>, // /edit-only: per file, its lines when this step first edited it and the lines its edits replaced or took out
     written: std::collections::HashSet<PathBuf>, // the files this request started with the write tool (append may add to them)
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     sum: Summary,             // this request's numbers, for the line at its end
@@ -4260,8 +4260,9 @@ impl Repl {
             return Ok(());
         }
         let (base, so_far) = self.touched.get(path).copied().unwrap_or((e.before, 0));
-        if tools::edit::too_big(base, so_far, e.changed()) {
-            return Err(tools::edit::too_big_note(&tools::edit::shown(cwd, path), base, so_far, e.changed()));
+        // the lines of the file this edit replaces or takes out (lines it only puts in are not a rewrite)
+        if tools::edit::too_big(base, so_far, e.removed.len()) {
+            return Err(tools::edit::too_big_note(&tools::edit::shown(cwd, path), base, so_far, e.removed.len()));
         }
         Ok(())
     }
@@ -4297,7 +4298,7 @@ impl Repl {
             Ok((text, e)) => {
                 if let Some(p) = checked {
                     let t = self.touched.entry(p).or_insert((e.before, 0));
-                    t.1 += e.changed();
+                    t.1 += e.removed.len();
                 }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
                 self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));

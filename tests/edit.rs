@@ -111,5 +111,5 @@ fn edits_that_change_most_of_a_file_are_a_rewrite() {
     assert!(edit::too_big(60, 0, 41));
     assert!(!edit::too_big(60, 0, 31), "31 lines is not over 40");
     let n = edit::too_big_note("src/a.rs", 100, 40, 11);
-    assert!(n.contains("11 of the 100 lines of src/a.rs") && n.contains("with the 40 lines this step's edits changed in it before, 51") && n.contains("smaller edits"), "{}", n);
+    assert!(n.contains("replace or remove 11 of the 100 lines of src/a.rs") && n.contains("with the 40 lines this step's edits replaced before, 51") && n.contains("smaller edits"), "{}", n);
 }

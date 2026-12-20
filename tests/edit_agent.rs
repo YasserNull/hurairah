@@ -238,9 +238,9 @@ fn an_edit_that_rewrites_most_of_a_file_is_refused() {
     }));
     let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nchange calc\n", &["calc.py"]);
     let got = got.lock().unwrap();
-    assert!(got[2].contains("not edited: this edit would change 60 of the 100 lines of calc.py") && got[2].contains("smaller edits"), "{}", got[2]);
+    assert!(got[2].contains("not edited: this edit would replace or remove 60 of the 100 lines of calc.py") && got[2].contains("smaller edits"), "{}", got[2]);
     assert!(got[3].contains("edited calc.py: lines 1-30"), "{}", got[3]);
-    assert!(got[4].contains("would change 30 of the 100 lines") && got[4].contains("before, 60"), "{}", got[4]);
+    assert!(got[4].contains("would replace or remove 30 of the 100 lines") && got[4].contains("before, 60"), "{}", got[4]);
     assert!(got[5].contains("edited calc.py: lines 90-91"), "{}", got[5]);
     let f = &files[0];
     assert!(f.starts_with("w0 = 0\n") && f.contains("w29 = 0\nv31 = 31\n") && f.contains("v60 = 60\n") && f.contains("w1 = 0\nv92 = 92"), "{}\n{}", f, out);
@@ -265,4 +265,30 @@ fn a_small_file_or_one_this_request_wrote_may_be_changed_whole() {
     let got = got.lock().unwrap();
     assert!(got[2].contains("edited calc.py: lines 1-30"), "{}", got[2]);
     assert!(got[4].contains("edited new.py: lines 1-80"), "{}", got[4]);
+}
+
+#[test]
+fn putting_in_new_lines_is_not_a_rewrite() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let a = |start: usize, end: usize, new: &str| {
+            let a = hurairah::json::Json::obj(vec![("path", hurairah::json::Json::str("calc.py")), ("start", hurairah::json::Json::Num(start as f64)), ("end", hurairah::json::Json::Num(end as f64)), ("new", hurairah::json::Json::str(new))]);
+            call(&format!("e{}", n), "edit", &a.dump())
+        };
+        match n {
+            1 => sse(&[call("c1", "command", &lines_file(100)), done("tool_calls")]),
+            // 60 new lines put in after line 50: nothing of the file is replaced
+            2 => sse(&[a(51, 50, &replacement(60)), done("tool_calls")]),
+            // replacing 60 of its lines is still a rewrite
+            3 => sse(&[a(1, 60, &replacement(60)), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nadd to calc\n", &["calc.py"]);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("edited calc.py: 60 line(s) put in at line 51 (the file has 160 lines now)"), "{}", got[2]);
+    assert!(got[3].contains("would replace or remove 60 of the 100 lines"), "{}", got[3]);
+    assert!(files[0].starts_with("v1 = 1\n") && files[0].contains("v50 = 50\nw0 = 0\n") && files[0].contains("w59 = 0\nv51 = 51\n"), "{}\n{}", files[0], out);
 }
