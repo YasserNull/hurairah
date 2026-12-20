@@ -45,6 +45,46 @@ pub fn worker_switches(sw: &Switches) -> Switches {
     Switches { todo: false, experts: false, ..sw.clone() }
 }
 
+// The step a worker is doing now: its place in the list, its text and context.
+#[derive(Debug, Clone)]
+pub struct Current {
+    pub i: usize,
+    pub total: usize,
+    pub text: String,
+    pub context: String,
+}
+
+// One request's run of workers. Made when its first step goes out, dropped when the user's next message starts
+// a new request. While a worker runs, `main` holds the main chat (and the prompt size it had), and the REPL's
+// messages are the worker's.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub prefix: Prefix,
+    pub main: Option<(Vec<Json>, u64)>,
+    pub current: Option<Current>,
+    pub reports: Vec<String>, // one line per step that ended, in order (the next workers get them)
+}
+
+impl Run {
+    pub fn new(prefix: Prefix) -> Run {
+        Run { prefix, main: None, current: None, reports: Vec::new() }
+    }
+
+    pub fn working(&self) -> bool {
+        self.main.is_some()
+    }
+}
+
+// the report line of a step as the main chat and the next workers get it
+pub fn report_line(c: &Current, status: &str) -> String {
+    format!("Step {}/{} {}: {}", c.i + 1, c.total, status, c.text.trim())
+}
+
+// the message that brings a step's report into the main chat
+pub fn report_message(line: &str) -> String {
+    format!("[Fission report: a worker did this step in its own chat, and the application recorded how it ended]\n{}", line)
+}
+
 // the most earlier steps a worker's task lists (the newest), and how much of the user's request it gets
 pub const EARLIER: usize = 10;
 pub const REQUEST_MAX: usize = 4000;

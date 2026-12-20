@@ -19,11 +19,15 @@ impl Repl {
     // that message and the chat's next turn goes on from the same cache
     pub(super) fn in_chat_thread(&self, msgs: Vec<Json>, note: &str, done: impl FnOnce(Result<String, String>) + Send + 'static) -> Step {
         let cancel = Arc::new(AtomicBool::new(false));
-        let sys = self.system_text();
+        let (sys, worker_defs) = self.chat_parts();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let chat = tools::wire(&self.messages, &sys, self.mode, full);
-        // the tools the turn's first request will offer (its count of calls starts again at 0)
-        let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        // the tools the turn's first request will offer (its count of calls starts again at 0); a worker's are fixed
+        let defs = match worker_defs {
+            Some(d) => d,
+            None if self.mode == Mode::Native => tools::defs(&self.sw),
+            None => Json::Arr(vec![]),
+        };
         let req = api::chat_request_tools(&self.model.id, &crate::advisor::in_chat_with(chat, msgs, note), self.judge_effort().as_deref(), Some(&defs));
         let (ep, c2) = (self.ep.clone(), cancel.clone());
         thread::spawn(move || done(learn::server::ask(&ep, &req, None, c2).map(|v| if v.content.trim().is_empty() { v.reasoning } else { v.content })));

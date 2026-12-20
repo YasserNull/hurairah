@@ -1001,6 +1001,8 @@ pub struct Repl {
     fix_part: Option<Part>,   // /code-reviewer: the part the failure cut short, so the first fix step's review covers what it wrote too
     plan_only: bool,          // /steps: the to-do list was written outside a step: the rest of this turn only plans (no command runs) until the steps start
     drive: Option<Drive>,     // /steps: the step given to the model
+    fission: Option<crate::fission::Run>, // /fission: this request's workers (while one runs, the main chat waits in it)
+    request_line: Option<String>, // the prompt this request started with, as sent (the advisor's, if it rewrote it)
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
@@ -1427,6 +1429,8 @@ impl Repl {
             fix_rounds: 0,
             fix_part: None,
             plan_only: false,
+            fission: None,
+            request_line: None,
             drive: None,
             prompt_used: 0,
             last_req: None,
@@ -1482,6 +1486,7 @@ impl Repl {
         self.todo.clear();
         self.todo_new = false;
         self.drive = None;
+        self.fission = None;
         self.part = None;
         self.prompt_used = 0;
         self.last_req = None;
@@ -1512,17 +1517,22 @@ impl Repl {
 
     // after each answer: the whole chat to its file
     fn save(&mut self) {
-        if !session::worth_keeping(&self.messages) {
+        // while a /fission worker runs, the chat saved is the main one, not the worker's
+        let messages = match self.fission.as_ref().and_then(|f| f.main.as_ref()) {
+            Some((m, _)) => m.clone(),
+            None => self.messages.clone(),
+        };
+        if !session::worth_keeping(&messages) {
             return;
         }
         let file = self.chat.get_or_insert_with(|| session::new_file(&session::root())).clone();
         let s = session::Session {
             file,
-            title: session::title_of(&self.messages),
+            title: session::title_of(&messages),
             model: self.model.id.clone(),
             created: self.created,
             updated: now_secs(),
-            messages: self.messages.clone(),
+            messages,
         };
         if let Err(e) = s.save() {
             out(&format!("{}could not save this chat ({}): {}{}\n", self.c(DIM), s.file.display(), e, self.c(RESET)));
@@ -2219,6 +2229,8 @@ impl Repl {
         self.sum_from = Some(Instant::now());
         self.tested = false;
         self.drive = None;
+        self.fission = None;
+        self.request_line = None;
         self.went_on = false;
         self.repeats.clear();
         self.backs = 0;
@@ -2241,6 +2253,10 @@ impl Repl {
         let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref(), &self.skills_project) } else { None };
         if self.sw.experts && crate::experts::mentioned(line).iter().any(|n| n == "planner") {
             self.planner_used = true;
+        }
+        // the first prompt of a request is the user's (or the advisor's rewrite of it): /fission's workers get it
+        if self.request_line.is_none() {
+            self.request_line = Some(line.to_string());
         }
         let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
@@ -3180,6 +3196,15 @@ impl Repl {
         Step::Idle
     }
 
+    // what a request adds to the chat's system message, and the tool definitions when they are fixed: a /fission
+    // worker's are its frozen prefix (its system message has them already), so the note is empty
+    fn chat_parts(&self) -> (String, Option<Json>) {
+        match self.fission.as_ref().filter(|f| f.working()) {
+            Some(f) => (String::new(), Some(f.prefix.defs.clone())),
+            None => (self.system_text(), None),
+        }
+    }
+
     // the tools part of the system prompt, with the skill index after it
     fn system_text(&self) -> String {
         let n = tools::system_note(&self.sw, self.mode);
@@ -3190,15 +3215,20 @@ impl Repl {
     fn ask(&self, tx: Sender<Ev>) -> Answer {
         let cancel = Arc::new(AtomicBool::new(false));
         // the system prompt says which tools are on; near the end of the context older results are cut
-        let note = self.system_text();
+        let (note, worker_defs) = self.chat_parts();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
         let mut messages = tools::wire(&self.messages, &note, self.mode, full);
         if self.turn_calls >= self.sw.calls {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
             tools::tail_note(&mut messages, &tools::limit_note(self.sw.calls));
         }
-        // past the limit of calls for one message, no tools: the model answers with what it has
-        let defs = if self.mode == Mode::Native && self.turn_calls < self.sw.calls { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        // past the limit of calls for one message, no tools: the model answers with what it has. A /fission worker
+        // keeps its tools (they are part of the prefix every worker shares); the note says no tool runs again.
+        let defs = match worker_defs {
+            Some(d) => d,
+            None if self.mode == Mode::Native && self.turn_calls < self.sw.calls => tools::defs(&self.sw),
+            None => Json::Arr(vec![]),
+        };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
         let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
         let ids = self.note_ids();
@@ -3567,7 +3597,6 @@ impl Repl {
                 self.queue.clear();
                 let ck = self.clock(&a);
                 self.sum.add(&api::Stats::default(), &ck);
-                self.end_jobs();
                 if !a.content.is_empty() {
                     self.messages.push(msg("assistant", &a.content));
                 } else if self.messages.last().map(|m| m.get("role").and_then(|x| x.as_str()) == Some("user")).unwrap_or(false) {
@@ -3577,6 +3606,9 @@ impl Repl {
                     // tool results came before: an answer closes them
                     self.messages.push(msg("assistant", "(stopped)"));
                 }
+                // a worker's chat is set right above; then the main chat comes back with the step's report
+                self.worker_back(if self.stopped_request { "stopped" } else { "failed: server error" });
+                self.end_jobs();
                 self.save();
                 Step::Idle
             }
@@ -3648,6 +3680,7 @@ impl Repl {
 
     // /steps: the step that was given is done; the next open one goes
     fn close_and_next(&mut self, dr: Drive, tx: &Sender<Ev>) -> Option<Step> {
+        self.worker_back("done");
         if todo::close(&mut self.todo, &dr.text) {
             out(&format!("{}· step done: {}{}\n", self.c(DIM), cut(&dr.text, 80), self.c(RESET)));
         }
@@ -3690,14 +3723,67 @@ impl Repl {
                     shown.push(e);
                 }
             }
-            return Some(self.submit_now(&tools::errors::fix_prompt(i, total, &text, &errs, &snips, &cmd), tx));
+            let fix = tools::errors::fix_prompt(i, total, &text, &errs, &snips, &cmd);
+            return Some(self.step_submit(i, total, Some(fix), tx));
         }
-        Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
+        Some(self.step_submit(i, total, None, tx))
+    }
+
+    // A step goes to the model: as a turn of the chat, or with /fission as a worker with messages of its own (the
+    // shared prefix, then its task). `fix`: a fix step's own message (its errors and their lines), which a worker
+    // gets in place of the task message.
+    fn step_submit(&mut self, i: usize, total: usize, fix: Option<String>, tx: &Sender<Ev>) -> Step {
+        let item = self.todo[i].clone();
+        if !self.fission_on() {
+            let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text));
+            return self.submit_now(&prompt, tx);
+        }
+        if self.fission.is_none() {
+            let prefix = self.worker_prefix();
+            self.fission = Some(crate::fission::Run::new(prefix));
+        }
+        let request = self.request_line.clone().unwrap_or_default();
+        let run = self.fission.as_mut().expect("made above");
+        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports));
+        // the main chat waits; the worker starts with the shared prefix alone
+        run.main = Some((std::mem::take(&mut self.messages), self.prompt_used));
+        run.current = Some(crate::fission::Current { i, total, text: item.text.clone(), context: item.context.clone() });
+        self.messages = vec![msg("system", &run.prefix.system)];
+        self.prompt_used = 0;
+        // another worker's calls are not this one's: a call it repeats is new to it
+        self.repeats.clear();
+        self.submit_now(&task, tx)
+    }
+
+    // the prefix every worker of this request shares, made from the chat's system parts as they are now
+    fn worker_prefix(&self) -> crate::fission::Prefix {
+        let wsw = crate::fission::worker_switches(&self.sw);
+        let note = tools::system_note_for(&wsw, self.mode, &crate::fission::HIDDEN_TOOLS);
+        let skills = tools::skills_note(&self.sw, self.project_root().as_deref());
+        let note = if skills.is_empty() { note } else { format!("{}\n\n{}", note, skills) };
+        let defs = if self.mode == Mode::Native { tools::defs(&wsw) } else { Json::Arr(vec![]) };
+        crate::fission::prefix(SYSTEM, &self.project_block, &note, defs)
+    }
+
+    // A worker's step is over (or stopped): the main chat comes back, with the step's report at its end. `status`
+    // says how the step ended. Nothing happens when no worker runs.
+    fn worker_back(&mut self, status: &str) {
+        let Some(run) = self.fission.as_mut() else { return };
+        let Some((main, used)) = run.main.take() else { return };
+        self.messages = main;
+        self.prompt_used = used;
+        let Some(cur) = run.current.take() else { return };
+        let line = crate::fission::report_line(&cur, status);
+        run.reports.push(line.clone());
+        self.messages.push(msg("user", &crate::fission::report_message(&line)));
+        out(&format!("{}· fission: {}{}\n", self.c(DIM), cut(&line, 120), self.c(RESET)));
     }
 
     // the answer to the message is over: every job still running is stopped
     // (the request is over too: its summary line)
     fn end_jobs(&mut self) {
+        // a worker still out when the request ends: its step stopped, and the main chat comes back
+        self.worker_back("stopped");
         let was = self.jobs.lock().unwrap().stop_all();
         for c in was {
             out(&format!("{}· stopped the job left running: {}{}\n", self.c(DIM), cut(&c, 80), self.c(RESET)));
@@ -3713,6 +3799,8 @@ impl Repl {
     // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
     // them: run or write tests, read the output and logs, fix until it passes. Once per request.
     fn test_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        // the steps stopped with a worker out: the main chat comes back before anything else
+        self.worker_back("stopped");
         if !self.sw.tests || !self.sw.command.on() || self.tested || !self.sw.map_here {
             return None;
         }
@@ -3859,6 +3947,12 @@ impl Repl {
             }
             self.repeat_run = 0;
             self.repeats.add_call(&call.id, &name, &call.args);
+            // a /fission worker has no to-do list and no experts (they are the main agent's)
+            if self.fission.as_ref().map(|f| f.working()).unwrap_or(false) && crate::fission::HIDDEN_TOOLS.contains(&name.as_str()) {
+                self.tool_line(&format!("{} · not a worker's tool", name));
+                self.add_result(&call, &format!("{} is not one of your tools: you do one step of a plan the main agent keeps. Do your step with your tools and end with your short answer.", name));
+                continue;
+            }
             match name.as_str() {
                 "expert" => {
                     let want = call.arg("name").unwrap_or_default();

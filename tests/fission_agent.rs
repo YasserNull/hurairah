@@ -1,0 +1,212 @@
+// /fission through the whole program against a fake server: each step of /steps runs as a worker with messages
+// of its own (the shared prefix and its task), and the main chat gets only a report of each step.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Route = Box<dyn Fn(&str, &str, usize) -> String + Send>;
+
+// a fake server: route(path, body, n) gives the reply, n counts the chat requests (the reviewer's too)
+fn server(route: Route) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut buf = Vec::new();
+            let mut b = [0u8; 65536];
+            let (path, body) = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                buf.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        break (t.split_whitespace().nth(1).unwrap_or("").to_string(), t[i + 4..].to_string());
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+            };
+            let n = if path.starts_with("/v1/chat") {
+                let mut g = g.lock().unwrap();
+                g.push(body.clone());
+                g.len()
+            } else {
+                0
+            };
+            let _ = s.write_all(route(&path, &body, n).as_bytes());
+        }
+    });
+    (port, got)
+}
+
+fn http(ctype: &str, body: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", ctype, body.len(), body)
+}
+
+fn sse(events: &[String]) -> String {
+    let mut body = String::new();
+    for e in events {
+        body.push_str(&format!("data: {}\n\n", e));
+    }
+    body.push_str("data: [DONE]\n\n");
+    http("text/event-stream", &body)
+}
+
+fn content(t: &str) -> String {
+    format!(r#"{{"choices":[{{"delta":{{"content":{}}}}}]}}"#, hurairah::json::Json::str(t).dump())
+}
+
+fn done(why: &str) -> String {
+    format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{}"}}]}}"#, why)
+}
+
+// the reviewer's answer: a request of its own, not streamed
+#[allow(dead_code)]
+fn reviewed(t: &str) -> String {
+    http("application/json", &format!(r#"{{"choices":[{{"message":{{"content":{}}},"finish_reason":"stop"}}]}}"#, hurairah::json::Json::str(t).dump()))
+}
+
+fn call(id: &str, name: &str, args: &str) -> String {
+    call_at(0, id, name, args)
+}
+
+// a second call in the same answer has its own index
+fn call_at(i: usize, id: &str, name: &str, args: &str) -> String {
+    let a = hurairah::json::Json::str(args).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{},"id":"{}","type":"function","function":{{"name":"{}","arguments":{}}}}}]}}}}]}}"#, i, id, name, a)
+}
+
+const NATIVE: &str = "{% if tools %}{{ tools | tojson }}<tool_call>{\"name\": ...}</tool_call>{% endif %}";
+
+fn base(path: &str) -> Option<String> {
+    if path.starts_with("/v1/models") {
+        return Some(http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#));
+    }
+    if path.starts_with("/props") {
+        return Some(http("application/json", &format!(r#"{{"chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump())));
+    }
+    None
+}
+
+
+// runs hurairah in a folder of its own; gives what it printed and the files asked for, as they are at the end
+fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
+    let home = std::env::temp_dir().join(format!("hurairah-fission-agent-{}-{}", std::process::id(), port));
+    let _ = std::fs::remove_dir_all(&home);
+    let work = home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
+        .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .env("HURAIRAH_HOME", &home)
+        .current_dir(&work)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    let files = read.iter().map(|p| std::fs::read_to_string(work.join(p)).unwrap_or_default()).collect();
+    let _ = std::fs::remove_dir_all(&home);
+    (format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), files)
+}
+
+// the last user message of a request
+#[allow(dead_code)]
+fn asked(body: &str) -> String {
+    let v = hurairah::json::parse(body).unwrap();
+    let m = v.get("messages").and_then(|m| m.as_arr()).unwrap();
+    let last = m.iter().rev().find(|x| x.get("role").and_then(|r| r.as_str()) == Some("user")).unwrap();
+    last.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string()
+}
+
+
+fn msgs(body: &str) -> Vec<hurairah::json::Json> {
+    let v = hurairah::json::parse(body).unwrap();
+    v.get("messages").and_then(|m| m.as_arr()).unwrap().to_vec()
+}
+
+fn system_of(body: &str) -> String {
+    msgs(body)[0].get("content").and_then(|c| c.as_str()).unwrap_or("").to_string()
+}
+
+fn tools_of(body: &str) -> String {
+    hurairah::json::parse(body).unwrap().get("tools").map(|t| t.dump()).unwrap_or_default()
+}
+
+const PLAN: &str = r#"{"items": [{"text": "write one", "context": "a.txt holds the word one"}, {"text": "read one back"}]}"#;
+
+#[test]
+fn each_step_is_a_worker_and_the_main_chat_gets_reports() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", PLAN), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            // worker 1
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt && cat a.txt"}"#), done("tool_calls")]),
+            4 => sse(&[content("WORKER ONE SAYS: wrote a.txt"), done("stop")]),
+            // worker 2
+            5 => sse(&[call("c2", "command", r#"{"cmd": "cat a.txt"}"#), done("tool_calls")]),
+            6 => sse(&[content("read it"), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nand now?\n", &["a.txt"]);
+    assert_eq!(files[0], "one\n", "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 7, "{}", out);
+    // a worker starts with the shared prefix and its task alone
+    let w1 = msgs(&got[2]);
+    assert_eq!(w1.len(), 2, "{}", got[2]);
+    assert!(system_of(&got[2]).contains("working as a worker on one step"), "{}", got[2]);
+    let task1 = w1[1].get("content").and_then(|c| c.as_str()).unwrap();
+    assert!(task1.starts_with("Your step, 1 of 2: write one") && task1.contains("a.txt holds the word one") && task1.contains("make it"), "{}", task1);
+    // no to-do list and no experts in its tools
+    assert!(!tools_of(&got[2]).contains("\"todo\"") && !tools_of(&got[2]).contains("\"expert\""), "{}", tools_of(&got[2]));
+    // the second worker: the same prefix to the byte, nothing of the first worker's chat, its report only
+    assert_eq!(system_of(&got[4]), system_of(&got[2]));
+    assert_eq!(tools_of(&got[4]), tools_of(&got[2]));
+    assert_eq!(msgs(&got[4]).len(), 2, "{}", got[4]);
+    assert!(!got[4].contains("WORKER ONE SAYS"), "{}", got[4]);
+    assert!(got[4].contains("Step 1/2 done: write one"), "{}", got[4]);
+    // the main chat comes back: the plan, then the two reports, and none of the workers' turns
+    let main = &got[6];
+    assert!(!system_of(main).contains("working as a worker"), "{}", main);
+    assert!(main.contains("Step 1/2 done: write one") && main.contains("Step 2/2 done: read one back") && main.contains("and now?"), "{}", main);
+    assert!(!main.contains("WORKER ONE SAYS") && !main.contains("cat a.txt"), "{}", main);
+    assert!(out.contains("· fission: Step 1/2 done: write one"), "{}", out);
+}
+
+#[test]
+fn with_fission_off_the_steps_share_the_chat() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", PLAN), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt"}"#), done("tool_calls")]),
+            4 => sse(&[content("WORKER ONE SAYS: wrote a.txt"), done("stop")]),
+            5 => sse(&[call("c2", "command", r#"{"cmd": "cat a.txt"}"#), done("tool_calls")]),
+            6 => sse(&[content("read it"), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{}", out);
+    assert!(got[4].contains("WORKER ONE SAYS") && got[4].contains("Step 2 of 2 on the to-do list"), "{}", got[4]);
+    assert!(!out.contains("· fission:"), "{}", out);
+}
