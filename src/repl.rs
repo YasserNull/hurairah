@@ -985,6 +985,7 @@ pub struct Repl {
     searx: Option<String>,
     idle_minutes: u64,
     chat: Option<PathBuf>,                // the file this chat is saved in; None until it has a question
+    pending: Option<session::Pending>,    // the answer being written, as far as it got (saved with the chat every few seconds)
     created: u64,
     chats: Option<Vec<session::Session>>, // saved chats other than this one, read when /resume needs them
     mode: Mode,               // how the model calls tools: native tool calls, or CALL lines in the text
@@ -1215,7 +1216,11 @@ struct Answer {
     last_at: Instant,                   // the server's last sign (any piece, or prompt progress)
     stalled: Option<u64>,               // the answer was stopped after this many seconds with nothing from the server
     resume_id: Option<String>,          // BadPolyStrata: this request's id in its resume store (strata_resume_id)
+    kept_at: Instant,                   // what was written was last saved with the chat (keep_pending)
 }
+
+// how often an answer being written is saved with the chat, so it can go on after a stop (hurairah's or the server's)
+const KEEP_EVERY: Duration = Duration::from_secs(2);
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
 // or the model thinking with /thinking off. None once text is streaming (the text itself shows it moving).
@@ -1430,6 +1435,7 @@ impl Repl {
             searx: None,
             idle_minutes: 60,
             chat: None,
+            pending: None,
             created: 0,
             chats: None,
             mode: Mode::Native,
@@ -1539,6 +1545,7 @@ impl Repl {
         self.prompt_used = 0;
         self.last_req = None;
         self.chat = None;
+        self.pending = None;
         self.created = now_secs();
         self.chats = None;
         self.messages.clear();
@@ -1586,6 +1593,8 @@ impl Repl {
             return;
         }
         let file = self.chat.get_or_insert_with(|| session::new_file(&session::root())).clone();
+        // a worker's answer is not the main chat's: it is not kept with it
+        let pending = if self.fission.as_ref().and_then(|f| f.main.as_ref()).is_some() { None } else { self.pending.clone() };
         let s = session::Session {
             file,
             title: session::title_of(&messages),
@@ -1593,6 +1602,7 @@ impl Repl {
             created: self.created,
             updated: now_secs(),
             messages,
+            pending,
         };
         if let Err(e) = s.save() {
             out(&format!("{}could not save this chat ({}): {}{}\n", self.c(DIM), s.file.display(), e, self.c(RESET)));
@@ -2106,6 +2116,9 @@ impl Repl {
                     if let Step::Answering(a) = &mut busy {
                         a.last_at = Instant::now();
                         self.show_delta(a, d);
+                        if a.kept_at.elapsed() >= KEEP_EVERY {
+                            self.keep_pending(a);
+                        }
                     }
                 }
                 Ev::Research(e) => {
@@ -3407,6 +3420,7 @@ impl Repl {
             last_at: Instant::now(),
             stalled: None,
             resume_id: None,
+            kept_at: Instant::now(),
             req: sent,
         }
     }
@@ -3592,9 +3606,23 @@ impl Repl {
         }
     }
 
+    // the answer as far as it got, saved with the chat: if the server or hurairah stops, it can go on from there
+    fn keep_pending(&mut self, a: &mut Answer) {
+        a.kept_at = Instant::now();
+        if a.req.is_null() || (a.think.is_empty() && a.content.is_empty()) {
+            return;
+        }
+        self.pending = Some(session::Pending { think: a.think.clone(), content: a.content.clone(), resume_id: a.resume_id.clone(), req: a.req.clone() });
+        self.save();
+    }
+
     fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>, tx: &Sender<Ev>) -> Step {
         let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         self.clear_live(&mut a);
+        // the answer ended: what was kept of it while it was written goes (a cut that can go on keeps it again)
+        if self.pending.take().is_some() {
+            self.save();
+        }
         if a.hidden_thinking {
             let secs = a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0);
             out(&format!("{}· thought for {:.1}s (~{} tokens){}\n", dim, secs, a.think_chunks, r));

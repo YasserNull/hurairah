@@ -1,7 +1,9 @@
 // Chats are kept on disk so /resume can go back to one. Research has its own folders (research/);
 // this is only the conversation.
 //   $HURAIRAH_HOME/sessions, else ~/.hurairah/sessions
-//   one file per chat: {"title", "model", "created", "updated", "messages": [...]}
+//   one file per chat: {"title", "model", "created", "updated", "messages": [...]}, and "pending" while an answer is
+//   being written: what it has so far and its request, so an answer cut off (the server or hurairah stopped) can go
+//   on from where it stopped (/continue, /resume)
 
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
@@ -32,6 +34,42 @@ pub struct Session {
     pub created: u64,
     pub updated: u64,
     pub messages: Vec<Json>,
+    pub pending: Option<Pending>,
+}
+
+// An answer not finished yet: its thinking and text so far, the server's id for its request (BadPolyStrata's resume
+// store) and the request as it was sent, so the same request goes again with what is written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    pub think: String,
+    pub content: String,
+    pub resume_id: Option<String>,
+    pub req: Json,
+}
+
+impl Pending {
+    pub fn to_json(&self) -> Json {
+        let mut kv = vec![("think", Json::str(&self.think)), ("content", Json::str(&self.content))];
+        if let Some(id) = &self.resume_id {
+            kv.push(("resume_id", Json::str(id)));
+        }
+        kv.push(("req", self.req.clone()));
+        Json::obj(kv)
+    }
+
+    // None for anything but an object with a request that has messages
+    pub fn from_json(v: &Json) -> Option<Pending> {
+        let req = v.get("req")?;
+        req.get("messages")?.as_arr()?;
+        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+        let id = v.get("resume_id").and_then(Json::as_str).filter(|i| crate::api::resume_id_ok(i)).map(|i| i.to_string());
+        Some(Pending { think: s("think"), content: s("content"), resume_id: id, req: req.clone() })
+    }
+
+    // what was written, in characters (thinking and text)
+    pub fn chars(&self) -> usize {
+        self.think.chars().count() + self.content.chars().count()
+    }
 }
 
 // the first question, on one line, for the list
@@ -65,13 +103,17 @@ pub fn new_file(root: &Path) -> PathBuf {
 
 impl Session {
     pub fn to_json(&self) -> Json {
-        Json::obj(vec![
+        let mut kv = vec![
             ("title", Json::str(&self.title)),
             ("model", Json::str(&self.model)),
             ("created", Json::Num(self.created as f64)),
             ("updated", Json::Num(self.updated as f64)),
             ("messages", Json::Arr(self.messages.clone())),
-        ])
+        ];
+        if let Some(p) = &self.pending {
+            kv.push(("pending", p.to_json()));
+        }
+        Json::obj(kv)
     }
 
     // write a temporary file, then rename: a crash leaves the old chat or the new one, never half
@@ -90,7 +132,8 @@ impl Session {
         let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("").to_string();
         let n = |k: &str| v.get(k).and_then(Json::as_f64).unwrap_or(0.0) as u64;
         let messages = v.get("messages").and_then(Json::as_arr).map(|a| a.to_vec()).unwrap_or_default();
-        Ok(Session { file: file.to_path_buf(), title: s("title"), model: s("model"), created: n("created"), updated: n("updated"), messages })
+        let pending = v.get("pending").and_then(Pending::from_json);
+        Ok(Session { file: file.to_path_buf(), title: s("title"), model: s("model"), created: n("created"), updated: n("updated"), messages, pending })
     }
 }
 
