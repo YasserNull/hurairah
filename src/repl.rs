@@ -259,6 +259,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/code-reviewer", "each part of code written is reviewed (bugs, logic, useless code, a better algorithm) and fixed", true));
     all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
+    all.push(item("/stall", "seconds a silent server may take before an answer is stopped (/stall N, 0: never)", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
     all.push(item("/skills", "skills: the model loads them; @experts/skills designs one (list shows them)", true));
@@ -354,6 +355,7 @@ pub enum Command {
     Review(Option<bool>),     // /code-reviewer; None: toggle
     EditOnly(Option<bool>),   // /edit-only; None: toggle
     Calls(Option<usize>),     // None: say how many
+    Stall(Option<u64>),       // None: say how long
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -451,6 +453,13 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Calls(None),
             Some(a) => match crate::settings::calls_named(a) {
                 Some(n) => Command::Calls(Some(n)),
+                None => Command::Unknown(line.to_string()),
+            },
+        },
+        "/stall" => match arg.as_deref() {
+            None => Command::Stall(None),
+            Some(a) => match crate::settings::stall_named(a) {
+                Some(n) => Command::Stall(Some(n)),
                 None => Command::Unknown(line.to_string()),
             },
         },
@@ -1187,6 +1196,8 @@ struct Answer {
     watch: String,                      // the answer's text and calls as they stream, looked at for a loop
     watched: usize,                     // how much of it was looked at last
     looped: Option<String>,             // the piece it kept writing again (the answer was stopped for it)
+    last_at: Instant,                   // the server's last sign (any piece, or prompt progress)
+    stalled: Option<u64>,               // the answer was stopped after this many seconds with nothing from the server
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -1801,7 +1812,10 @@ impl Repl {
                 Ok(ev) => ev,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     match &mut busy {
-                        Step::Answering(a) => self.draw_live(a),
+                        Step::Answering(a) => {
+                            self.check_stall(a);
+                            self.draw_live(a)
+                        }
                         Step::Researching(r) if r.model.step_at.is_some() => {
                             let s = r.status.clone();
                             self.research_status(r, &s);
@@ -2073,6 +2087,7 @@ impl Repl {
                 }
                 Ev::Delta(d) => {
                     if let Step::Answering(a) = &mut busy {
+                        a.last_at = Instant::now();
                         self.show_delta(a, d);
                     }
                 }
@@ -2469,6 +2484,14 @@ impl Repl {
                     self.save_switches();
                 }
                 out(&format!("{}calls {}: tool calls for one turn; past them the turn ends and the work goes on in a new turn{}\n", d, self.sw.calls, r));
+            }
+            Command::Stall(n) => {
+                if let Some(n) = n {
+                    self.sw.stall = n;
+                    self.save_switches();
+                }
+                let what = if self.sw.stall == 0 { "off: an answer is never stopped for a silent server".to_string() } else { format!("{} s: an answer the server sends nothing for that long is stopped as failed ({} s before its first sign)", self.sw.stall, self.sw.stall * crate::settings::STALL_FIRST) };
+                out(&format!("{}stall {}{}\n", d, what, r));
             }
             Command::Steps(on) => {
                 self.sw.steps = on.unwrap_or(!self.sw.steps);
@@ -3347,6 +3370,8 @@ impl Repl {
             watch: String::new(),
             watched: 0,
             looped: None,
+            last_at: Instant::now(),
+            stalled: None,
             req: sent,
         }
     }
@@ -3438,6 +3463,20 @@ impl Repl {
                 self.show_call(a, index, name.as_deref(), &args);
                 a.calls.add(index, id, name, &args);
             }
+        }
+    }
+
+    // /stall: the server sent nothing (no piece, no prompt progress) for too long: the answer is stopped, and
+    // finish() takes it as the server failing (a /fission worker's step then goes to the main agent)
+    fn check_stall(&self, a: &mut Answer) {
+        if self.sw.stall == 0 || a.stalled.is_some() || a.looped.is_some() || a.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let limit = if a.first_at.is_none() && a.progress.is_none() { self.sw.stall * crate::settings::STALL_FIRST } else { self.sw.stall };
+        let quiet = a.last_at.elapsed().as_secs();
+        if quiet >= limit {
+            a.stalled = Some(quiet);
+            a.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -3549,6 +3588,11 @@ impl Repl {
         // the stream ended on its own before the stop reached it (a fast server sends the whole answer at once):
         // a piece written again and again is still a repeat caught, not an answer
         let res = if res.is_ok() && a.looped.is_some() { Err(StreamError::Cancelled) } else { res };
+        // /stall: hurairah stopped an answer the server had sent nothing for: the server failed, not the user
+        let res = match (res, a.stalled) {
+            (Err(StreamError::Cancelled), Some(secs)) => Err(StreamError::Failed(format!("the server sent nothing for {} s, so the answer was stopped (/stall sets how long)", secs))),
+            (res, _) => res,
+        };
         match res {
             Ok(()) => {
                 let (finish, stats) = match &a.done {

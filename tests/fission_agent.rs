@@ -466,3 +466,80 @@ fn a_git_commit_is_not_a_check_and_a_step_does_not_throw_work_away_unasked() {
     // the worker is told not to commit
     assert!(got[2].contains("you do not push or throw work away with git"), "{}", got[2]);
 }
+
+// a fake server that answers each connection on its own thread, so one answer can hang while others go on:
+// `hang(n)` true: the reply's head and first piece go out, then nothing for 30 s with the connection open
+fn hanging_server(route: Route, hang: fn(usize) -> bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    let route = Arc::new(Mutex::new(route));
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let (g, route) = (g.clone(), route.clone());
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 65536];
+                let (path, body) = loop {
+                    let n = s.read(&mut b).unwrap_or(0);
+                    buf.extend_from_slice(&b[..n]);
+                    let t = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(i) = t.find("\r\n\r\n") {
+                        let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                        if buf.len() >= i + 4 + len {
+                            break (t.split_whitespace().nth(1).unwrap_or("").to_string(), t[i + 4..].to_string());
+                        }
+                    }
+                    if n == 0 {
+                        break (String::new(), String::new());
+                    }
+                };
+                let n = if path.starts_with("/v1/chat") {
+                    let mut g = g.lock().unwrap();
+                    g.push(body.clone());
+                    g.len()
+                } else {
+                    0
+                };
+                if n > 0 && hang(n) {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                    let _ = s.write_all(format!("{}data: {}\n\n", head, r#"{"choices":[{"delta":{"content":"Writing it all now"}}]}"#).as_bytes());
+                    thread::sleep(std::time::Duration::from_secs(30));
+                    return;
+                }
+                let r = route.lock().unwrap()(&path, &body, n);
+                let _ = s.write_all(r.as_bytes());
+            });
+        }
+    });
+    (port, got)
+}
+
+#[test]
+fn a_worker_the_server_goes_silent_on_is_stopped_and_goes_to_the_main_agent() {
+    // a real run: a worker waited 846 s for an engine that said nothing. With /stall 5, five seconds of nothing
+    // stops the answer as the server failing, and the main agent decides (it is told to split the step)
+    let (port, got) = hanging_server(
+        Box::new(|path, _body, n| {
+            if let Some(r) = base(path) {
+                return r;
+            }
+            match n {
+                1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+                2 => sse(&[content("Planned."), done("stop")]),
+                4 => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+                _ => sse(&[content("Skipped it."), done("stop")]),
+            }
+        }),
+        |n| n == 3,
+    );
+    let t = std::time::Instant::now();
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\n/stall 5\nmake it\n", &[]);
+    assert!(t.elapsed().as_secs() < 25, "it waited for the server: {:?}", t.elapsed());
+    assert!(out.contains("Failed (the server failed: the server sent nothing for 5 s"), "{}", out);
+    assert!(out.contains("· fission: the main agent decides about the step (try 1 of 3)"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[3].contains("the server failed or went silent"), "{}", got[3]);
+}

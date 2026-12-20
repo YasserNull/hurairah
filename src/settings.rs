@@ -18,7 +18,7 @@
 //   edit-only on|off         (/edit-only: a file that exists is changed with the edit tool, never written again whole; on by default)
 //   fission on|off           (/fission: each step of /steps a worker with messages of its own; on by default)
 //   approval on|off          (/approval: nothing asks for a yes; on by default)
-//   calls N, thinking on|off, auto-scroll on|off, notes on|off, effort <level>|default
+//   calls N, stall N, thinking on|off, auto-scroll on|off, notes on|off, effort <level>|default
 // A missing file, line or value keeps the default: every switch on (raw, a way of showing, off), commands asked.
 
 use crate::session;
@@ -76,6 +76,7 @@ pub struct Switches {
     pub review: bool,   // /code-reviewer on: each part of code written (a step, or an answer that changed files) is reviewed
     pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
+    pub stall: u64,     // /stall N: seconds the server may send nothing during an answer before it is stopped; 0: never
     pub thinking: bool, // /thinking: the thinking text shown (off: a line counts it)
     pub auto_scroll: bool, // /auto-scroll: new text shows as it comes
     pub notes: bool,    // /notes: research writes Notes.md
@@ -88,6 +89,18 @@ pub struct Switches {
 pub const DEFAULT_CALLS: usize = 24;
 pub const MAX_CALLS: usize = 200;
 
+// seconds the server may send nothing during an answer (no text, thinking or prompt progress) before hurairah stops
+// it as failed. A real run's worker waited 846 s for an engine that said nothing, until the server ended it. Before
+// the answer's first sign the wait is longer (STALL_FIRST times), for a server that reads a long prompt silently.
+pub const DEFAULT_STALL: u64 = 180;
+pub const STALL_FIRST: u64 = 3;
+pub const MAX_STALL: u64 = 3600;
+
+// seconds from text: 0 (never) or 5 to MAX_STALL
+pub fn stall_named(v: &str) -> Option<u64> {
+    v.parse::<u64>().ok().filter(|n| *n == 0 || (5..=MAX_STALL).contains(n))
+}
+
 // a number of calls from text: 1 to MAX_CALLS
 pub fn calls_named(v: &str) -> Option<usize> {
     v.parse::<usize>().ok().filter(|n| (1..=MAX_CALLS).contains(n))
@@ -95,7 +108,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, stall: DEFAULT_STALL, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     }
 }
 
@@ -146,6 +159,7 @@ impl Switches {
                 "edit-only" => s.edit_only = on_off(v).unwrap_or(s.edit_only),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 "calls" => s.calls = calls_named(v).unwrap_or(s.calls),
+                "stall" => s.stall = stall_named(v).unwrap_or(s.stall),
                 "thinking" => s.thinking = on_off(v).unwrap_or(s.thinking),
                 "auto-scroll" => s.auto_scroll = on_off(v).unwrap_or(s.auto_scroll),
                 "notes" => s.notes = on_off(v).unwrap_or(s.notes),
@@ -160,7 +174,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\nstall {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -181,6 +195,7 @@ impl Switches {
             w(self.review),
             w(self.edit_only),
             self.calls,
+            self.stall,
             w(self.thinking),
             w(self.auto_scroll),
             w(self.notes),
