@@ -79,7 +79,12 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
-  already is checked, tested and reviewed. The programmer expert always comes with the planner. Ctrl+C stops; at
+  already is checked, tested and reviewed. The programmer expert always comes with the planner, and every work
+  request is planned first: with no planner, list or step yet in a request, a write or edit of a code file (or a
+  command that writes one) is not run (`plan first (the planner, then the steps)`), even when the advisor passed
+  the prompt as clear. A step's check builds the project when it has a way to build. An answer that writes the same
+  piece again and again while it streams, spaces aside (a copy one level deeper counts), is stopped, dropped and
+  asked again (`repeat caught · text: ...`). Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
 - `/fission on|off`: on by default (needs `/steps` and `/todo` on). Each step of `/steps` runs as a worker: the
   same model with messages of its own, so the chat does not grow with every step's turns. See Fission below.
@@ -124,7 +129,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/advisor on|off`: on by default. On, after each prompt you write the advisor works through its own experts
   (`include/experts/advisor`), each on a request of its own at the end of the chat, so the server reads only the
   advisor's message and the chat's cache stays:
-  1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions.
+  1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions;
+     when it says a prompt needs none, it reads it a second time with no way to say that (`a second look before it
+     goes as it is`), and a request that leaves a choice open is asked about.
      For a real request the questions go in two layers, each a request of its own to the questions expert, in
      this order: the builder's layer (how it is made: languages, libraries, frameworks, versions, the project's
      layout and parts, front end and back end, where it runs, its data, how it is tested; in another field the
