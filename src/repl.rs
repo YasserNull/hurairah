@@ -1214,6 +1214,7 @@ struct Answer {
     looped: Option<String>,             // the piece it kept writing again (the answer was stopped for it)
     last_at: Instant,                   // the server's last sign (any piece, or prompt progress)
     stalled: Option<u64>,               // the answer was stopped after this many seconds with nothing from the server
+    resume_id: Option<String>,          // BadPolyStrata: this request's id in its resume store (strata_resume_id)
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -3340,6 +3341,11 @@ impl Repl {
                 kv.push(("strata_side".to_string(), Json::Bool(true)));
             }
         }
+        // BadPolyStrata keeps the conversation on disk while it answers, in this project's .hurairah/resume, so an
+        // answer the server stops in goes on from its last checkpoint (/continue)
+        if let (Some(dir), Json::Obj(kv)) = (self.resume_dir(), &mut req) {
+            kv.push(("strata_resume_dir".to_string(), Json::str(&dir)));
+        }
         let ids = self.note_ids();
         if !ids.is_empty() {
             // the saved note records of this model go into the thinking where their step comes up
@@ -3400,6 +3406,7 @@ impl Repl {
             looped: None,
             last_at: Instant::now(),
             stalled: None,
+            resume_id: None,
             req: sent,
         }
     }
@@ -3476,7 +3483,8 @@ impl Repl {
                 Self::watch(a, &t);
             }
             Delta::Done { .. } => a.done = Some(d),
-            Delta::ResumeId(_) | Delta::Resumed(_) => {}
+            Delta::ResumeId(id) => a.resume_id = Some(id),
+            Delta::Resumed(_) => {}
             // a call written as text is held until it is whole: the live line says it is being written
             Delta::CallText(ref t) => {
                 Self::watch(a, t);
@@ -4061,6 +4069,18 @@ impl Repl {
     // the server is BadPolyStrata (its /props build says so): strata_pin and strata_side are there
     fn strata(&self) -> bool {
         self.build.as_deref().map(|b| b.starts_with("PolyStrata")).unwrap_or(false)
+    }
+
+    // where BadPolyStrata keeps this project's checkpoints: <root>/.hurairah/resume (absolute; .hurairah is made
+    // with its .gitignore, so git never sees them). None: not that server, or no project (a chat in $HOME or /).
+    fn resume_dir(&self) -> Option<String> {
+        if !self.strata() {
+            return None;
+        }
+        let root = self.project_root()?;
+        let root = if root.is_absolute() { root } else { std::env::current_dir().ok()?.join(root) };
+        project::ensure(&root).ok()?;
+        Some(project::dir(&root).join("resume").to_string_lossy().to_string())
     }
 
     // BadPolyStrata: the workers' prefix is read once and pinned, so no worker reads it again; once per prefix in
