@@ -158,3 +158,9 @@ fn the_reviewer_asks_at_the_end_of_the_chat_with_its_own_note() {
     let c = v[1].get("content").and_then(|c| c.as_str()).unwrap();
     assert!(c.starts_with(review::NOTE) && c.contains("code reviewer"));
 }
+
+#[test]
+fn the_reviewer_traces_the_entry_flow() {
+    let r = hurairah::review::REVIEWER;
+    assert!(r.contains("Trace the flow from the program's entry point") && r.contains("builds but never starts its work"));
+}

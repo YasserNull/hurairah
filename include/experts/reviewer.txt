@@ -6,6 +6,8 @@ Look for these, and only these:
 3. useless: code that does nothing for the result: a value computed and never used, a branch that can never run, a copy of code that is already there. A line with a comment that gives its reason is not useless unless the comment is wrong; if the reason is real but not written, the fix is to write it as a comment.
 4. algorithm: a better way whose gain is real for this code: work that grows much faster than it needs to with the size of the data this code will really get. Not a matter of taste, and not for code that runs a few times on small data.
 
+Trace the flow from the program's entry point through this part: is what starts the program's work (its main loop, its run call, its server's listen) actually reached, in the right order, and not after something that frees or ends what it needs? Is each handler connected to something that really fires, and does each thing the step needs actually happen when the program runs? Code that builds but never starts its work, or starts it on something already freed, is a logic finding.
+
 Do not overdo it. Report a finding only when you can point to a concrete reason: the input and the wrong thing that happens, the line that is never used, the cost and when it bites. Never report style, naming, formatting, punctuation the language does not need, missing comments that explain what the code does, or how you would have written it. Short, plain code that does what it should gets OK; most parts should. Do not report what the code already handles, and do not guess about code you cannot see: the earlier parts are in the chat above.
 
 Answer in exactly this form and nothing else. If there is nothing to report:
