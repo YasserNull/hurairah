@@ -234,7 +234,7 @@ fn with_fission_off_the_steps_share_the_chat() {
         match n {
             1 => sse(&[call("t1", "todo", PLAN), done("tool_calls")]),
             2 => sse(&[content("Planned."), done("stop")]),
-            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt"}"#), done("tool_calls")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt && cat a.txt"}"#), done("tool_calls")]),
             4 => sse(&[content("WORKER ONE SAYS: wrote a.txt"), done("stop")]),
             5 => sse(&[call("c2", "command", r#"{"cmd": "cat a.txt"}"#), done("tool_calls")]),
             6 => sse(&[content("read it"), done("stop")]),
@@ -438,4 +438,29 @@ fn a_worker_the_server_failed_goes_to_the_main_agent_with_what_the_server_said()
     assert!(got.len() >= 6, "{}", out);
     assert!(got[3].contains("Decide what to do with it"), "{}", got[3]);
     assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+}
+
+#[test]
+fn a_git_commit_is_not_a_check_and_a_step_does_not_commit_unasked() {
+    // a real run: step 1's worker ran `git add && git commit` and the report called that its check (exit 0)
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt && git add a.txt && git commit -m step"}"#), done("tool_calls")]),
+            4 => sse(&[content("Committed, step done."), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert!(out.contains("git commit in a step: not asked for"), "{}", out);
+    assert!(got[3].contains("not run: git commit changes the repository"), "{}", got[3]);
+    // no check ran: the step did not end well, and the main agent decides
+    assert!(out.contains("Step 1/1 Failed (no check ran)"), "{}", out);
+    // the worker is told not to commit
+    assert!(got[2].contains("you do not commit or change git's state"), "{}", got[2]);
 }

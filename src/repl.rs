@@ -4521,6 +4521,19 @@ impl Repl {
                             continue;
                         }
                     }
+                    // /steps: a step's turn does not commit or change the repository's state unless the request
+                    // speaks of git (a worker committed its step on its own and called that its check)
+                    if self.drive.is_some() {
+                        let asked = self.request_line.as_deref().map(|l| {
+                            let l = l.to_lowercase();
+                            l.contains("git") || l.contains("commit")
+                        });
+                        if let (Some(g), false) = (tools::command::git_change(&cmd), asked.unwrap_or(false)) {
+                            self.tool_line(&format!("Did not run {} · {} in a step: not asked for", cut(&cmd, 60), g));
+                            self.add_result(&call, &todo::git_note(&g));
+                            continue;
+                        }
+                    }
                     // /steps: a command that creates a later step's file is that step's work, as with the write tool
                     if self.drive.is_some() {
                         let cwd = std::env::current_dir().unwrap_or_default();
@@ -4827,9 +4840,11 @@ impl Repl {
     }
 
     fn start_command(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {
-        // a command in a step's turn counts as its check
+        // a command in a step's turn that runs or builds the code counts as its check (`git commit`, `ls` do not)
         if let Some(d) = self.drive.as_mut() {
-            d.ran = true;
+            if tools::command::is_check(&cmd) {
+                d.ran = true;
+            }
         }
         let background = call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false);
         // the testing turn: a program started (a background job is one) counts as a run; `ls`, `file`, a build do not
@@ -4936,8 +4951,11 @@ impl Repl {
         self.tool_line(line);
         // a step's last command and how it ended: /fission's report says it from this, not from the model
         if call.name == "command" && !call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false) {
-            if let Some(d) = self.drive.as_mut() {
-                d.check = Some(crate::fission::check_of(&call.arg("cmd").unwrap_or_default(), text));
+            // only a command that runs or builds the code is a check: a worker's step was reported done on its
+            // `git commit` exiting 0
+            let cmd = call.arg("cmd").unwrap_or_default();
+            if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
+                d.check = Some(crate::fission::check_of(&cmd, text));
             }
         }
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn

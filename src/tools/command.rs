@@ -274,6 +274,77 @@ pub fn runs_program(cmd: &str) -> bool {
         })
 }
 
+// the segments of a command (between ; && || | &), each as its words without redirects
+fn segments(cmd: &str) -> Vec<Vec<String>> {
+    let lines = crate::tools::write::command_lines(cmd);
+    let words = crate::tools::write::words(&lines.join("\n"));
+    words
+        .split(|w| matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"))
+        .filter(|s| !s.is_empty())
+        .map(|seg| seg.iter().filter(|w| !w.ends_with('>') && !w.ends_with(">>") && !w.ends_with(">|") && !w.ends_with(">&")).cloned().collect())
+        .collect()
+}
+
+// commands that only move around, set up or write: a segment made of these checks nothing
+const NOT_CHECKS: &[&str] = &["cd", "pushd", "popd", "export", "set", "unset", "source", ".", "mkdir", "touch", "chmod", "cp", "mv", "rm", "ln", "echo", "printf", "tee", "git", "sleep", "kill", "pkill", "clear"];
+
+// Is the command a step's check: does any part of it look at, test, build or run the work? A command made only of
+// git (`git add && git commit`), moving around and writing is not: it exits 0 and shows nothing about the part (a
+// worker's step 1 was reported done on its commit).
+pub fn is_check(cmd: &str) -> bool {
+    segments(cmd).iter().any(|seg| {
+        let (name, _) = first(seg);
+        !NOT_CHECKS.contains(&name.as_str())
+    })
+}
+
+// the git sub-commands that change the repository's history or its working state: a step's turn does not run them
+// unless the user's request speaks of git (a worker committed its step on its own)
+const GIT_CHANGES: &[&str] = &["commit", "push", "reset", "rebase", "checkout", "switch", "stash", "merge", "revert", "restore", "clean", "tag", "cherry-pick", "am", "branch"];
+
+// the first such git sub-command in the command, if any (`git status`, `git diff`, `git log` only look)
+pub fn git_change(cmd: &str) -> Option<String> {
+    segments(cmd).into_iter().find_map(|seg| {
+        let (name, args) = first(&seg);
+        if name != "git" {
+            return None;
+        }
+        // past git's own options (-C dir, -c key=value)
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
+            if a == "-C" || a == "-c" {
+                it.next();
+            } else if !a.starts_with('-') {
+                return GIT_CHANGES.contains(&a.as_str()).then(|| format!("git {}", a));
+            }
+        }
+        None
+    })
+}
+
+#[cfg(test)]
+mod check_tests {
+    use super::{git_change, is_check};
+
+    #[test]
+    fn a_commit_or_a_listing_is_not_a_check() {
+        for c in ["cd /p && git add a.html && git commit -m \"step 1\"", "git status", "echo one > a.txt", "mkdir -p src && touch src/a.c"] {
+            assert!(!is_check(c), "{}", c);
+        }
+        for c in ["make", "gcc a.c -o a", "cargo build", "./a", "python3 -m py_compile a.py", "node --check a.js", "npm test", "tidy -e a.html", "grep -q 'id=\"game\"' a.html", "echo one > a.txt && cat a.txt", "exit 3"] {
+            assert!(is_check(c), "{}", c);
+        }
+    }
+
+    #[test]
+    fn git_that_changes_the_repository() {
+        assert_eq!(git_change("cd /p && git add x && git commit -m s").as_deref(), Some("git commit"));
+        assert_eq!(git_change("git -C /p push").as_deref(), Some("git push"));
+        assert_eq!(git_change("git status && git diff"), None);
+        assert_eq!(git_change("ls"), None);
+    }
+}
+
 #[cfg(test)]
 mod runs_tests {
     use super::runs_program;
