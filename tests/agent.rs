@@ -575,7 +575,7 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
             _ => sse(&[content("Tested: it prints 1."), done("stop")]),
         }
     }));
-    let out = run(port, "/command auto\n/code-reviewer off\nwrite the app\n");
+    let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
     for l in ["· tests: 1 file changed, testing them", "Tested: it prints 1."] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
@@ -859,4 +859,41 @@ fn a_step_cannot_mark_the_others_done() {
     assert!(out.contains("· step 2/3: unit two") && out.contains("· step 3/3: unit three"), "{}", out);
     let got = got.lock().unwrap();
     assert!(got[3].contains("Not marked done, still open: unit two; unit three"), "the model is told");
+}
+
+// No plan yet for this request (the advisor passed the prompt, no planner was named): the first write of a code
+// file is not run and the model is told to plan first; after the planner and the list, the steps write the code
+#[test]
+fn code_waits_for_a_plan_on_every_work_request() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[command_call(1, "echo 'int main(void){return 0;}' > main.c"), done("tool_calls")]),
+            2 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
+            3 => sse(&[todo_call("t1", r#"[{"text": "unit one"}]"#), done("tool_calls")]),
+            4 => sse(&[content("Planned."), done("stop")]),
+            5 => sse(&[command_call(5, "echo 'int main(void){return 0;}' > main.c && cat main.c"), done("tool_calls")]),
+            n => sse(&[content(&format!("Did turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it\n");
+    assert!(out.contains("it writes main.c: plan first (the planner, then the steps)"), "{}", out);
+    assert!(out.contains("· step 1/1: unit one") && out.contains("· Ran echo"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("starts with a plan. Call the expert tool with name planner"), "the model is told");
+    // a command that writes no code file is not held back
+    drop(got);
+    let (port, _) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[command_call(1, "ls"), done("tool_calls")]),
+            _ => sse(&[content("Listed."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\nlook around\n");
+    assert!(!out.contains("plan first") && out.contains("· Ran ls"), "{}", out);
 }

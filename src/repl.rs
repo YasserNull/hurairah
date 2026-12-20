@@ -3720,6 +3720,13 @@ impl Repl {
         self.start_next(n, tx)
     }
 
+    // /steps with the experts: no plan was made for this request yet (no planner, no to-do list, no step), so a
+    // change to the code waits for it: the plan comes first for every work request, whether or not the advisor
+    // named the planner (a prompt it passed as clear went straight to the code)
+    fn plan_first(&self) -> bool {
+        self.sw.steps && self.sw.todo && self.sw.experts && self.drive.is_none() && !self.planner_used && !self.todo_new && !self.plan_only && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
+    }
+
     // /steps: the plan was saved outside a step and no step runs yet: the planning answer is closing
     fn plan_closing(&self) -> bool {
         self.plan_only && self.drive.is_none() && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
@@ -4326,6 +4333,10 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
+                "edit" | "write" if self.plan_first() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
+                    self.tool_line(&format!("{} · not run: plan first (the planner, then the steps)", name));
+                    self.add_result(&call, todo::PLAN_FIRST);
+                }
                 "edit" | "write" if self.plan_only && self.drive.is_none() => {
                     self.tool_line(&format!("{} · not run now: the plan is saved, this goes in its step", name));
                     self.add_result(&call, todo::PLAN_ONLY);
@@ -4373,6 +4384,15 @@ impl Repl {
                             continue;
                         }
                     };
+                    // no plan yet for this request: a command that writes a code file waits for the plan
+                    if self.plan_first() {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if let Some(f) = tools::write::writes_code(&cmd, &cwd) {
+                            self.tool_line(&format!("Did not run {} · it writes {}: plan first (the planner, then the steps)", cut(&cmd, 60), f));
+                            self.add_result(&call, todo::PLAN_FIRST);
+                            continue;
+                        }
+                    }
                     // /edit-only: a whole code file written over one that exists is not run (before anything is asked)
                     if self.sw.edit_only {
                         let cwd = std::env::current_dir().unwrap_or_default();

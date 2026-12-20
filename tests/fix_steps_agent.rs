@@ -172,7 +172,7 @@ fn a_failed_build_becomes_fix_steps_that_are_edited_and_reviewed() {
             _ => sse(&[content("Done."), done("stop")]),
         }
     }));
-    let (out, files) = run(port, "/command auto\n/tests off\nmake f\n", &["calc.py"]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     for l in [
         "· sh check.sh failed with 1 error (calc.py:3): the planner makes them fix steps",
@@ -219,7 +219,7 @@ fn a_group_the_planner_left_out_gets_a_step_made_from_its_errors() {
             _ => sse(&[content("Done."), done("stop")]),
         }
     }));
-    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake f\n", &["calc.py"]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     assert!(out.contains("· 1 error group had no fix step in the to-do list: added"), "{}", out);
     assert!(out.contains("· step 1/1: Fix calc.py:3 in `def f():`: name y is not defined (check: sh check.sh)"), "{}", out);
@@ -252,7 +252,7 @@ fn a_failure_in_the_testing_turn_becomes_fix_steps_too() {
             _ => sse(&[content("Done."), done("stop")]),
         }
     }));
-    let (out, files) = run(port, "/command auto\n/tests on\nmake f\n", &["calc.py"]);
+    let (out, files) = run(port, "/command auto\n/tests on\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     for l in ["· tests: 2 files changed, testing them", "· sh check.sh failed with 1 error (calc.py:3)", "· step 1/1: Fix calc.py:3", "· code review: reading what this part changed (calc.py)", "· step done: Fix calc.py:3"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
@@ -279,7 +279,7 @@ fn inside_a_step_the_step_fixes_its_own_check() {
             _ => sse(&[content("Done."), done("stop")]),
         }
     }));
-    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake f\n", &["calc.py"]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     assert!(!out.contains("the planner makes them fix steps"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 7, "{}", out);

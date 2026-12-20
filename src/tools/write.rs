@@ -283,6 +283,24 @@ impl Overwrite {
     }
 }
 
+// the first code file (new or not) the command would write or change, as the folder shows it; None when it
+// writes no code file (or the path is one the shell works out)
+pub fn writes_code(cmd: &str, cwd: &Path) -> Option<String> {
+    for t in targets(cmd) {
+        let t = t.trim_start_matches('\u{1}');
+        let dest = t.split_once('\u{0}').map(|x| x.0).unwrap_or(t);
+        if dest.contains(['$', '`', '*', '?', '~']) || dest.is_empty() {
+            continue;
+        }
+        let Ok(path) = resolve(cwd, dest) else { continue };
+        let rel = shown(cwd, &path);
+        if crate::review::diff::is_code(&rel) && !path.starts_with(cwd.join(".hurairah")) && !path.starts_with(cwd.join(".git")) {
+            return Some(rel);
+        }
+    }
+    None
+}
+
 // the first code file of the project the command would write over whole or change in place (None: it may run)
 pub fn overwrites(cmd: &str, cwd: &Path) -> Option<Overwrite> {
     for t in targets(cmd) {

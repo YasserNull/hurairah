@@ -111,6 +111,9 @@ pub fn result(items: &[Item]) -> String {
 // what the model is told once its list is written outside a step, and when it runs a command after that
 pub const PLAN_ONLY: &str = "Not run now: the plan is saved, so this planning answer only finishes in text, and each step comes to you as a turn of its own. Do this in its step.";
 
+// what a change to the project's code gets back when no plan was made for this request yet
+pub const PLAN_FIRST: &str = "Not done: work that changes the project's code starts with a plan. Call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.";
+
 // the note at the end of the planning answer's last request (no tools are offered there)
 pub const PLAN_CLOSE: &str = "The plan is saved in the to-do list. Finish this planning answer now in text only, in a few lines: no tool runs in it (none is offered), and no code is written here. Step 1 then comes to you as a turn of its own, with your tools.";
 

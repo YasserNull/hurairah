@@ -155,7 +155,7 @@ fn an_edit_is_asked_about_like_a_command() {
         }
     }));
     // /command ask with no terminal: nobody can say yes, so nothing is written
-    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake it\n/command on\nchange it\n", &["calc.py"]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\nmake it\n/command on\nchange it\n", &["calc.py"]);
     assert!(out.contains("Did not edit calc.py · no terminal to ask in"), "{}", out);
     assert_eq!(files[0], "x = 1\n");
     assert!(got.lock().unwrap()[3].contains("could not be asked"));
