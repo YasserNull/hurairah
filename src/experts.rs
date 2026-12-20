@@ -93,6 +93,8 @@ mod tests {
         assert!(ADVISOR_QUESTIONS.contains("not from a fixed list") && ADVISOR_SKILLS.contains("global"));
         // the foundation (what it is built with, how it is laid out, where it runs) before looks
         assert!(ADVISOR_SKILLS.contains("never the thing this request builds"));
+        // a short message leaves the user's layer open; short words can settle the builder's layer
+        assert!(LAYER_USE.contains("A short message leaves most of this layer open") && LAYER_BUILD.contains("a single letter, an abbreviation or a lowercase name"));
         // the programmer splits code into units, one per step, never all at once
         assert!(PROGRAMMER.contains("Never write a whole program") && PROGRAMMER.contains("one unit per step"));
         assert!(ADVISOR_QUESTIONS.contains("The foundation comes first") && ADVISOR_QUESTIONS.contains("libraries") && ADVISOR_QUESTIONS.contains("how it is laid out"));
