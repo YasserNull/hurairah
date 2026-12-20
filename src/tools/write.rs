@@ -5,7 +5,8 @@
 // append, which is allowed only for a file this request started with the write tool.
 //
 // The command tool keeps the same rule for code files: a command that would write over one that exists and
-// has text (`>`, `tee`, `cp`, `mv`, `dd of=`) is not run. `>>` appends and is not a rewrite; logs, notes,
+// has text (`>`, `tee`, `cp`, `mv`, `dd of=`), or change it in place outside the edit tool (`sed -i`,
+// `perl -i`), is not run. `>>` appends and is not a rewrite; logs, notes,
 // /dev/null and paths outside the folder are not code files of the project and are not checked.
 
 use super::edit::{resolve, shown};
@@ -29,6 +30,14 @@ pub fn refusal(shown: &str, lines: usize) -> String {
     format!(
         "{} exists and has {} lines, so it is not written again whole. Change it with the edit tool: only the lines that need it, one edit per place (read those lines first). A whole file is written only when it is new or empty.",
         shown, lines
+    )
+}
+
+// what the model is told when a command would change a code file in place (sed -i, perl -i)
+pub fn in_place_refusal(shown: &str) -> String {
+    format!(
+        "this command changes {} in place, outside the edit tool. Change a file that exists with the edit tool: only the lines that need it, one edit per place, so the change is shown and checked.",
+        shown
     )
 }
 
@@ -183,7 +192,8 @@ fn command_lines(cmd: &str) -> Vec<&str> {
 }
 
 // the files a command would write whole: redirect targets (> >| &> N>), tee's files (without -a), the last
-// path of cp, mv and install, and dd's of=
+// path of cp, mv and install, and dd's of=; and the files sed -i and perl -i change in place, marked with a
+// leading \u{1} (their script is an argument too, but it is never the path of a file that exists)
 pub fn targets(cmd: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     // the whole command at once: a quoted string may run over several lines
@@ -233,6 +243,7 @@ pub fn targets(cmd: &str) -> Vec<String> {
                     }
                 }
                 "dd" => v.extend(args.iter().filter_map(|a| a.strip_prefix("of=")).map(|p| p.to_string())),
+                "sed" | "perl" if args.iter().any(|a| in_place_flag(a)) => v.extend(paths.iter().map(|p| format!("\u{1}{}", p))),
                 _ => {}
             }
         }
@@ -240,9 +251,45 @@ pub fn targets(cmd: &str) -> Vec<String> {
     v
 }
 
-// the first code file of the project the command would write over whole, with its lines (None: it may run)
-pub fn overwrites(cmd: &str, cwd: &Path) -> Option<(String, usize)> {
+// -i, -i.bak, --in-place, or -i in a group of short flags (sed -Ei, perl -pi -e); not perl's -I (include) or
+// -M (modules)
+fn in_place_flag(a: &str) -> bool {
+    if a == "--in-place" || a.starts_with("--in-place=") || a.starts_with("-i") {
+        return true;
+    }
+    let Some(f) = a.strip_prefix('-') else { return false };
+    if f.starts_with('-') || f.starts_with('M') || f.starts_with('I') || f.starts_with('e') {
+        return false;
+    }
+    let letters: String = f.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    letters.contains('i')
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overwrite {
+    pub file: String,   // from the folder
+    pub lines: usize,   // its lines now
+    pub in_place: bool, // sed -i or perl -i, not a write of the whole file
+}
+
+impl Overwrite {
+    // what the model gets back
+    pub fn refusal(&self) -> String {
+        if self.in_place {
+            in_place_refusal(&self.file)
+        } else {
+            refusal(&self.file, self.lines)
+        }
+    }
+}
+
+// the first code file of the project the command would write over whole or change in place (None: it may run)
+pub fn overwrites(cmd: &str, cwd: &Path) -> Option<Overwrite> {
     for t in targets(cmd) {
+        let (t, in_place) = match t.strip_prefix('\u{1}') {
+            Some(x) => (x.to_string(), true),
+            None => (t, false),
+        };
         // cp/mv: the destination, or the file of that name inside it when it is a folder
         let (dest, name) = match t.split_once('\u{0}') {
             Some((d, n)) => (d.to_string(), Some(n.to_string())),
@@ -263,7 +310,7 @@ pub fn overwrites(cmd: &str, cwd: &Path) -> Option<(String, usize)> {
             continue;
         }
         if let Some(n) = has_text(&path) {
-            return Some((rel, n));
+            return Some(Overwrite { file: rel, lines: n, in_place });
         }
     }
     None

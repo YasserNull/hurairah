@@ -67,11 +67,6 @@ fn done(why: &str) -> String {
     format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{}"}}]}}"#, why)
 }
 
-// the reviewer's answer: a request of its own, not streamed
-fn reviewed(t: &str) -> String {
-    http("application/json", &format!(r#"{{"choices":[{{"message":{{"content":{}}},"finish_reason":"stop"}}]}}"#, hurairah::json::Json::str(t).dump()))
-}
-
 fn call(id: &str, name: &str, args: &str) -> String {
     let a = hurairah::json::Json::str(args).dump();
     format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"{}","arguments":{}}}}}]}}}}]}}"#, id, name, a)

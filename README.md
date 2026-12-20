@@ -106,7 +106,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   fixed by that step. At most 3 failures per request become fix steps; it needs `/steps` and `/todo` on.
 - `/edit-only on|off`: on by default. A file that exists and has text is changed with the `edit` tool, only in the
   lines that need it: the `write` tool refuses it, a command that would write a whole code file over it (`>`,
-  `tee`, `cp`, `mv`, `dd of=`) is not run (`· Did not run ... · it writes src/a.rs again whole: use edit`), and an
+  `tee`, `cp`, `mv`, `dd of=`) or change it in place (`sed -i`, `perl -i`) is not run
+  (`· Did not run ... · it writes src/a.rs again whole: use edit`), and an
   edit that replaces or takes out more than half of the lines of a file over 40 lines, alone or with the step's
   earlier edits to it, is refused and the model is pointed to smaller edits (lines only put in, like a new
   function, do not count). `>>`, logs, notes and files outside the folder are not

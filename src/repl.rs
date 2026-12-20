@@ -4034,9 +4034,11 @@ impl Repl {
                     // /edit-only: a whole code file written over one that exists is not run (before anything is asked)
                     if self.sw.edit_only {
                         let cwd = std::env::current_dir().unwrap_or_default();
-                        if let Some((file, n)) = tools::write::overwrites(&cmd, &cwd) {
-                            self.tool_line(&format!("Did not run {} · it writes {} again whole: use edit (/edit-only off allows it)", cut(&cmd, 60), file));
-                            self.add_result(&call, &format!("not run: {}", tools::write::refusal(&file, n)));
+                        if let Some(o) = tools::write::overwrites(&cmd, &cwd) {
+                            let how = if o.in_place { "changes" } else { "writes" };
+                            let again = if o.in_place { "in place" } else { "again whole" };
+                            self.tool_line(&format!("Did not run {} · it {} {} {}: use edit (/edit-only off allows it)", cut(&cmd, 60), how, o.file, again));
+                            self.add_result(&call, &format!("not run: {}", o.refusal()));
                             continue;
                         }
                     }

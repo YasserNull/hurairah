@@ -72,11 +72,21 @@ fn only_code_files_that_exist_with_text_are_kept_from_commands() {
     fs::write(d.join("Notes.md"), "notes\n").unwrap();
     fs::write(d.join("empty.rs"), "").unwrap();
     let o = |c: &str| write::overwrites(c, &d);
-    assert_eq!(o("cat > src/a.rs <<EOF\nfn a() {}\nEOF"), Some(("src/a.rs".to_string(), 2)));
+    assert_eq!(o("cat > src/a.rs <<EOF\nfn a() {}\nEOF"), Some(write::Overwrite { file: "src/a.rs".into(), lines: 2, in_place: false }));
     assert_eq!(o("cp /tmp/x.rs src/"), None, "a file of another name in the folder");
     fs::write(d.join("x.rs"), "fn x() {}\n").unwrap();
-    assert_eq!(o("cp x.rs src/a.rs").map(|x| x.0), Some("src/a.rs".to_string()));
-    assert_eq!(o("mv x.rs src").map(|x| x.0), None, "src/x.rs is not there");
+    assert_eq!(o("cp x.rs src/a.rs").map(|x| x.file), Some("src/a.rs".to_string()));
+    assert_eq!(o("mv x.rs src").map(|x| x.file), None, "src/x.rs is not there");
+    // in place: its own refusal, pointing to the edit tool
+    let i = o("sed -i 's/a/b/' src/a.rs").unwrap();
+    assert!(i.in_place && i.file == "src/a.rs" && i.refusal().contains("in place, outside the edit tool"), "{:?}", i);
+    for c in ["sed -i.bak -e 's/a/b/' src/a.rs", "sed -Ei 's/a/b/' src/a.rs", "sed --in-place 's/a/b/' src/a.rs", "perl -pi -e 's/a/b/' src/a.rs"] {
+        assert_eq!(o(c).map(|x| x.in_place), Some(true), "{}", c);
+    }
+    // reading with sed or perl, and in place on a note: they run
+    for c in ["sed -n '1,5p' src/a.rs", "sed 's/a/b/' src/a.rs > /tmp/x", "perl -Mstrict -ne 'print' src/a.rs", "perl -e 'print 1' src/a.rs", "sed -i 's/a/b/' Notes.md"] {
+        assert_eq!(o(c), None, "{}", c);
+    }
     // new files, empty files, logs, notes, /dev/null, outside the folder, shell-made paths: they run
     for c in ["printf 'x' > src/new.rs", "printf 'x' > empty.rs", "cargo build > build.log 2>&1", "echo n > Notes.md", "make 2>/dev/null", "echo > /tmp/x.rs", "echo > $OUT/a.rs", "cat >> src/a.rs <<EOF\nfn c() {}\nEOF"] {
         assert_eq!(o(c), None, "{}", c);
