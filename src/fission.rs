@@ -71,11 +71,12 @@ pub struct Run {
     pub tries: Vec<(String, usize)>, // per step text: the workers it had
     pub deciding: Option<String>,    // the step the main agent is deciding about now (it may mark that one done)
     pub pin_tokens: Option<u64>,     // BadPolyStrata: the tokens of the prefix it keeps pinned (None: not pinned)
+    pub misses: usize,               // workers that read the pinned prefix again in this request
 }
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, pin_tokens: None }
+        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, pin_tokens: None, misses: 0 }
     }
 
     pub fn working(&self) -> bool {
@@ -297,6 +298,21 @@ pub fn pin_name(project_root: Option<&std::path::Path>) -> String {
     let key = project_root.map(|r| r.display().to_string()).unwrap_or_default();
     format!("hurairah-fission-{:012x}", crate::research::clean::fnv(key.as_bytes()) & 0xffff_ffff_ffff)
 }
+
+// Whether a request read again what the server should have had: the worker's pinned prefix (`expected`: its
+// tokens; the engine goes on from a checkpoint a token or so before a prompt's end, hence the slack), or the main
+// chat when it comes back (`expected`: its size before the workers; a reply's thinking is not sent again, so only
+// a read of most of it counts). None: the server did not say what it had cached.
+pub fn prefix_read_again(cached: Option<u64>, expected: u64) -> Option<bool> {
+    cached.map(|c| c + 8 < expected)
+}
+
+pub fn main_read_again(cached: Option<u64>, expected: u64) -> Option<bool> {
+    cached.map(|c| c * 2 < expected)
+}
+
+// after this many workers read the prefix again in one request, the user is told how to keep it
+pub const MISSES_TOLD: usize = 3;
 
 // The main agent gets a turn of its own only now and then, not after every step (each turn of its own reads the
 // reports and thinks, which is the growth fission is there to stop): when a step did not end well, and after every
@@ -530,6 +546,16 @@ mod tests {
         assert_eq!(a, pin_name(Some(std::path::Path::new("/x/a"))));
         assert_ne!(a, pin_name(Some(std::path::Path::new("/x/b"))));
         assert!(a.len() <= 64 && a.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "{}", a);
+    }
+
+    #[test]
+    fn a_read_again_is_told_only_when_the_server_said_what_it_had() {
+        assert_eq!(prefix_read_again(Some(1230), 1234), Some(false));
+        assert_eq!(prefix_read_again(Some(0), 1234), Some(true));
+        assert_eq!(prefix_read_again(None, 1234), None);
+        assert_eq!(main_read_again(Some(9000), 10000), Some(false));
+        assert_eq!(main_read_again(Some(100), 10000), Some(true));
+        assert_eq!(main_read_again(None, 10000), None);
     }
 
     #[test]

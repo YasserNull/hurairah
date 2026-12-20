@@ -1004,6 +1004,7 @@ pub struct Repl {
     fission: Option<crate::fission::Run>, // /fission: this request's workers (while one runs, the main chat waits in it)
     request_line: Option<String>, // the prompt this request started with, as sent (the advisor's, if it rewrote it)
     pinned: Option<(String, u64)>, // /fission on BadPolyStrata: the worker prefix pinned in this run (its hash, its tokens)
+    main_size: Option<u64>,   // /fission on BadPolyStrata: the main chat's size when a worker last gave it back (to see it was not read again)
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
@@ -1433,6 +1434,7 @@ impl Repl {
             fission: None,
             request_line: None,
             pinned: None,
+            main_size: None,
             drive: None,
             prompt_used: 0,
             last_req: None,
@@ -3478,6 +3480,7 @@ impl Repl {
                     Some(Delta::Done { finish, stats }) => (finish.clone(), stats.clone()),
                     _ => (None, api::Stats::default()),
                 };
+                self.check_cache(&stats);
                 if let Some(p) = stats.prompt {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
                 }
@@ -3817,6 +3820,40 @@ impl Repl {
         self.submit_now(&task, tx)
     }
 
+    // /fission on BadPolyStrata: what the server says it had cached shows whether it read again what it should have
+    // kept: a worker's first request should go on from the pinned prefix, and the main chat's first request after
+    // the workers from where it was. A read again costs only time (a server goes on from a cached state only when
+    // its tokens are the request's own, so nothing of one chat reaches another), so it is said and the work goes on.
+    fn check_cache(&mut self, stats: &api::Stats) {
+        if !self.strata() {
+            return;
+        }
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        let working = self.fission.as_ref().map(|f| f.working()).unwrap_or(false);
+        if working {
+            // a worker's first request: its system message and its task, nothing more yet
+            let first = self.messages.len() == 2;
+            let Some(run) = self.fission.as_mut() else { return };
+            let Some(pin) = run.pin_tokens else { return };
+            if first && crate::fission::prefix_read_again(stats.cached, pin) == Some(true) {
+                run.misses += 1;
+                let misses = run.misses;
+                out(&format!("{}· fission: the workers' prefix was read again (cached {} of {} tokens){}\n", dim, stats.cached.unwrap_or(0), pin, r));
+                crate::debuglog::log("fission prefix read again", vec![("cached", Json::Num(stats.cached.unwrap_or(0) as f64)), ("pinned", Json::Num(pin as f64))]);
+                if misses == crate::fission::MISSES_TOLD {
+                    out(&format!("{}· fission: {} workers read the prefix again: the server may be dropping its pins (a restart, or no room for them); the work is right but slower, and /fission off goes back to one chat{}\n", dim, misses, r));
+                }
+            }
+            return;
+        }
+        if let Some(size) = self.main_size.take() {
+            if crate::fission::main_read_again(stats.cached, size) == Some(true) {
+                out(&format!("{}· fission: the main chat was read again after the workers (cached {} of ~{} tokens){}\n", dim, stats.cached.unwrap_or(0), size, r));
+                crate::debuglog::log("fission main read again", vec![("cached", Json::Num(stats.cached.unwrap_or(0) as f64)), ("size", Json::Num(size as f64))]);
+            }
+        }
+    }
+
     // the server is BadPolyStrata (its /props build says so): strata_pin and strata_side are there
     fn strata(&self) -> bool {
         self.build.as_deref().map(|b| b.starts_with("PolyStrata")).unwrap_or(false)
@@ -3889,6 +3926,7 @@ impl Repl {
         let (main, used) = run.main.take().expect("working");
         self.messages = main;
         self.prompt_used = used;
+        self.main_size = Some(used);
         let cur = run.current.take()?;
         let open = self.sum.left.saturating_sub(cur.open_before);
         let check = dr.and_then(|d| d.check.clone());

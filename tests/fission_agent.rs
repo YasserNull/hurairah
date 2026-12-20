@@ -357,3 +357,39 @@ fn on_badpolystrata_the_prefix_is_pinned_once_and_workers_go_as_side_requests() 
         assert!(!got[i].contains("strata_side"), "{}: {}", i, got[i]);
     }
 }
+
+// the last chunk with the server's usage: the prompt and what it had cached of it
+fn done_usage(why: &str, prompt: u64, cached: u64) -> String {
+    format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{}"}}],"usage":{{"prompt_tokens":{},"completion_tokens":5,"prompt_tokens_details":{{"cached_tokens":{}}}}}}}"#, why, prompt, cached)
+}
+
+#[test]
+fn a_prefix_or_main_chat_read_again_is_said_and_the_work_goes_on() {
+    let (port, got) = server(Box::new(|path, body, n| {
+        if path.starts_with("/props") {
+            return http("application/json", &format!(r#"{{"build_info":"PolyStrata 0.1.70","chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump()));
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("\"strata_pin\"") {
+            return http("application/json", r#"{"choices":[],"strata_pin":{"tokens":1234}}"#);
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done_usage("tool_calls", 5000, 0)]),
+            2 => sse(&[content("Planned."), done_usage("stop", 5100, 5000)]),
+            // the worker's first request: the server had none of the pinned prefix
+            4 => sse(&[call("c1", "command", r#"{"cmd": "true"}"#), done_usage("tool_calls", 1500, 0)]),
+            5 => sse(&[content("ok"), done_usage("stop", 1600, 1500)]),
+            // the main chat again: read again from the start
+            6 => sse(&[content("fine"), done_usage("stop", 5300, 10)]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nand now?\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{}", out);
+    assert!(out.contains("· fission: the workers' prefix was read again (cached 0 of 1234 tokens)"), "{}", out);
+    assert!(out.contains("· fission: the main chat was read again after the workers (cached 10 of ~"), "{}", out);
+    assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+}
