@@ -67,6 +67,18 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/stall N`: seconds the server may send nothing during an answer (no text, thinking or prompt progress), 180 by
   default (3 times that before the answer's first sign); past them the answer is stopped as the server failing
   (`the server sent nothing for 180 s`). `/stall 0` never stops; `/stall` alone says how long.
+- `/continue ask|auto|off`: what happens when the server stops while answering (it was stopped or crashed, its
+  stream broke, or it went silent past `/stall`). `ask`, the default: `· the server stopped while answering`, then
+  `Continue from where it stopped? [Enter: yes · n: no]`. Yes waits for the server to answer `/health` again (every
+  2 s; Ctrl+C stops, 15 minutes at most) and sends the same request with what was written. BadPolyStrata goes on
+  from its last checkpoint on disk (the KV cache and the model's state, kept in `<project>/.hurairah/resume`), so it
+  reads only what came after it, and the thinking or the text goes on where it stopped. It sends the text written
+  again first; what matches the screen is not drawn again (`· the server goes on from its checkpoint (N tokens)`).
+  Another server answers from the start, and a line says so where its text differs. `auto` does not ask; `off` only
+  says the answer failed, as before. With a temperature above 0 the text written stays as it is, but what follows
+  can differ from what the first answer would have written. While an answer is written it is saved with the chat
+  every 2 s, so if hurairah itself stops, `/resume` shows the chat as `its last answer was cut off` and asks the same
+  question when it is opened.
 - `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
@@ -194,7 +206,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
   menu by number or title). Going back clears the screen and draws the whole chat again: every question,
   answer and tool line (the thinking too when `/thinking` is on). Each chat is saved after every answer in
-  `~/.hurairah/sessions/` (or `$HURAIRAH_HOME/sessions/`).
+  `~/.hurairah/sessions/` (or `$HURAIRAH_HOME/sessions/`), and every 2 s while an answer is written: a chat whose
+  last answer was cut off shows it and asks to go on from there (`/continue`).
 - `/new`: clear the screen and start a new chat; the last one stays in `/resume`.
 - `/clear`: the same as `/new`.
 - `/exit`: quit.
@@ -580,6 +593,8 @@ It speaks the OpenAI chat completions API that both serve:
 | Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
 | Lessons (@learn) | `strata_jasosa` in `/props` and chat requests; `/v1/jasosa/trace`, `record`, `check`, `lessons` | text lessons only |
 | `/fission` | `strata_pin` (prefill only) for the workers' prefix, `strata_side` on workers' requests | plain requests |
+| `/continue` | `strata_resume_dir` (`<project>/.hurairah/resume`) on each request, `strata_resume_id` on the first chunk; `strata_resume` (that id and the text written) goes on from the checkpoint | the request again; the answer starts over |
+| Server back | `GET /health` (`loaded` true) | `GET /health` |
 
 ## Layout
 
