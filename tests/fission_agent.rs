@@ -402,3 +402,32 @@ fn a_prefix_or_main_chat_read_again_is_said_and_the_work_goes_on() {
     assert!(out.contains("· fission: the main chat was read again after the workers (cached 10 of ~"), "{}", out);
     assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
 }
+
+#[test]
+fn a_worker_the_server_failed_goes_to_the_main_agent_with_what_the_server_said() {
+    // a real run: step 2's worker failed on the server and the whole request stopped there, with a report that only
+    // said "the server failed". Now the report carries the server's words and the main agent decides, as for any
+    // step that did not end well
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 47\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"the context is too long\"}}".to_string(),
+            // the main agent decides: try again
+            4 => sse(&[content("Retry it as it is."), done("stop")]),
+            5 => sse(&[call("c2", "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            6 => sse(&[content("works now"), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert!(out.contains("Failed (the server failed: ") && out.contains("the context is too long"), "{}", out);
+    assert!(out.contains("· fission: the main agent decides about the step (try 1 of 3)"), "{}", out);
+    assert!(got.len() >= 6, "{}", out);
+    assert!(got[3].contains("Decide what to do with it"), "{}", got[3]);
+    assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+}

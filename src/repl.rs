@@ -3681,6 +3681,11 @@ impl Repl {
                 self.go_back("repeat caught · text: the same piece written again and again (spaces aside), so the answer was stopped", &crate::repeat::stream_note(&piece), tx)
             }
             Err(e) => {
+                // what the server said, for a worker's report (the main agent decides from it)
+                let failure = match &e {
+                    StreamError::Failed(t) => t.clone(),
+                    StreamError::Cancelled => String::new(),
+                };
                 match e {
                     StreamError::Cancelled => {
                         self.stopped_request = true;
@@ -3702,8 +3707,18 @@ impl Repl {
                     self.messages.push(msg("assistant", "(stopped)"));
                 }
                 // a worker's chat is set right above; then the main chat comes back with the step's report
-                let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed("the server failed".into()) };
-                self.worker_back(None, Some(why));
+                let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed(format!("the server failed: {}", cut(failure.trim(), 200))) };
+                let back = self.worker_back(None, Some(why));
+                // a worker the server failed (not one the user stopped): the main agent decides about its step
+                // (retry, revise, skip), as for any step that did not end well, and the steps go on from there
+                if let (Some(status), false) = (back, self.stopped_request) {
+                    if let Some(dr) = self.drive.take() {
+                        self.save();
+                        if let Some(s) = self.after_worker(dr, status, tx) {
+                            return s;
+                        }
+                    }
+                }
                 self.end_jobs();
                 self.save();
                 Step::Idle
