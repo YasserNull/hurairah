@@ -203,3 +203,66 @@ fn edit_only_off_lets_a_file_be_written_again() {
     assert!(out.contains("edit-only off: files that exist may be written again whole"), "{}", out);
     assert_eq!(files[0], "x = 4\n", "{}", out);
 }
+
+// a file of n lines, one function per line, written by the first command
+fn lines_file(n: usize) -> String {
+    let body: String = (1..=n).map(|i| format!("v{} = {}\\n", i, i)).collect();
+    format!(r#"{{"cmd": "printf '{}' > calc.py"}}"#, body)
+}
+
+fn replacement(n: usize) -> String {
+    (0..n).map(|i| format!("w{} = 0", i)).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn an_edit_that_rewrites_most_of_a_file_is_refused() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let edit = |start: usize, end: usize| {
+            let a = hurairah::json::Json::obj(vec![("path", hurairah::json::Json::str("calc.py")), ("start", hurairah::json::Json::Num(start as f64)), ("end", hurairah::json::Json::Num(end as f64)), ("new", hurairah::json::Json::str(&replacement(end - start + 1)))]);
+            call(&format!("e{}", n), "edit", &a.dump())
+        };
+        match n {
+            1 => sse(&[call("c1", "command", &lines_file(100)), done("tool_calls")]),
+            // 60 of 100 lines in one edit: refused
+            2 => sse(&[edit(1, 60), done("tool_calls")]),
+            // 30 lines: fine; then 30 more: 60 in all, refused
+            3 => sse(&[edit(1, 30), done("tool_calls")]),
+            4 => sse(&[edit(31, 60), done("tool_calls")]),
+            // a small edit still goes
+            5 => sse(&[edit(90, 91), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nchange calc\n", &["calc.py"]);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("not edited: this edit would change 60 of the 100 lines of calc.py") && got[2].contains("smaller edits"), "{}", got[2]);
+    assert!(got[3].contains("edited calc.py: lines 1-30"), "{}", got[3]);
+    assert!(got[4].contains("would change 30 of the 100 lines") && got[4].contains("before, 60"), "{}", got[4]);
+    assert!(got[5].contains("edited calc.py: lines 90-91"), "{}", got[5]);
+    let f = &files[0];
+    assert!(f.starts_with("w0 = 0\n") && f.contains("w29 = 0\nv31 = 31\n") && f.contains("v60 = 60\n") && f.contains("w1 = 0\nv92 = 92"), "{}\n{}", f, out);
+}
+
+#[test]
+fn a_small_file_or_one_this_request_wrote_may_be_changed_whole() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let body: String = (1..=80).map(|i| format!("v{} = {}\n", i, i)).collect();
+        match n {
+            1 => sse(&[call("c1", "command", &lines_file(30)), done("tool_calls")]),
+            2 => sse(&[call("e1", "edit", &format!(r#"{{"path": "calc.py", "start": 1, "end": 30, "new": {}}}"#, hurairah::json::Json::str(&replacement(30)).dump())), done("tool_calls")]),
+            3 => sse(&[call("w1", "write", &format!(r#"{{"path": "new.py", "content": {}}}"#, hurairah::json::Json::str(&body).dump())), done("tool_calls")]),
+            4 => sse(&[call("e2", "edit", &format!(r#"{{"path": "new.py", "start": 1, "end": 80, "new": {}}}"#, hurairah::json::Json::str(&replacement(80)).dump())), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (_out, _files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nchange calc\n", &[]);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("edited calc.py: lines 1-30"), "{}", got[2]);
+    assert!(got[4].contains("edited new.py: lines 1-80"), "{}", got[4]);
+}

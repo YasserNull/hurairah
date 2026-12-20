@@ -95,3 +95,21 @@ fn arguments_paths_and_files() {
     assert_eq!(fs::read_to_string(dir.join("src/x.rs")).unwrap(), FILE.replace("two", "three"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn edits_that_change_most_of_a_file_are_a_rewrite() {
+    // more than half of the file and more than 40 lines
+    assert!(edit::too_big(100, 0, 51));
+    assert!(!edit::too_big(100, 0, 50));
+    assert!(!edit::too_big(100, 0, 10));
+    // added up over a step's edits
+    assert!(edit::too_big(100, 40, 11));
+    assert!(!edit::too_big(100, 30, 10));
+    // a small file may be changed whole
+    assert!(!edit::too_big(40, 0, 40));
+    // 41 changed lines of 60
+    assert!(edit::too_big(60, 0, 41));
+    assert!(!edit::too_big(60, 0, 31), "31 lines is not over 40");
+    let n = edit::too_big_note("src/a.rs", 100, 40, 11);
+    assert!(n.contains("11 of the 100 lines of src/a.rs") && n.contains("with the 40 lines this step's edits changed in it before, 51") && n.contains("smaller edits"), "{}", n);
+}

@@ -971,6 +971,7 @@ pub struct Repl {
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
+    touched: std::collections::HashMap<PathBuf, (usize, usize)>, // /edit-only: per file, its lines when this step first edited it and the lines its edits changed
     written: std::collections::HashSet<PathBuf>, // the files this request started with the write tool (append may add to them)
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     sum: Summary,             // this request's numbers, for the line at its end
@@ -1394,6 +1395,7 @@ impl Repl {
             init_then: None,
             at_start: vec![],
             written: Default::default(),
+            touched: Default::default(),
             jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
             sum: Summary::default(),
             sum_from: None,
@@ -2191,6 +2193,7 @@ impl Repl {
         self.skills_project.clear();
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.written.clear();
+        self.touched.clear();
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
         self.tested = false;
@@ -3631,6 +3634,8 @@ impl Repl {
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false });
+        // the rewrite guard counts each step's edits on their own
+        self.touched.clear();
         self.plan_only = false;
         self.part_start(&text);
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
@@ -4215,7 +4220,21 @@ impl Repl {
         }
         let (path, f, text) = tools::edit::prepare(&cwd, &args)?;
         let e = tools::edit::apply(&text, &f)?;
+        self.edit_guard(&cwd, &path, &e)?;
         Ok(tools::edit::report(&tools::edit::shown(&cwd, &path), &e))
+    }
+
+    // /edit-only: an edit that would change more than half of a file (with this step's earlier edits to it) is a
+    // rewrite; small files and files this request started are not counted
+    fn edit_guard(&self, cwd: &std::path::Path, path: &std::path::Path, e: &tools::edit::Edited) -> Result<(), String> {
+        if !self.sw.edit_only || self.written.contains(path) {
+            return Ok(());
+        }
+        let (base, so_far) = self.touched.get(path).copied().unwrap_or((e.before, 0));
+        if tools::edit::too_big(base, so_far, e.changed()) {
+            return Err(tools::edit::too_big_note(&tools::edit::shown(cwd, path), base, so_far, e.changed()));
+        }
+        Ok(())
     }
 
     // edit: the change is made in the folder hurairah runs in (where commands run), and the result goes back
@@ -4239,8 +4258,18 @@ impl Repl {
             }
             return;
         }
-        match tools::edit::run(&cwd, &args) {
+        let mut checked = None;
+        let got = tools::edit::run_checked(&cwd, &args, |p, e| {
+            self.edit_guard(&cwd, p, e)?;
+            checked = Some(p.to_path_buf());
+            Ok(())
+        });
+        match got {
             Ok((text, e)) => {
+                if let Some(p) = checked {
+                    let t = self.touched.entry(p).or_insert((e.before, 0));
+                    t.1 += e.changed();
+                }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
                 self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
                 self.add_result(call, &text);

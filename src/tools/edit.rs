@@ -202,10 +202,38 @@ pub fn resolve(cwd: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+// ---- a rewrite made of edits (/edit-only) ----
+
+// a file of at most this many lines is small enough to change whole; past it, edits that change more than half
+// of it (one edit, or the edits of one step added up) are a rewrite and are refused
+pub const SMALL: usize = 40;
+
+// base: the file's lines when this step first touched it; so_far: lines this step's edits changed in it already;
+// this: lines this edit changes
+pub fn too_big(base: usize, so_far: usize, this: usize) -> bool {
+    let sum = so_far + this;
+    base > SMALL && sum > SMALL && sum * 2 > base
+}
+
+// what the model is told when an edit would rewrite most of the file
+pub fn too_big_note(shown: &str, base: usize, so_far: usize, this: usize) -> String {
+    let step = if so_far > 0 { format!(" (with the {} lines this step's edits changed in it before, {})", so_far, so_far + this) } else { String::new() };
+    format!(
+        "this edit would change {} of the {} lines of {}{}: more than half of the file, which is writing it again. Make smaller edits: each one only the lines around one place that needs the change (a few lines, one function at most), and leave the lines that are right as they are.",
+        this, base, shown, step
+    )
+}
+
 // the edit read from the file, made, and written back; the text for the model and the edit
 pub fn run(cwd: &Path, args: &Json) -> Result<(String, Edited), String> {
+    run_checked(cwd, args, |_, _| Ok(()))
+}
+
+// the same, with a check of the edit before it is written (the rewrite guard)
+pub fn run_checked(cwd: &Path, args: &Json, check: impl FnOnce(&Path, &Edited) -> Result<(), String>) -> Result<(String, Edited), String> {
     let (path, f, text) = prepare(cwd, args)?;
     let e = apply(&text, &f)?;
+    check(&path, &e)?;
     fs::write(&path, &e.text).map_err(|x| format!("could not write {}: {}", shown(cwd, &path), x))?;
     Ok((report(&shown(cwd, &path), &e), e))
 }
