@@ -3873,13 +3873,14 @@ impl Repl {
                         Some(t) if name == "programmer" && !self.planner_used && self.sw.steps && self.sw.todo => {
                             self.planner_used = true;
                             self.tool_line("Expert programmer · its instructions, with the planner's (code work is planned first)");
-                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", crate::experts::PLANNER, t));
+                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", crate::fission::planner(self.fission_on()), t));
                         }
                         Some(t) => {
                             if name == "planner" {
                                 self.planner_used = true;
                             }
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
+                            let t = if name == "planner" { crate::fission::planner(self.fission_on()) } else { t.to_string() };
                             self.add_result(&call, &format!("The {} expert's instructions. Follow them for this request:\n\n{}", name, t));
                         }
                         None => {
@@ -4459,6 +4460,11 @@ impl Repl {
 
     // errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
     // turn); inside a step, the step fixes its own check (with the edit tool)
+    // /fission works only on top of /steps and /todo
+    fn fission_on(&self) -> bool {
+        self.sw.fission && self.sw.steps && self.sw.todo
+    }
+
     fn fix_on(&self) -> bool {
         self.sw.steps && self.sw.todo && self.drive.is_none() && !self.plan_only && self.fix_planning.is_none() && self.fix_rounds < tools::errors::MAX_ROUNDS
     }
@@ -4490,11 +4496,11 @@ impl Repl {
         }
         self.fix_known.extend(errs.into_iter().map(|e| (e, cmd.clone())));
         // the planner's instructions come with the errors when this request has not had them yet
-        let planner = if self.planner_used { None } else { Some(crate::experts::PLANNER) };
+        let planner = if self.planner_used { None } else { Some(crate::fission::planner(self.fission_on())) };
         self.planner_used = true;
         self.plan_asked = true;
         self.drive = None;
-        let prompt = tools::errors::plan_prompt(&cmd, &groups, planner);
+        let prompt = tools::errors::plan_prompt(&cmd, &groups, planner.as_deref());
         self.fix_planning = Some((cmd, groups));
         self.submit_now(&prompt, tx)
     }
