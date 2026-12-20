@@ -108,3 +108,21 @@ fn the_map_round_trips_and_shows_changes() {
     assert_eq!(changed, vec!["src/net/http.rs", "src/new.rs"]);
     assert_eq!(gone, vec!["README.md"]);
 }
+
+#[test]
+fn a_git_project_with_no_ignore_file_leaves_build_output_out() {
+    // a git project with no ignore file: a build folder's files are not the project's files (the code reviewer
+    // read a build's generated files instead of the code)
+    let d = std::env::temp_dir().join(format!("hurairah-scan-gitbuild-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("build/CMakeFiles")).unwrap();
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("src/main.c"), "int main(void){return 0;}\n").unwrap();
+    std::fs::write(d.join("build/CMakeFiles/gen.c"), "int x;\n").unwrap();
+    let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(&d).status().map(|s| s.success()).unwrap_or(false);
+    if ok {
+        let files = hurairah::init::scan::list(&d);
+        assert!(files.contains(&"src/main.c".to_string()) && !files.iter().any(|f| f.starts_with("build/")), "{:?}", files);
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

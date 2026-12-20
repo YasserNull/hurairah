@@ -133,7 +133,9 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).to_string())
-        .filter(|p| !p.split('/').any(|part| part == ".hurairah"))
+        // what git does not ignore can still be a build's output when the project has no ignore file for it:
+        // the usual build and dependency folders are left out here too, as the walk does
+        .filter(|p| !p.split('/').any(|part| part == ".hurairah" || SKIP_DIRS.contains(&part)))
         .collect();
     v.sort();
     v.dedup();
