@@ -1023,3 +1023,24 @@ fn a_first_plan_with_a_step_that_holds_many_parts_is_asked_to_be_split_once() {
     let got = got.lock().unwrap();
     assert!(got[1].contains("step 1 lists 7 parts") && got[1].contains("keep"), "{}", &got[1][got[1].len().saturating_sub(800)..]);
 }
+
+// The planner called alone brings the programmer's instructions, so the plan's steps are the code's units (a real
+// run called only the planner and planned the whole game as one step)
+#[test]
+fn the_planner_brings_the_programmer() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
+            2 => sse(&[todo_call("t1", r#"[{"text": "unit one"}]"#), done("tool_calls")]),
+            3 => sse(&[content("Planned."), done("stop")]),
+            _ => sse(&[content("Did the step."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command off\nmake the thing\n");
+    assert!(out.contains("Expert planner · its instructions, with the programmer's"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("planner on this request") && got[1].contains("its units are the plan's steps") && got[1].contains("careful programmer"), "the programmer's text is in the result");
+}

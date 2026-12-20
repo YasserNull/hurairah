@@ -4312,6 +4312,15 @@ impl Repl {
                             if name == "planner" {
                                 self.planner_used = true;
                             }
+                            // the planner splits code into the programmer's units: its instructions come along, so
+                            // a model that calls the planner alone still plans one unit per step (one planned the
+                            // whole game as one step)
+                            if name == "planner" && self.sw.steps && self.sw.todo {
+                                self.tool_line("Expert planner · its instructions, with the programmer's (code is planned as units)");
+                                let p = crate::experts::text("programmer").unwrap_or_default();
+                                self.add_result(&call, &format!("The planner expert's instructions. Follow them for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions, for the code parts (its units are the plan's steps):\n\n{}", crate::fission::planner(self.fission_on()), p));
+                                continue;
+                            }
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
                             let t = if name == "planner" { crate::fission::planner(self.fission_on()) } else { t.to_string() };
                             self.add_result(&call, &format!("The {} expert's instructions. Follow them for this request:\n\n{}", name, t));
