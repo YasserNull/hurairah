@@ -10,13 +10,16 @@
 //   raw on|off               (/raw: on, the answer's text as the model wrote it; off, markdown is drawn in colour)
 //   skills on|off            (skills: the index, the skill tool and the skills expert; on by default)
 //   experts on|off           (the expert instructions: the model calls them, or @experts/<name>; on by default)
-//   advisor on|off           (/advisor: questions and a better prompt after each prompt; off by default)
+//   advisor on|off           (/advisor: questions and a better prompt after each prompt; on by default)
 //   jasosa on|off            (@jasosa: the model fixes an answer by itself with note records)
 //   steps on|off             (/steps: the to-do list's steps sent to the model one at a time; on by default)
 //   tests on|off             (/tests: a request that changed project files ends with a turn that tests them; on by default)
 //   code-reviewer on|off     (/code-reviewer: each part of code written is reviewed, and its findings fixed; on by default)
 //   edit-only on|off         (/edit-only: a file that exists is changed with the edit tool, never written again whole; on by default)
-// A missing file, line or value keeps the default: everything on, commands asked.
+//   fission on|off           (/fission: each step of /steps a worker with messages of its own; on by default)
+//   approval on|off          (/approval: nothing asks for a yes; on by default)
+//   calls N, thinking on|off, auto-scroll on|off, notes on|off, effort <level>|default
+// A missing file, line or value keeps the default: every switch on (raw, a way of showing, off), commands asked.
 
 use crate::session;
 use std::fs;
@@ -69,7 +72,7 @@ pub struct Switches {
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
     pub tests: bool,    // /tests on: a request that changed project files gets one more turn to test them
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
-    pub fission: bool,  // /fission on: each step of /steps runs as a worker with messages of its own; off by default
+    pub fission: bool,  // /fission on: each step of /steps runs as a worker with messages of its own; on by default
     pub review: bool,   // /code-reviewer on: each part of code written (a step, or an answer that changed files) is reviewed
     pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
@@ -92,7 +95,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     }
 }
 

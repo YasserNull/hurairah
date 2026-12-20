@@ -106,6 +106,15 @@ fn fake() -> (u16, Seen) {
 }
 
 fn run(port: u16, home: &Path, dir: &Path, lines: &str) -> String {
+    // these tests were written when the advisor, auto approval and fission were off by default; every switch is on by
+    // default now, so they start with those three off (a test turns one on itself)
+    {
+        let h: &std::path::Path = home.as_ref();
+        let _ = std::fs::create_dir_all(h);
+        if !h.join("settings").exists() {
+            let _ = std::fs::write(h.join("settings"), "advisor off\napproval off\nfission off\n");
+        }
+    }
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
         .env("HURAIRAH_HOME", home)

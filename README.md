@@ -81,7 +81,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. The programmer expert always comes with the planner. Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
-- `/fission on|off`: off by default (needs `/steps` and `/todo` on). Each step of `/steps` runs as a worker: the
+- `/fission on|off`: on by default (needs `/steps` and `/todo` on). Each step of `/steps` runs as a worker: the
   same model with messages of its own, so the chat does not grow with every step's turns. See Fission below.
 - `/code-reviewer on|off`: on by default (needs `/command` on). Each part of code written is read by the code
   reviewer once it is over: a step of `/steps` after its check has run, or, when no step drives the work, an answer
@@ -118,10 +118,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   All are on by default and kept between runs in `~/.hurairah/settings`, with `/thinking`, `/auto-scroll`, `/notes`
   and `/effort` (a level is used again only when the model has it). A save writes only the switches changed in that
   run, so two hurairah at once do not undo each other's switches, and a line it does not know stays. See Tools below.
-- `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
+- `/approval on|off`: auto approval, on by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.
-- `/advisor on|off`: off by default. On, after each prompt you write the advisor works through its own experts
+- `/advisor on|off`: on by default. On, after each prompt you write the advisor works through its own experts
   (`include/experts/advisor`), each on a request of its own at the end of the chat, so the server reads only the
   advisor's message and the chat's cache stays:
   1. The questions expert reads the prompt. A greeting, thanks, small talk or a clear request gets no questions.
