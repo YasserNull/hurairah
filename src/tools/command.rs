@@ -59,10 +59,15 @@ pub fn parts_note(cmd: &str) -> Option<String> {
     if lines <= LONG_LINES || !(cmd.contains("<<") || cmd.contains('>')) {
         return None;
     }
-    Some(format!(
-        "(This command was {} lines. Write files in parts: one command for each part of at most about 150 lines, the first with `cat > file`, the next ones with `cat >> file`, and check each part before you write the next.)",
+    Some(parts_text(lines))
+}
+
+// the note itself (the write tool gives it too, for a long part)
+pub fn parts_text(lines: usize) -> String {
+    format!(
+        "(That was {} lines at once. Write a new file in parts: one write call for each part of at most about 150 lines (the first part, then the next ones with append true), and check each part before you write the next. A file that exists is changed with the edit tool.)",
         lines
-    ))
+    )
 }
 
 // kill(2) on the whole process group, straight from the C library std already links: the `kill` program

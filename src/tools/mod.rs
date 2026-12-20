@@ -13,12 +13,13 @@ pub mod edit;
 pub mod jobs;
 pub mod search;
 pub mod todo;
+pub mod write;
 
 use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 10] = ["search", "command", "job", "edit", "research", "todo", "jasosa", "expert", "skill", "map"];
+pub const NAMES: [&str; 11] = ["search", "command", "job", "edit", "write", "research", "todo", "jasosa", "expert", "skill", "map"];
 
 // what the model is told once the limit of `max` calls for a turn is reached, at the end of every request
 // after it. It says plainly that no tool runs again in this turn, so the model does not try the same call
@@ -111,6 +112,7 @@ fn on(sw: &Switches, name: &str) -> bool {
         "job" => sw.command.on(),
         // it writes files, as commands do, so it goes with /command
         "edit" => sw.command.on(),
+        "write" => sw.command.on(),
         "research" => sw.research,
         "todo" => sw.todo,
         "jasosa" => sw.jasosa && sw.jasosa_here,
@@ -136,7 +138,7 @@ pub fn turn_on(name: &str) -> String {
     if name == "map" {
         return "/init".into();
     }
-    if name == "job" || name == "edit" {
+    if name == "job" || name == "edit" || name == "write" {
         return "/command on".into();
     }
     format!("/{} on", name)
@@ -150,7 +152,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("query", "string", "what to search for, a few words")],
         ),
         "command" => (
-            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. A command is stopped after 60 seconds, and whatever it left running in the background is stopped when it ends. A command that does not end on its own (a dev server, a watcher, a game loop) goes with background true: it keeps running and you get its id and first output; then try it with other commands (curl, a test), read its output with the job tool, and stop it with the job tool when you are done. Never run such a command without background, and never one that waits for input. To write a file, write it in parts: one command for each part of at most about 150 lines (the first with `cat > file`, the next ones with `cat >> file`), and check each part (run it, or read it back) before you write the next; a whole file in one command is slow to write and hard to fix when one part is wrong.",
+            "Run a shell command (sh -c) in the user's folder and get its output and exit code. Use it when the user asks to run something, or to check files, versions, the time or the system. A command is stopped after 60 seconds, and whatever it left running in the background is stopped when it ends. A command that does not end on its own (a dev server, a watcher) goes with background true: it keeps running and you get its id and first output; then try it with other commands (curl, a test), read its output with the job tool, and stop it with the job tool when you are done. Never run such a command without background, and never one that waits for input. Do not write files with commands: a new file goes with the write tool, and a file that exists is changed with the edit tool, only in the lines that need it; a command that writes a whole code file over one that exists (cat >, tee, cp, mv) is not run.",
             vec![("cmd", "string", "the command line"), ("background", "boolean?", "true for a command that does not end on its own, like a server: it runs on as a job")],
         ),
         "research" => (
@@ -173,6 +175,14 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
                 ("new", "string", "the text or lines that go in its place (empty takes it out)"),
                 ("start", "integer?", "instead of old: the first line to replace, from 1"),
                 ("end", "integer?", "instead of old: the last line to replace (start - 1 puts lines in before start)"),
+            ],
+        ),
+        "write" => (
+            "Write a new file, or one that is empty. A file that exists and has text is not written again: change it with the edit tool. Write a new file in parts: one call for each part of at most about 150 lines (the first part, then the next ones with append true, which adds to the file this request started), and check each part (run it, or read it back) before you write the next; a whole file at once is slow to write and hard to fix when one part is wrong. Folders on the path are made.",
+            vec![
+                ("path", "string", "the file's path from the folder you work in"),
+                ("content", "string", "the text of the file, or of this part of it"),
+                ("append", "boolean?", "true: add this part at the end of the file this request started"),
             ],
         ),
         "job" => (

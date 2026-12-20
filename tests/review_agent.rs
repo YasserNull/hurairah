@@ -137,7 +137,7 @@ fn a_step_is_reviewed_after_its_check_and_the_findings_are_fixed() {
             _ => sse(&[content("Done."), done("stop")]),
         }
     }));
-    let (out, log) = run(port, "/command auto\n/tests off\nmake start\n");
+    let (out, log) = run(port, "/command auto\n/tests off\n/edit-only off\nmake start\n");
     for l in ["· step 1/1: write start()", "· code review: reading what this part changed (calc.py)", "· code review: 1 finding: 1 logic", "· fixing what the review found (round 1 of 2)", "· code review: reading the part again after the fixes (review 2)", "· code review: nothing to fix", "· step done: write start()"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
@@ -170,7 +170,7 @@ fn findings_still_open_after_the_last_round_are_written_down() {
             _ => sse(&[content(&format!("Tried to fix it (turn {}).", n)), done("stop")]),
         }
     }));
-    let (out, log) = run(port, "/command auto\n/tests off\n/steps off\nwrite calc\n");
+    let (out, log) = run(port, "/command auto\n/tests off\n/steps off\n/edit-only off\nwrite calc\n");
     for l in ["· fixing what the review found (round 1 of 2)", "· fixing what the review found (round 2 of 2)", "· 1 still open after 2 rounds of fixes: written to .hurairah/review.md"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }

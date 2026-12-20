@@ -255,6 +255,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
     all.push(item("/tests", "a request that changed files ends with a turn that tests them", true));
     all.push(item("/code-reviewer", "each part of code written is reviewed (bugs, logic, useless code, a better algorithm) and fixed", true));
+    all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
@@ -286,6 +287,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
         "/tests" => (sw.tests, "testing at the end of a request that changed files"),
         "/code-reviewer" => (sw.review, "the code reviewer (each part written is reviewed, then fixed)"),
+        "/edit-only" => (sw.edit_only, "edits only for files that exist (no whole rewrites)"),
         "/calls" => return Some(format!("{} tool calls for one turn; /calls N sets it (1 to {})", sw.calls, crate::settings::MAX_CALLS)),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
@@ -346,6 +348,7 @@ pub enum Command {
     Steps(Option<bool>),      // None: toggle
     Tests(Option<bool>),      // None: toggle
     Review(Option<bool>),     // /code-reviewer; None: toggle
+    EditOnly(Option<bool>),   // /edit-only; None: toggle
     Calls(Option<usize>),     // None: say how many
     Skills(Option<bool>),
     SkillsList,
@@ -433,6 +436,11 @@ pub fn command(line: &str) -> Option<Command> {
         "/code-reviewer" => match arg.as_deref().map(on_off) {
             None => Command::Review(None),
             Some(Some(b)) => Command::Review(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/edit-only" => match arg.as_deref().map(on_off) {
+            None => Command::EditOnly(None),
+            Some(Some(b)) => Command::EditOnly(Some(b)),
             Some(None) => Command::Unknown(line.to_string()),
         },
         "/calls" => match arg.as_deref() {
@@ -963,6 +971,7 @@ pub struct Repl {
     index: Vec<crate::init::scan::FileInfo>, // the project's index (/init's map), brought up to date before each request
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
+    written: std::collections::HashSet<PathBuf>, // the files this request started with the write tool (append may add to them)
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     sum: Summary,             // this request's numbers, for the line at its end
     sum_from: Option<Instant>, // when this request started (None: no request going)
@@ -1384,6 +1393,7 @@ impl Repl {
             index: vec![],
             init_then: None,
             at_start: vec![],
+            written: Default::default(),
             jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
             sum: Summary::default(),
             sum_from: None,
@@ -2180,6 +2190,7 @@ impl Repl {
         self.skills_yes.clear();
         self.skills_project.clear();
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+        self.written.clear();
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
         self.tested = false;
@@ -2354,6 +2365,16 @@ impl Repl {
                     "off: no code review"
                 };
                 out(&format!("{}code-reviewer {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::EditOnly(on) => {
+                self.sw.edit_only = on.unwrap_or(!self.sw.edit_only);
+                let what = if self.sw.edit_only {
+                    "on: a file that exists and has text is changed with the edit tool; the write tool and commands do not write it again whole"
+                } else {
+                    "off: files that exist may be written again whole (the write tool and commands)"
+                };
+                out(&format!("{}edit-only {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Calls(n) => {
@@ -3929,17 +3950,17 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
-                "edit" if self.plan_only && self.drive.is_none() => {
+                "edit" | "write" if self.plan_only && self.drive.is_none() => {
                     self.tool_line(&format!("{} · not run: this turn only plans, the steps come next", name));
                     self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
                 }
-                "edit" => {
+                "edit" | "write" => {
                     // a change that cannot be made asks nothing: the model gets the reason back
                     let preview = match self.file_preview(&call) {
                         Ok(p) => p,
                         Err(e) => {
-                            self.tool_line(&format!("{} · {}", name, cut(&e, 100)));
-                            self.add_result(&call, &e);
+                            self.tool_line(&format!("{} {} · {}", name, cut(call.arg("path").unwrap_or_default().trim(), 60), cut(&e, 100)));
+                            self.add_result(&call, &format!("not {}: {}", if name == "write" { "written" } else { "edited" }, e));
                             continue;
                         }
                     };
@@ -3976,6 +3997,15 @@ impl Repl {
                             continue;
                         }
                     };
+                    // /edit-only: a whole code file written over one that exists is not run (before anything is asked)
+                    if self.sw.edit_only {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if let Some((file, n)) = tools::write::overwrites(&cmd, &cwd) {
+                            self.tool_line(&format!("Did not run {} · it writes {} again whole: use edit (/edit-only off allows it)", cut(&cmd, 60), file));
+                            self.add_result(&call, &format!("not run: {}", tools::write::refusal(&file, n)));
+                            continue;
+                        }
+                    }
                     if self.asks() && !self.commands_ok {
                         if !self.tty {
                             self.tool_line(&format!("Did not run {} · no terminal to ask in (/command auto runs commands without asking)", cut(&cmd, 60)));
@@ -4173,6 +4203,16 @@ impl Repl {
     fn file_preview(&self, call: &Call) -> Result<String, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let args = call.json().unwrap_or(Json::Null);
+        if call.name == "write" {
+            let p = call.arg("path").unwrap_or_default();
+            let path = tools::edit::resolve(&cwd, &p)?;
+            let append = matches!(args.get("append"), Some(Json::Bool(true))) || args.get("append").and_then(|x| x.as_str()) == Some("true");
+            tools::write::check(&path, &tools::edit::shown(&cwd, &path), append, &self.written, self.sw.edit_only)?;
+            let content = args.get("content").and_then(|x| x.as_str()).ok_or("write needs \"content\"")?;
+            let head: Vec<&str> = content.lines().take(12).collect();
+            let more = content.lines().count().saturating_sub(12);
+            return Ok(format!("{} {} lines to {}:\n{}{}", if append { "add" } else { "write" }, content.lines().count(), tools::edit::shown(&cwd, &path), head.join("\n"), if more > 0 { format!("\n... {} more", more) } else { String::new() }));
+        }
         let (path, f, text) = tools::edit::prepare(&cwd, &args)?;
         let e = tools::edit::apply(&text, &f)?;
         Ok(tools::edit::report(&tools::edit::shown(&cwd, &path), &e))
@@ -4183,6 +4223,22 @@ impl Repl {
         let cwd = std::env::current_dir().unwrap_or_default();
         let args = call.json().unwrap_or(Json::Null);
         let path = call.arg("path").unwrap_or_default();
+        if call.name == "write" {
+            match tools::write::run(&cwd, &args, &self.written, self.sw.edit_only) {
+                Ok(w) => {
+                    if w.started {
+                        self.written.insert(w.path.clone());
+                    }
+                    self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
+                    self.add_result(call, &w.text);
+                }
+                Err(e) => {
+                    self.tool_line(&format!("Write {} · {}", cut(path.trim(), 60), cut(&e, 100)));
+                    self.add_result(call, &format!("not written: {}", e));
+                }
+            }
+            return;
+        }
         match tools::edit::run(&cwd, &args) {
             Ok((text, e)) => {
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };

@@ -15,6 +15,7 @@
 //   steps on|off             (/steps: the to-do list's steps sent to the model one at a time; on by default)
 //   tests on|off             (/tests: a request that changed project files ends with a turn that tests them; on by default)
 //   code-reviewer on|off     (/code-reviewer: each part of code written is reviewed, and its findings fixed; on by default)
+//   edit-only on|off         (/edit-only: a file that exists is changed with the edit tool, never written again whole; on by default)
 // A missing file, line or value keeps the default: everything on, commands asked.
 
 use crate::session;
@@ -69,6 +70,7 @@ pub struct Switches {
     pub tests: bool,    // /tests on: a request that changed project files gets one more turn to test them
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
     pub review: bool,   // /code-reviewer on: each part of code written (a step, or an answer that changed files) is reviewed
+    pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
     pub map_here: bool, // not kept: the project has an index (/init's map); set by the REPL
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
@@ -85,7 +87,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true, review: true, calls: DEFAULT_CALLS }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS }
     }
 }
 
@@ -132,6 +134,7 @@ impl Switches {
                 "steps" => s.steps = on_off(v).unwrap_or(s.steps),
                 "tests" => s.tests = on_off(v).unwrap_or(s.tests),
                 "code-reviewer" => s.review = on_off(v).unwrap_or(s.review),
+                "edit-only" => s.edit_only = on_off(v).unwrap_or(s.edit_only),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 "calls" => s.calls = calls_named(v).unwrap_or(s.calls),
                 _ => {}
@@ -143,7 +146,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\ncode-reviewer {}\ncalls {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -161,6 +164,7 @@ impl Switches {
             w(self.steps),
             w(self.tests),
             w(self.review),
+            w(self.edit_only),
             self.calls
         )
     }

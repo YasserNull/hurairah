@@ -156,3 +156,50 @@ fn an_edit_is_asked_about_like_a_command() {
     assert_eq!(files[0], "x = 1\n");
     assert!(got.lock().unwrap()[3].contains("could not be asked"));
 }
+
+#[test]
+fn a_file_that_exists_is_not_written_again_whole() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            // a new file in two parts
+            1 => sse(&[call("w1", "write", r#"{"path": "src/calc.py", "content": "def f():\n    return 1\n"}"#), done("tool_calls")]),
+            2 => sse(&[call("w2", "write", r#"{"path": "src/calc.py", "content": "def g():\n    return 1\n", "append": true}"#), done("tool_calls")]),
+            // the whole file again: refused, with the write tool and with a command
+            3 => sse(&[call("w3", "write", r#"{"path": "src/calc.py", "content": "def f():\n    return 2\n"}"#), done("tool_calls")]),
+            4 => sse(&[call("c1", "command", r#"{"cmd": "cat > src/calc.py <<'EOF'\ndef f():\n    return 3\nEOF"}"#), done("tool_calls")]),
+            // a log and output pointed at another output are not code: they run
+            5 => sse(&[call("c2", "command", r#"{"cmd": "echo built > build.log 2>&1 && echo again > build.log"}"#), done("tool_calls")]),
+            6 => sse(&[call("e1", "edit", r#"{"path": "src/calc.py", "start": 2, "end": 2, "new": "    return 2"}"#), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nmake calc\n", &["src/calc.py", "build.log"]);
+    assert_eq!(files[0], "def f():\n    return 2\ndef g():\n    return 1\n", "{}", out);
+    assert_eq!(files[1], "again\n");
+    assert!(out.contains("· Wrote src/calc.py · 2 lines"), "{}", out);
+    assert!(out.contains("it writes src/calc.py again whole: use edit (/edit-only off allows it)"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[3].contains("not written: src/calc.py exists and has 4 lines") && got[3].contains("edit tool"), "{}", got[3]);
+    assert!(got[4].contains("not run: src/calc.py exists and has 4 lines"), "{}", got[4]);
+}
+
+#[test]
+fn edit_only_off_lets_a_file_be_written_again() {
+    let (port, _got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("w1", "write", r#"{"path": "calc.py", "content": "x = 1\n"}"#), done("tool_calls")]),
+            2 => sse(&[call("w2", "write", r#"{"path": "calc.py", "content": "x = 2\n"}"#), done("tool_calls")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "printf 'x = 3\n' >> calc.py && printf 'x = 4\n' > calc.py"}"#), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\n/edit-only off\nmake calc\n", &["calc.py"]);
+    assert!(out.contains("edit-only off: files that exist may be written again whole"), "{}", out);
+    assert_eq!(files[0], "x = 4\n", "{}", out);
+}

@@ -37,7 +37,7 @@ fn only_tools_that_are_on() {
     let names = |sw: &Switches| -> Vec<String> {
         tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&sw), ["search", "command", "job", "edit", "research", "todo", "expert", "skill"]);
+    assert_eq!(names(&sw), ["search", "command", "job", "edit", "write", "research", "todo", "expert", "skill"]);
     sw.search = false;
     sw.command = CommandMode::Off;
     assert_eq!(names(&sw), ["research", "todo", "expert", "skill"]);
@@ -413,7 +413,7 @@ fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
     let body: String = (0..250).map(|i| format!("line {}\n", i)).collect();
     let heredoc = format!("cat > out.txt << 'EOF'\n{}EOF", body);
     let n = command::parts_note(&heredoc).expect("a note");
-    assert!(n.contains("252 lines") && n.contains("cat >> file") && n.contains("150 lines"), "{}", n);
+    assert!(n.contains("252 lines") && n.contains("append true") && n.contains("150 lines") && n.contains("edit tool"), "{}", n);
     // short, or long but writing no file: no note
     assert_eq!(command::parts_note("cat > a.txt << 'EOF'\nhi\nEOF"), None);
     let script: String = (0..250).map(|i| format!("echo {}\n", i)).collect();
@@ -421,7 +421,8 @@ fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
 }
 
 #[test]
-fn the_command_tool_asks_for_files_in_parts() {
+fn the_write_tool_asks_for_files_in_parts_and_commands_point_to_it() {
     let d = tools::defs(&all_on()).dump();
-    assert!(d.contains("write it in parts") && d.contains("cat >> file"), "{}", d);
+    assert!(d.contains("Write a new file in parts") && d.contains("append true"), "{}", d);
+    assert!(d.contains("Do not write files with commands") && d.contains("changed with the edit tool"), "{}", d);
 }
