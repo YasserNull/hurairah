@@ -169,7 +169,7 @@ fn a_failed_build_becomes_fix_steps_that_are_edited_and_reviewed() {
         "· sh check.sh failed with 1 error (calc.py:3): the planner makes them fix steps",
         "· step 1/1: Fix calc.py:3 (y is not defined)",
         "· Edited calc.py · lines 3-3 → 1 lines",
-        "· code review: reading what this part changed (calc.py)",
+        "· code review: reading what this part changed (calc.py, check.sh)",
         "· code review: nothing to fix",
         "· step done: Fix calc.py:3 (y is not defined)",
     ] {
@@ -188,6 +188,8 @@ fn a_failed_build_becomes_fix_steps_that_are_edited_and_reviewed() {
     assert!(s.contains("with the edit tool") && s.contains("run `sh check.sh` again"), "{}", s);
     // the reviewer reads the fix
     assert!(got[8].contains("The step: Fix calc.py:3") && got[8].contains("+    return a"), "{}", got[8]);
+    // and what the cut turn wrote before the build failed (check.sh, calc.py as new files) is in that review too
+    assert!(got[8].contains("=== check.sh (new file)") && got[8].contains("=== calc.py (new file)"), "{}", got[8]);
 }
 
 #[test]

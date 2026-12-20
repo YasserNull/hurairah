@@ -989,6 +989,7 @@ pub struct Repl {
     fix_known: Vec<(tools::errors::Error, String)>, // build and test errors made fix steps in this request, with the command that gave them
     fix_planning: Option<(String, Vec<tools::errors::Group>)>, // the planner's turn for them is running: the command and the groups
     fix_rounds: usize,        // failures made fix steps in this request (at most errors::MAX_ROUNDS)
+    fix_part: Option<Part>,   // /code-reviewer: the part the failure cut short, so the first fix step's review covers what it wrote too
     plan_only: bool,          // /steps: the to-do list was written outside a step: the rest of this turn only plans (no command runs) until the steps start
     drive: Option<Drive>,     // /steps: the step given to the model
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
@@ -1415,6 +1416,7 @@ impl Repl {
             fix_known: vec![],
             fix_planning: None,
             fix_rounds: 0,
+            fix_part: None,
             plan_only: false,
             drive: None,
             prompt_used: 0,
@@ -2203,6 +2205,7 @@ impl Repl {
         self.fix_known.clear();
         self.fix_planning = None;
         self.fix_rounds = 0;
+        self.fix_part = None;
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
         self.tested = false;
@@ -3652,6 +3655,9 @@ impl Repl {
         let known: Vec<tools::errors::Error> = self.fix_known.iter().map(|(e, _)| e.clone()).collect();
         let errs = tools::errors::in_step(&text, &known);
         if !errs.is_empty() {
+            if let (Some(cut), Some(p)) = (self.fix_part.take(), self.part.as_mut()) {
+                p.snap = cut.snap;
+            }
             let cwd = std::env::current_dir().unwrap_or_default();
             let cmd = self.fix_known.iter().find(|(e, _)| e == errs[0]).map(|(_, c)| c.clone()).unwrap_or_default();
             let mut snips = Vec::new();
@@ -4456,6 +4462,11 @@ impl Repl {
             self.c(RESET)
         ));
         self.fix_rounds += 1;
+        // what the cut turn wrote before the failure is reviewed with the first fix step (a step's own snapshot
+        // would start after it and leave it out)
+        if self.fix_part.is_none() {
+            self.fix_part = self.part.take();
+        }
         self.fix_known.extend(errs.into_iter().map(|e| (e, cmd.clone())));
         // the planner's instructions come with the errors when this request has not had them yet
         let planner = if self.planner_used { None } else { Some(crate::experts::PLANNER) };
