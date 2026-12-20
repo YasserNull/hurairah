@@ -265,10 +265,16 @@ pub fn defs(sw: &Switches) -> Json {
 
 // the part of the system prompt about tools: which are on, which are off, and in text mode how to call
 pub fn system_note(sw: &Switches, mode: Mode) -> String {
-    let ons: Vec<&str> = NAMES.iter().copied().filter(|n| on(sw, n)).collect();
+    system_note_for(sw, mode, &[])
+}
+
+// the same, with some tools left out altogether (a /fission worker has no to-do list and no experts: it is not
+// told they are off, because for it they are not there)
+pub fn system_note_for(sw: &Switches, mode: Mode, hidden: &[&str]) -> String {
+    let ons: Vec<&str> = NAMES.iter().copied().filter(|n| on(sw, n) && !hidden.contains(n)).collect();
     // jasosa on a server without note records is not a tool that is off: it is not there
     // the map with no index yet is not off either: /init makes it
-    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n) && (*n != "jasosa" || sw.jasosa_here) && *n != "map").collect();
+    let offs: Vec<&str> = NAMES.iter().copied().filter(|n| !on(sw, n) && (*n != "jasosa" || sw.jasosa_here) && *n != "map" && !hidden.contains(n)).collect();
     let mut s = String::new();
     if !ons.is_empty() {
         s.push_str("You have tools and you call them yourself whenever the request needs them, without asking first. ");
