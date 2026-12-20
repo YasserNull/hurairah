@@ -1,4 +1,4 @@
-use hurairah::api::{chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, reply_text, Split, parse_erase, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
+use hurairah::api::{healthy, resume_fields, resume_id_ok, Resumed, chat_request, chat_request_tools, chat_stream, chat_stream_ctl, parse_chunk, reply_text, Split, parse_erase, parse_models, parse_props, parse_stats, pick_model, Props, Delta, Model, Stats, StreamError};
 use hurairah::http::Endpoint;
 use hurairah::json::{self, Json};
 use std::io::{Read, Write};
@@ -337,4 +337,53 @@ fn a_pin_answer_says_how_many_tokens_were_pinned() {
     assert_eq!(r.get("max_tokens").and_then(|n| n.as_f64()), Some(0.0));
     assert!(r.get("return_progress").is_none());
     assert_eq!(r.get("strata_pin").and_then(|p| p.get("name")).and_then(|n| n.as_str()), Some("p"));
+}
+
+#[test]
+fn resume_chunks() {
+    // BadPolyStrata's first chunk names the request; a resumed answer's says what the server went on from
+    let c = parse_chunk(r#"{"choices":[{"delta":{"role":"assistant","content":""}}],"strata_resume_id":"ab12cd"}"#).unwrap();
+    assert_eq!(c, vec![Delta::ResumeId("ab12cd".into())]);
+    let c = parse_chunk(r#"{"choices":[{"delta":{"reasoning_content":"so"}}],"strata_resume":{"ok":true,"record":true,"checkpoint_tokens":900,"read_again":12}}"#).unwrap();
+    assert_eq!(c, vec![Delta::Resumed(Resumed { ok: true, record: true, checkpoint: 900, read_again: 12 }), Delta::Reasoning("so".into())]);
+    assert_eq!(parse_chunk(r#"{"strata_resume":{"ok":false,"record":false,"checkpoint_tokens":0,"read_again":0}}"#).unwrap(), vec![Delta::Resumed(Resumed::default())]);
+    // an id that is not the server's kind is not taken
+    assert!(parse_chunk(r#"{"strata_resume_id":"../x"}"#).unwrap().is_empty());
+    assert!(resume_id_ok("0f9a_B-1") && !resume_id_ok("") && !resume_id_ok("a b") && !resume_id_ok(&"a".repeat(65)));
+}
+
+#[test]
+fn resume_request_fields() {
+    let mut req = chat_request("m", &[], None);
+    resume_fields(&mut req, Some("ab12"), "thinking so far", "text");
+    resume_fields(&mut req, Some("cd34"), "thinking so far, more", "text and more");
+    let r = req.get("strata_resume").unwrap();
+    assert_eq!(r.get("id").and_then(|x| x.as_str()), Some("cd34"));
+    assert_eq!(r.get("reasoning").and_then(|x| x.as_str()), Some("thinking so far, more"));
+    assert_eq!(r.get("content").and_then(|x| x.as_str()), Some("text and more"));
+    assert_eq!(req.dump().matches("strata_resume").count(), 1);
+    // no id from the server: it goes on from the text alone
+    resume_fields(&mut req, None, "", "x");
+    assert_eq!(req.get("strata_resume").and_then(|r| r.get("id")).and_then(|x| x.as_str()), Some("none"));
+}
+
+#[test]
+fn lost_server() {
+    // nothing listens: the server is gone, not an answer it gave
+    let port = { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    let ep = Endpoint { ip: "127.0.0.1".into(), port, key: None };
+    let e = chat_stream(&ep, &chat_request("m", &[], None), Arc::new(AtomicBool::new(false)), |_| {}).unwrap_err();
+    assert!(matches!(e, StreamError::Lost(ref t) if t.starts_with("cannot reach")), "{:?}", e);
+    assert!(!healthy(&ep));
+}
+
+#[test]
+fn health_check() {
+    let (ep, _h) = fake("HTTP/1.1 200 OK\r\nContent-Length: 29\r\n\r\n{\"status\":\"ok\",\"loaded\":true}");
+    assert!(healthy(&ep));
+    // the model still loading
+    let (ep, _h) = fake("HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n{\"status\":\"ok\",\"loaded\":false}");
+    assert!(!healthy(&ep));
+    let (ep, _h) = fake("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\n\r\n{}");
+    assert!(!healthy(&ep));
 }

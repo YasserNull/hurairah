@@ -885,7 +885,7 @@ impl ModelLive {
                 self.chunks += 1;
             }
             Delta::Content(_) | Delta::ToolCall { .. } => self.chunks += 1,
-            Delta::CallText(_) => {}
+            Delta::CallText(_) | Delta::ResumeId(_) | Delta::Resumed(_) => {}
             Delta::Done { stats, .. } => {
                 let secs = self.step_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 let wrote = stats.tokens.unwrap_or(self.chunks);
@@ -3448,6 +3448,7 @@ impl Repl {
                 Self::watch(a, &t);
             }
             Delta::Done { .. } => a.done = Some(d),
+            Delta::ResumeId(_) | Delta::Resumed(_) => {}
             // a call written as text is held until it is whole: the live line says it is being written
             Delta::CallText(ref t) => {
                 Self::watch(a, t);
@@ -3742,7 +3743,7 @@ impl Repl {
             Err(e) => {
                 // what the server said, for a worker's report (the main agent decides from it)
                 let failure = match &e {
-                    StreamError::Failed(t) => t.clone(),
+                    StreamError::Failed(t) | StreamError::Lost(t) => t.clone(),
                     StreamError::Cancelled => String::new(),
                 };
                 match e {
@@ -3751,7 +3752,7 @@ impl Repl {
                         let line = stats_line(&api::Stats::default(), None, &self.clock(&a), None);
                         out(&format!("{}[stopped] {}{}\n\n", dim, line, r));
                     }
-                    StreamError::Failed(e) => out(&format!("{}error: {}{}\n\n", red, e, r)),
+                    StreamError::Failed(e) | StreamError::Lost(e) => out(&format!("{}error: {}{}\n\n", red, e, r)),
                 }
                 self.queue.clear();
                 let ck = self.clock(&a);

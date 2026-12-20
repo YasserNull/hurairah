@@ -95,6 +95,23 @@ pub enum Delta {
     CallText(String),
     // the end of the answer: why it stopped and the numbers the server reports
     Done { finish: Option<String>, stats: Stats },
+    // BadPolyStrata's resume store: this request's id, on the reply's first chunk (strata_resume_id). An answer the
+    // server stopped in is resumed with it (resume_fields), and the server reads only what came after its last
+    // checkpoint.
+    ResumeId(String),
+    // a resumed answer (strata_resume): what the server went on from. It sends the text already written again first.
+    Resumed(Resumed),
+}
+
+// strata_resume on a resumed answer's chunk: ok, the answer goes on (false: it starts again); record, the server had
+// the conversation on disk; checkpoint, the tokens it took from there; read_again, the tokens of the client's text
+// it read again (what came after the last checkpoint, or all of it with no record)
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Resumed {
+    pub ok: bool,
+    pub record: bool,
+    pub checkpoint: u64,
+    pub read_again: u64,
 }
 
 fn error_text(status: u16, body: &str) -> String {
@@ -323,6 +340,18 @@ pub fn parse_chunk(data: &str) -> Result<Vec<Delta>, String> {
             out.push(Delta::Progress { processed: n("processed"), total: n("total"), cache: n("cache"), ms: n("time_ms") });
         }
     }
+    if let Some(id) = v.get("strata_resume_id").and_then(|x| x.as_str()).filter(|x| resume_id_ok(x)) {
+        out.push(Delta::ResumeId(id.to_string()));
+    }
+    if let Some(r) = v.get("strata_resume").filter(|r| r.get("ok").is_some()) {
+        let flag = |k: &str| matches!(r.get(k), Some(Json::Bool(true)));
+        out.push(Delta::Resumed(Resumed {
+            ok: flag("ok"),
+            record: flag("record"),
+            checkpoint: num(Some(r), "checkpoint_tokens").unwrap_or(0.0) as u64,
+            read_again: num(Some(r), "read_again").unwrap_or(0.0) as u64,
+        }));
+    }
     let choice = v.get("choices").and_then(|c| c.at(0));
     if let Some(d) = choice.and_then(|c| c.get("delta")) {
         // "reasoning" is the newer name some servers use for the same thing
@@ -423,6 +452,41 @@ fn jasosa_notes(v: &Json) -> Vec<(String, Option<u64>)> {
 pub enum StreamError {
     Cancelled,
     Failed(String),
+    // the server could not be reached, or the stream broke before the answer's end: the server stopped or went away,
+    // not an answer it gave (an error it answered is Failed)
+    Lost(String),
+}
+
+// the id strata_resume takes: what the server makes (hex), at most 64 letters, digits, - or _
+pub fn resume_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+// The fields a request gets to go on with an answer the server stopped in: strata_resume with the id of the request
+// that began it (None: the server gave none; "none" makes the server go on from the text alone) and the thinking and
+// text already written. The server sends that text again first, then the rest. Any server but BadPolyStrata ignores
+// the field and answers from the start.
+pub fn resume_fields(req: &mut Json, id: Option<&str>, think: &str, content: &str) {
+    if let Json::Obj(kv) = req {
+        kv.retain(|(k, _)| k != "strata_resume");
+        let id = id.filter(|i| resume_id_ok(i)).unwrap_or("none");
+        kv.push(("strata_resume".to_string(), Json::obj(vec![("id", Json::str(id)), ("reasoning", Json::str(think)), ("content", Json::str(content))])));
+    }
+}
+
+// The server answers again: GET /health says 200 (and BadPolyStrata's "loaded" is not false: the model is in memory).
+// A server with no /health (404) is up when /v1/models answers.
+pub fn healthy(ep: &Endpoint) -> bool {
+    let get = |path: &str| -> Option<(u16, String)> {
+        let r = http::request(ep, "GET", path, None, Arc::new(AtomicBool::new(false))).ok()?;
+        let status = r.status;
+        Some((status, r.text().unwrap_or_default()))
+    };
+    match get("/health") {
+        Some((200, body)) => !matches!(json::parse(&body).ok().and_then(|v| v.get("loaded").cloned()), Some(Json::Bool(false))),
+        Some((404, _)) => matches!(get("/v1/models"), Some((200, _))),
+        _ => false,
+    }
 }
 
 // Thinking that reached the wrong field. Servers split a reply into reasoning_content and content
@@ -583,7 +647,7 @@ pub fn chat_stream_ctl(
     let mut r = match http::request(ep, "POST", "/v1/chat/completions", Some(&body), cancel) {
         Ok(r) => r,
         Err(e) if http::is_cancelled(&e) => return Err(Cancelled),
-        Err(e) => return Err(Failed(format!("cannot reach {}: {}", ep.host(), e))),
+        Err(e) => return Err(Lost(format!("cannot reach {}: {}", ep.host(), e))),
     };
     if r.status != 200 {
         let status = r.status;
@@ -597,7 +661,7 @@ pub fn chat_stream_ctl(
             Ok(Some(ev)) => ev,
             Ok(None) => break,
             Err(e) if http::is_cancelled(&e) => return Err(Cancelled),
-            Err(e) => return Err(Failed(format!("stream broke: {}", e))),
+            Err(e) => return Err(Lost(format!("stream broke: {}", e))),
         };
         if ev.trim() == "[DONE]" {
             break;

@@ -77,11 +77,12 @@ impl Brain for Engine {
                         prompt = stats.prompt;
                         cached = stats.cached;
                     }
-                    api::Delta::Progress { .. } | api::Delta::ToolCall { .. } | api::Delta::CallText(_) => {}
+                    api::Delta::Progress { .. } | api::Delta::ToolCall { .. } | api::Delta::CallText(_) | api::Delta::ResumeId(_) | api::Delta::Resumed(_) => {}
                 }
             });
             match r {
                 Err(api::StreamError::Cancelled) => return Err(CANCELLED.into()),
+                Err(api::StreamError::Lost(e)) => return Err(e),
                 Err(api::StreamError::Failed(e)) => {
                     // a server that still checks a schema on its own may refuse a reply: one more try
                     if !e.contains("structured_output") && !e.contains("schema") {
