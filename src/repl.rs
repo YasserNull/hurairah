@@ -1180,6 +1180,9 @@ struct Answer {
     view: tools::ArgView,               // the tool call being written, drawn as it comes
     view_at: Option<usize>,             // which call that is (its index)
     held: u64,                          // pieces of a call written as text, held until it is whole
+    watch: String,                      // the answer's text and calls as they stream, looked at for a loop
+    watched: usize,                     // how much of it was looked at last
+    looped: Option<String>,             // the piece it kept writing again (the answer was stopped for it)
 }
 
 // The one dim line that redraws under the answer while nothing else shows it moving: the prompt being read,
@@ -3317,6 +3320,9 @@ impl Repl {
             view: tools::ArgView::default(),
             view_at: None,
             held: 0,
+            watch: String::new(),
+            watched: 0,
+            looped: None,
             req: sent,
         }
     }
@@ -3390,10 +3396,12 @@ impl Repl {
                 a.content.push_str(&t);
                 a.any_output = true;
                 a.ends_nl = t.ends_with('\n');
+                Self::watch(a, &t);
             }
             Delta::Done { .. } => a.done = Some(d),
             // a call written as text is held until it is whole: the live line says it is being written
-            Delta::CallText(_) => {
+            Delta::CallText(ref t) => {
+                Self::watch(a, t);
                 if a.held == 0 {
                     self.end_thinking(a);
                 }
@@ -3401,10 +3409,28 @@ impl Repl {
                 self.draw_live(a);
             }
             Delta::ToolCall { index, id, name, args } => {
+                Self::watch(a, &args);
                 a.text_calls |= index >= 1000;
                 self.show_call(a, index, name.as_deref(), &args);
                 a.calls.add(index, id, name, &args);
             }
+        }
+    }
+
+    // the answer's text and calls as they stream: a piece written again and again (spaces aside, so a copy one
+    // level deeper counts) stops the answer; finish() then goes back and asks again
+    fn watch(a: &mut Answer, t: &str) {
+        if a.looped.is_some() {
+            return;
+        }
+        a.watch.push_str(t);
+        if a.watch.len() < a.watched + crate::repeat::LOOK_EVERY {
+            return;
+        }
+        a.watched = a.watch.len();
+        if let Some(piece) = crate::repeat::stream_loop(&a.watch) {
+            a.looped = Some(piece);
+            a.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -3629,6 +3655,15 @@ impl Repl {
                 self.mode = Mode::Text;
                 out(&format!("{}· the server takes no tools in the request ({}); the model writes tool calls as text instead{}\n", dim, cut(&e, 120), r));
                 Step::Answering(self.ask(tx.clone()))
+            }
+            // hurairah stopped the answer itself: it kept writing the same piece again; dropped, asked again
+            Err(StreamError::Cancelled) if a.looped.is_some() => {
+                let piece = a.looped.clone().unwrap_or_default();
+                self.queue.clear();
+                let ck = self.clock(&a);
+                self.sum.add(&api::Stats::default(), &ck);
+                self.log_loop("text", &piece, "the same piece written again and again in this answer (spaces aside)", if self.backs >= crate::repeat::MAX_BACKS { "the turn ended (the second time)" } else { "the answer was stopped and dropped; asked again with a note" });
+                self.go_back("repeat caught · text: the same piece written again and again (spaces aside), so the answer was stopped", &crate::repeat::stream_note(&piece), tx)
             }
             Err(e) => {
                 match e {

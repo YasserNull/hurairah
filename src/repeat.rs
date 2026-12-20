@@ -161,3 +161,112 @@ pub fn result_text(n: usize, earlier: Option<&str>) -> String {
 pub fn run_note() -> String {
     format!("(stopped: {} calls in a row repeated earlier ones)", MAX_RUN)
 }
+
+// ---- a piece written again and again while the answer streams ----
+
+// The shortest piece (spaces collapsed) that counts, how many times in a row, the least written in all, and the
+// longest piece looked for. Code can hold short repeated lines (a table, a list of zeros); a piece of at least
+// MIN_PIECE characters written MIN_COPIES times in a row, MIN_TOTAL characters in all, is a loop.
+pub const MIN_PIECE: usize = 64;
+pub const MIN_COPIES: usize = 3;
+pub const MIN_TOTAL: usize = 400;
+pub const MAX_PIECE: usize = 3000;
+// how much new text there is between two looks
+pub const LOOK_EVERY: usize = 256;
+
+// the text with every run of white space made one space: a piece written again one level deeper (more spaces
+// in front of each line) is the same piece, which an exact match misses
+pub fn squeeze(text: &str) -> Vec<char> {
+    let mut v: Vec<char> = Vec::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !v.is_empty() {
+            v.push(' ');
+        }
+        space = false;
+        v.push(c);
+    }
+    if space && !v.is_empty() {
+        v.push(' ');
+    }
+    v
+}
+
+// The piece the end of `text` repeats MIN_COPIES times in a row, spaces aside (its start, cut to 160
+// characters), or None. The candidates come from where the last 48 characters were written before.
+pub fn stream_loop(text: &str) -> Option<String> {
+    let t = squeeze(text);
+    let n = t.len();
+    const W: usize = 48;
+    if n < MIN_TOTAL.max(MIN_PIECE * MIN_COPIES) || n < W {
+        return None;
+    }
+    let tail = &t[n - W..];
+    let lo = n.saturating_sub(MAX_PIECE + W);
+    let mut e = n - 1; // an earlier copy of the tail ends at e (exclusive)
+    while e > lo + W {
+        e -= 1;
+        if t[e - W..e] != *tail {
+            continue;
+        }
+        let p = n - e;
+        if p < MIN_PIECE || p * MIN_COPIES > n || p * MIN_COPIES < MIN_TOTAL {
+            continue;
+        }
+        let last = &t[n - p..n];
+        // a piece that is itself a short piece over and over (a row of zeros) is not one
+        if (1..MIN_PIECE).any(|q| q < p && last[q..] == last[..p - q]) {
+            continue;
+        }
+        if (2..=MIN_COPIES).all(|k| &t[n - k * p..n - (k - 1) * p] == last) {
+            return Some(last.iter().take(160).collect());
+        }
+    }
+    None
+}
+
+// what the model is told after hurairah stopped such an answer and asks again
+pub fn stream_note(piece: &str) -> String {
+    format!("[hurairah: your last answer was stopped because it kept writing the same piece again and again (\"{}...\"). That answer was dropped. Write it again without the repeat: each part once, and a call or a function only where it belongs.]", piece.chars().take(80).collect::<String>())
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_written_deeper_each_time_is_caught() {
+        let piece = "button = new_button(\"Click Me\"); on_click(button, callback main(char **argv) {\n    Widget *window, *button;\n    init(&argc, &argv);\n";
+        let mut t = String::from("int main(void) {\n");
+        for depth in 0..6 {
+            for l in piece.lines() {
+                t.push_str(&" ".repeat(depth * 4));
+                t.push_str(l);
+                t.push('\n');
+            }
+        }
+        let got = stream_loop(&t).expect("caught");
+        assert!(got.contains("new_button"), "{}", got);
+        // the exact text never repeats (each copy is indented deeper), so only squeezing finds it
+        assert!(stream_note(&got).contains("again and again"));
+    }
+
+    #[test]
+    fn ordinary_code_and_short_repeats_pass() {
+        let mut t = String::new();
+        for i in 0..200 {
+            t.push_str(&format!("fn part_{}(x: i32) -> i32 {{ x + {} }}\n", i, i));
+        }
+        assert!(stream_loop(&t).is_none());
+        // a short line many times (a table of zeros): under MIN_PIECE
+        assert!(stream_loop(&"0, 0, 0, 0,\n".repeat(200)).is_none());
+        // a long piece only twice: not a loop yet
+        let piece: String = (0..30).map(|i| format!("word{} ", i)).collect();
+        assert!(stream_loop(&format!("{}{}", piece, piece)).is_none());
+        assert!(stream_loop(&format!("{}{}{}", piece, piece, piece)).is_some());
+    }
+}

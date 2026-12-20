@@ -897,3 +897,33 @@ fn code_waits_for_a_plan_on_every_work_request() {
     let out = run(port, "/command auto\nlook around\n");
     assert!(!out.contains("plan first") && out.contains("· Ran ls"), "{}", out);
 }
+
+// The model writes the same piece again and again, one level deeper each time (seen on a real model: a
+// function nested in itself for thousands of tokens): the exact text never repeats, but spaces aside it does,
+// so hurairah stops the answer, drops it and asks again with a note
+#[test]
+fn a_piece_written_again_and_again_deeper_each_time_is_stopped() {
+    let (port, got) = server(Box::new(|path, body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if body.contains("kept writing the same piece again and again") {
+            return sse(&[content("Written once, without the repeat."), done("stop")]);
+        }
+        let piece = ["button = new_button(\"Click Me\");", "on_click(button, callback main(char **argv) {", "    Widget *window, *button;", "    init(&argc, &argv);"];
+        let mut events = vec![content("Here it is:\n")];
+        for depth in 0..40 {
+            for l in piece {
+                events.push(content(&format!("{}{}\n", " ".repeat(depth * 4), l)));
+            }
+        }
+        events.push(done("stop"));
+        sse(&events)
+    }));
+    let out = run(port, "/advisor off\nwrite it\n");
+    assert!(out.contains("repeat caught · text: the same piece written again and again (spaces aside), so the answer was stopped: went back"), "{}", out);
+    assert!(out.contains("Written once, without the repeat."), "{}", out);
+    let got = got.lock().unwrap();
+    // the stopped answer is not in the chat that is asked again
+    assert!(!got[1].contains("Here it is:"), "the stopped answer was dropped");
+}
