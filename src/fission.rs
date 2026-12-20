@@ -45,6 +45,37 @@ pub fn worker_switches(sw: &Switches) -> Switches {
     Switches { todo: false, experts: false, ..sw.clone() }
 }
 
+// the most earlier steps a worker's task lists (the newest), and how much of the user's request it gets
+pub const EARLIER: usize = 10;
+pub const REQUEST_MAX: usize = 4000;
+
+// The message that gives a worker its step (i counts from 0): the step, the context the plan gave it, the user's
+// request (so it knows the goal), and one line for each step done before it (the newest EARLIER of them).
+pub fn task_prompt(i: usize, total: usize, step: &crate::tools::todo::Item, request: &str, earlier: &[String]) -> String {
+    let mut s = format!("Your step, {} of {}: {}\n", i + 1, total, step.text.trim());
+    if !step.context.trim().is_empty() {
+        s.push_str(&format!("\nWhat it needs from the steps before it (from the plan):\n{}\n", step.context.trim()));
+    }
+    let req = request.trim();
+    if !req.is_empty() {
+        let cut: String = req.chars().take(REQUEST_MAX).collect();
+        let more = if req.chars().count() > REQUEST_MAX { "\n[the rest of the request is cut]" } else { "" };
+        s.push_str(&format!("\nThe user's request, for the goal (do only your step of it):\n{}{}\n", cut, more));
+    }
+    if !earlier.is_empty() {
+        let from = earlier.len().saturating_sub(EARLIER);
+        s.push_str("\nSteps done before yours (what the application saw: the files they changed and their checks):\n");
+        if from > 0 {
+            s.push_str(&format!("- ({} earlier steps not listed)\n", from));
+        }
+        for l in &earlier[from..] {
+            s.push_str(&format!("- {}\n", l.trim()));
+        }
+    }
+    s.push_str("\nDo this step only: read what it uses, write its part, run its check and fix it until it passes, then end with your short answer.");
+    s
+}
+
 // the planner's instructions, with the part about each step's context when fission is on
 pub fn planner(on: bool) -> String {
     let p = crate::experts::PLANNER.trim_end();
@@ -96,6 +127,24 @@ mod tests {
         // the user's own off switches are still said
         let off = crate::tools::system_note_for(&worker_switches(&Switches { search: false, ..Switches::default() }), crate::tools::Mode::Native, &HIDDEN_TOOLS);
         assert!(off.contains("search (/search on)") || off.contains("search ("), "{}", off);
+    }
+
+    #[test]
+    fn a_task_has_the_step_its_context_the_goal_and_the_earlier_steps() {
+        use crate::tools::todo::Item;
+        let it = Item { text: "write the parser".into(), context: "src/p.rs: fn parse(s: &str) -> Vec<Tok>".into(), ..Item::default() };
+        let t = task_prompt(1, 4, &it, "make a calculator", &["Step 1 Completed: src/tok.rs · check exit 0".into()]);
+        assert!(t.starts_with("Your step, 2 of 4: write the parser\n"), "{}", t);
+        assert!(t.contains("fn parse(s: &str) -> Vec<Tok>") && t.contains("make a calculator") && t.contains("- Step 1 Completed: src/tok.rs"), "{}", t);
+        assert!(!t.contains("to-do tool"), "{}", t);
+        // no context, no request, nothing before: only the step and the closing line
+        let bare = task_prompt(0, 1, &Item { text: "a".into(), ..Item::default() }, "", &[]);
+        assert!(!bare.contains("needs from") && !bare.contains("request") && !bare.contains("before yours"), "{}", bare);
+        // only the newest earlier steps, and a long request is cut
+        let many: Vec<String> = (1..=15).map(|n| format!("Step {} done", n)).collect();
+        let t = task_prompt(15, 16, &it, &"x".repeat(REQUEST_MAX + 10), &many);
+        assert!(t.contains("(5 earlier steps not listed)") && !t.contains("Step 5 done") && t.contains("Step 6 done") && t.contains("Step 15 done"), "{}", t);
+        assert!(t.contains("[the rest of the request is cut]"));
     }
 
     #[test]
