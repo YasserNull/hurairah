@@ -673,3 +673,10 @@ fn the_line_at_the_end_of_a_request() {
     assert!(summary_line(&ok, 1.0, false).ends_with(" · 1 review"));
     assert!(summary_line(&s, 7300.0, false).starts_with("· done in 2h 1m"));
 }
+
+#[test]
+fn a_choice_of_one_row_does_not_move_the_cursor_up() {
+    // a terminal reads ESC[0A as one row up: a question with only "Your answer:" wiped the line above it
+    assert_eq!(hurairah::repl::cursor_up(0), "");
+    assert_eq!(hurairah::repl::cursor_up(3), "\x1b[3A");
+}

@@ -4819,7 +4819,7 @@ impl Repl {
     fn draw_choice(&self, opts: &[(&str, &str)], redraw: bool) {
         let mut s = String::new();
         if redraw {
-            s.push_str(&format!("\x1b[{}A", opts.len() - 1));
+            s.push_str(&cursor_up(opts.len() - 1));
         }
         s.push_str("\r\x1b[J");
         let rows = choice_rows(opts, self.pick, self.cols.max(20));
@@ -4844,7 +4844,7 @@ impl Repl {
 
     // the rows go, the answer stays as one line
     pub(super) fn end_choice(&mut self, opts: &[(&str, &str)], took: usize) {
-        out(&format!("\x1b[{}A\r\x1b[J{}  {}{}\n", opts.len() - 1, self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
+        out(&format!("{}\r\x1b[J{}  {}{}\n", cursor_up(opts.len() - 1), self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
     }
 
     // a key while a jasosa save waits for a yes
@@ -5040,6 +5040,12 @@ pub const RUN_CHOICES: [(&str, &str); 3] = [("Yes", "run it"), ("No", "do not ru
 pub const CHECK_CHOICES: [(&str, &str); 3] = [("Yes", "run this check"), ("No", "skip it"), ("All", "yes for all the checks")];
 
 // the text of each row and whether it is the picked one; "›" marks it where there is no colour
+// the cursor up n rows; nothing for 0 (a terminal reads "ESC[0A" as one row up, which wiped the line above a
+// choice that has one row, like a question with only "Your answer:")
+pub fn cursor_up(n: usize) -> String {
+    if n == 0 { String::new() } else { format!("\x1b[{}A", n) }
+}
+
 pub fn choice_rows(opts: &[(&str, &str)], sel: usize, cols: usize) -> Vec<(String, bool)> {
     opts.iter()
         .enumerate()
