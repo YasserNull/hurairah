@@ -882,7 +882,7 @@ fn the_turn_that_writes_the_list_only_plans() {
     assert!(got[0].contains(r#""tools":[{"#), "the first request has tools");
     // the planning answer's last request: no tools, and a note that says why
     assert!(got[1].contains("Finish this planning answer now in text only") && !got[1].contains(r#""tools":[{"#), "{}", &got[1][got[1].len().saturating_sub(600)..]);
-    assert!(got[1].contains("finish this planning answer in text"), "the list's result says so too");
+    assert!(got[1].contains("finish this answer in text, and step 1 of 2"), "the list's result says so too");
     // the call it wrote anyway was not run, and the step has its tools and runs its own command
     assert!(!got[2].contains("all.txt") && got[2].contains("Step 1 of 2") && got[2].contains(r#""tools":[{"#), "{}", got[2]);
     assert!(got[3].contains("unit one\\n") && got[3].contains("exit code 0"), "the step's command ran");

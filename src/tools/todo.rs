@@ -118,7 +118,13 @@ pub const PLAN_FIRST: &str = "Not done: work that changes the project's code sta
 pub const PLAN_CLOSE: &str = "The plan is saved in the to-do list. Finish this planning answer now in text only, in a few lines: no tool runs in it (none is offered), and no code is written here. Step 1 then comes to you as a turn of its own, with your tools.";
 
 // added to the result of the to-do call that saves the plan outside a step: the turn ends after this answer's calls
-pub const PLAN_SAVED: &str = "The plan is saved: finish this planning answer in text, and step 1 comes to you next as a turn of its own.";
+// (the step named is the first open one: a list saved again after step 1 was done goes on with step 2, not "step 1")
+pub fn plan_saved(items: &[Item]) -> String {
+    match next_open(items) {
+        Some(i) => format!("The plan is saved: finish this answer in text, and step {} of {} ({}) comes next as a turn of its own.", i + 1, items.len(), items[i].text.trim()),
+        None => "The plan is saved and every step on it is done: finish this answer in text.".to_string(),
+    }
+}
 
 // the most turns one request's steps take (a list the model keeps growing stops here)
 pub const MAX_STEPS: usize = 40;
@@ -240,6 +246,20 @@ pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod plan_saved_tests {
+    use super::*;
+
+    #[test]
+    fn the_step_that_comes_next_is_the_first_open_one() {
+        let it = |t: &str, d: bool| Item { text: t.into(), done: d, context: String::new() };
+        assert!(plan_saved(&[it("a", false), it("b", false)]).contains("step 1 of 2 (a) comes next"));
+        // a list saved again after step 1 was done (the main agent's retry): step 2 comes next
+        assert!(plan_saved(&[it("a", true), it("b", false)]).contains("step 2 of 2 (b) comes next"));
+        assert!(plan_saved(&[it("a", true)]).contains("every step on it is done"));
+    }
 }
 
 #[cfg(test)]

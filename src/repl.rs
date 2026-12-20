@@ -4447,7 +4447,7 @@ impl Repl {
                         // each its own turn (a model can go on writing everything at once after its list)
                         if self.drive.is_none() && self.sw.steps && self.sw.todo {
                             self.plan_only = true;
-                            res.push_str(&format!("\n{}", todo::PLAN_SAVED));
+                            res.push_str(&format!("\n{}", todo::plan_saved(&self.todo)));
                         }
                         self.add_result(&call, &res);
                     }
