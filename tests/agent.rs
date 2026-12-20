@@ -572,7 +572,8 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
                 sse(&[call.to_string(), done("tool_calls")])
             }
             2 => sse(&[content("Wrote app.py."), done("stop")]),
-            _ => sse(&[content("Tested: it prints 1."), done("stop")]),
+            3 => sse(&[content("Tested: it prints 1."), done("stop")]),
+            _ => sse(&[content("Ran it with python3 app.py: it printed 1."), done("stop")]),
         }
     }));
     let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
@@ -580,9 +581,57 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
     let got = got.lock().unwrap();
-    assert_eq!(got.len(), 3, "{}", got.len());
+    // the testing turn ran nothing: one more turn asks it to run the program
+    assert_eq!(got.len(), 4, "{}", got.len());
     // notes are not what tests are for
     assert!(got[2].contains("You changed these files in this request: app.py.") && got[2].contains("add logs where it fails"), "{}", got[2]);
+    assert!(got[2].contains("never say it runs when no run showed it"), "{}", got[2]);
+    assert!(got[3].contains("Your testing only looked at the files or built them"), "{}", got[3]);
+}
+
+#[test]
+fn a_testing_turn_that_only_looks_at_the_binary_is_asked_to_run_it() {
+    // the testing turn ran `ls` and `file` on the binary and called it working: that shows it exists, not that it
+    // works, so one turn asks for a run; a run in that turn ends it
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "printf 'echo started' > app.sh; chmod +x app.sh"}"#), done("tool_calls")]),
+            2 => sse(&[content("Wrote app.sh."), done("stop")]),
+            3 => sse(&[cmd_call("c2", r#"{"cmd": "ls -l app.sh && file app.sh"}"#), done("tool_calls")]),
+            4 => sse(&[content("It runs successfully."), done("stop")]),
+            5 => sse(&[cmd_call("c3", r#"{"cmd": "timeout 10 sh ./app.sh; echo exit $?"}"#), done("tool_calls")]),
+            _ => sse(&[content("Ran it: it printed started, exit 0."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
+    assert!(out.contains("· tests: the program was only looked at or built, not run: asking for a run"), "{}", out);
+    assert!(!out.contains("not known to work"), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{}", got.len());
+    assert!(got[4].contains("Your testing only looked at the files or built them"), "{}", got[4]);
+}
+
+#[test]
+fn a_testing_turn_that_runs_the_program_is_not_asked_again_and_one_that_never_does_is_reported() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "printf 'echo started' > app.sh"}"#), done("tool_calls")]),
+            2 => sse(&[content("Wrote app.sh."), done("stop")]),
+            3 => sse(&[cmd_call("c2", r#"{"cmd": "file app.sh"}"#), done("tool_calls")]),
+            4 => sse(&[content("Looks fine."), done("stop")]),
+            5 => sse(&[cmd_call("c3", r#"{"cmd": "ls app.sh"}"#), done("tool_calls")]),
+            _ => sse(&[content("It is there."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
+    assert!(out.contains("· tests: no command ran the program, so it is not known to work"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 6);
 }
 
 #[test]

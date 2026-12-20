@@ -94,7 +94,7 @@ pub fn run(cwd: &Path, args: &Json, created: &HashSet<PathBuf>, guard: bool) -> 
 // ---- the command tool: writes over code files ----
 
 // the words of a command, with the operators that matter here apart: > >| >> &> and | ; & && ||
-fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -162,7 +162,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 // the command's lines without the bodies of here-documents (the text a command writes is not command)
-fn command_lines(cmd: &str) -> Vec<&str> {
+pub(crate) fn command_lines(cmd: &str) -> Vec<&str> {
     let mut v = Vec::new();
     let mut until: Option<(String, bool)> = None;
     for l in cmd.lines() {

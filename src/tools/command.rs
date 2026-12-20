@@ -190,3 +190,105 @@ pub fn run(cmd: &str, limit: Duration, cancel: &AtomicBool) -> Result<Ran, Strin
     }
     Ok(Ran { output: out, code: if stopped.is_some() { None } else { status.code() }, secs: start.elapsed().as_secs_f64(), stopped })
 }
+
+// Commands that only look at files or the system: a check made of these alone says nothing about whether the
+// program works (a built binary that `ls` and `file` show can still do nothing when it runs)
+const LOOKS: &[&str] = &[
+    "ls", "file", "stat", "test", "[", "[[", "wc", "du", "df", "nm", "ldd", "readelf", "objdump", "otool", "size", "strings",
+    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "tree", "which", "whereis", "type",
+    "command", "echo", "printf", "pwd", "true", "false", "md5sum", "sha1sum", "sha256sum", "xxd", "hexdump", "od", "diff", "cmp",
+    "realpath", "readlink", "dirname", "basename", "cd", "pushd", "popd", "export", "set", "unset", "source", ".", "mkdir", "touch",
+    "chmod", "cp", "mv", "rm", "ln", "sort", "uniq", "cut", "tr", "awk", "sed", "date", "uname", "whoami", "id", "env", "printenv",
+    "sleep", "kill", "pkill", "killall", "jobs", "wait", "git", "pkg-config", "dpkg", "rpm", "apt", "apt-get", "dnf", "yum", "pacman",
+    "brew", "tar", "unzip", "zip", "gzip", "column", "xargs", "tee", "nproc", "free", "ps", "pgrep", "lsof", "ss", "netstat",
+];
+
+// commands that build, compile or fetch what a build needs: they show that the code builds, not that it works
+const BUILDS: &[&str] = &[
+    "make", "gmake", "cmake", "ninja", "meson", "gcc", "g++", "cc", "c++", "clang", "clang++", "tcc", "ld", "ar", "as", "nasm",
+    "rustc", "cargo", "go", "javac", "kotlinc", "tsc", "esbuild", "webpack", "vite", "rollup", "npm", "yarn", "pnpm", "bun", "pip",
+    "pip3", "pipx", "uv", "poetry", "gradle", "gradlew", "mvn", "dotnet", "swiftc", "swift", "zig", "ghc", "stack", "cabal", "dune",
+    "mix", "rebar3", "composer", "bundle", "gem", "luarocks", "autoreconf", "configure", "pkgbuild", "msbuild", "xcodebuild",
+];
+
+// the sub-commands or targets of a build tool that run the program or its tests
+const RUN_WORDS: &[&str] = &["run", "test", "tests", "check", "start", "serve", "dev", "exec", "bench", "x", "ctest"];
+
+// the command run first in a segment: past VAR=x, and wrappers that run what follows (timeout 5 ./app, xvfb-run ./app)
+fn first(seg: &[String]) -> (String, Vec<String>) {
+    let mut i = 0;
+    while i < seg.len() {
+        let w = seg[i].as_str();
+        let name = w.rsplit('/').next().unwrap_or(w);
+        if w.contains('=') && !w.starts_with('-') && !w.starts_with('.') && !w.starts_with('/') {
+            i += 1;
+        } else if matches!(name, "sudo" | "nohup" | "time" | "nice" | "stdbuf" | "exec" | "(" | "{" | "!") {
+            i += 1;
+            while i < seg.len() && seg[i].starts_with('-') {
+                i += 1;
+            }
+        } else if matches!(name, "timeout" | "xvfb-run" | "dbus-run-session" | "strace" | "ltrace" | "valgrind" | "gdb") {
+            // their own options, and timeout's length: what is left is the program they run
+            i += 1;
+            while i < seg.len() && (seg[i].starts_with('-') || (name == "timeout" && seg[i].chars().next().is_some_and(|c| c.is_ascii_digit()))) {
+                i += 1;
+            }
+            return match seg.get(i) {
+                Some(w) => (w.rsplit('/').next().unwrap_or(w).to_string(), seg[i + 1..].to_vec()),
+                // `timeout 5` with nothing after: a wrapper alone runs nothing
+                None => ("true".into(), vec![]),
+            };
+        } else {
+            return (name.to_string(), seg[i + 1..].to_vec());
+        }
+    }
+    ("true".into(), vec![])
+}
+
+// Does the command run a program (the project's own, its tests, a script), not only look at files or build them?
+// A check made only of `ls`/`file`/a build says nothing about whether the program works when it runs.
+pub fn runs_program(cmd: &str) -> bool {
+    let lines = crate::tools::write::command_lines(cmd);
+    let words = crate::tools::write::words(&lines.join("\n"));
+    words
+        .split(|w| matches!(w.as_str(), ";" | "&&" | "||" | "|" | "&"))
+        .filter(|s| !s.is_empty())
+        .any(|seg| {
+            // redirects and their targets are not arguments that say what runs
+            let seg: Vec<String> = seg.iter().filter(|w| !w.ends_with('>') && !w.ends_with(">>") && !w.ends_with(">|") && !w.ends_with(">&")).cloned().collect();
+            let (name, args) = first(&seg);
+            if LOOKS.contains(&name.as_str()) {
+                return false;
+            }
+            if BUILDS.contains(&name.as_str()) || name.ends_with("-config") {
+                // npm run build / yarn build: a build; npm test / cargo run / make check / go test: a run
+                let plain: Vec<&str> = args.iter().map(|a| a.as_str()).filter(|a| !a.starts_with('-')).collect();
+                let builds_only = plain.iter().any(|a| matches!(*a, "build" | "compile" | "install" | "ci" | "i" | "add" | "fetch" | "clippy" | "fmt" | "lint"));
+                return !builds_only && plain.iter().any(|a| RUN_WORDS.contains(a) || a.starts_with("test") || a.ends_with(":test") || a.ends_with(":run"));
+            }
+            // python -m py_compile, node --check: they parse the file, they do not run it
+            if args.iter().any(|a| matches!(a.as_str(), "py_compile" | "compileall" | "--check" | "-fsyntax-only" | "--version" | "-V" | "--help")) {
+                return false;
+            }
+            true
+        })
+}
+
+#[cfg(test)]
+mod runs_tests {
+    use super::runs_program;
+
+    #[test]
+    fn looking_and_building_are_not_running() {
+        for c in ["ls -la build/", "file build/app && ls -l build/app", "cmake -B build && make -C build", "gcc main.c -o app $(pkg-config --cflags gtk+-3.0)", "cargo build --release", "npm run build", "test -x ./app && echo ok", "python3 -m py_compile main.py", "node --check app.js", "cd build; make 2>&1 | tail -20", "timeout 5"] {
+            assert!(!runs_program(c), "{}", c);
+        }
+    }
+
+    #[test]
+    fn a_program_its_tests_or_a_script_are_running() {
+        for c in ["./app", "timeout 5 ./build/app; echo exit=$?", "xvfb-run -a timeout 5 ./app", "cargo test", "cargo run", "make test", "npm test", "go test ./...", "python3 main.py", "node server.js &", "ctest --output-on-failure", "VAR=1 ./app --once", "cd build && ./app"] {
+            assert!(runs_program(c), "{}", c);
+        }
+    }
+}

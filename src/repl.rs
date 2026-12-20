@@ -988,6 +988,8 @@ pub struct Repl {
     sum_from: Option<Instant>, // when this request started (None: no request going)
     stopped_request: bool,     // the request ended with Ctrl+C
     tested: bool,              // this request had its testing turn
+    run_check: Option<bool>,   // in the testing turn: whether a command ran the program (not only looked at or built it)
+    run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1427,6 +1429,8 @@ impl Repl {
             sum_from: None,
             stopped_request: false,
             tested: false,
+            run_check: None,
+            run_asked: false,
             part: None,
             empty_calls: 0,
             spy_calls: 0,
@@ -2243,6 +2247,8 @@ impl Repl {
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
         self.tested = false;
+        self.run_check = None;
+        self.run_asked = false;
         self.drive = None;
         self.fission = None;
         self.request_line = None;
@@ -3614,6 +3620,9 @@ impl Repl {
                             return s;
                         }
                     }
+                    if let Some(s) = self.run_turn(tx) {
+                        return s;
+                    }
                     if let Some(s) = self.test_turn(tx) {
                         return s;
                     }
@@ -4079,7 +4088,26 @@ impl Repl {
         self.todo_new = false;
         // /code-reviewer: what the testing turn changes (its fixes) is reviewed too, once it is over
         self.part_start("test the files this request changed and fix what fails");
+        self.run_check = Some(false);
         Some(self.submit_now(&todo::test_prompt(&changed), tx))
+    }
+
+    // /tests: the testing turn is over and no command in it ran the program, only looked at the files or built
+    // them (a binary `ls` and `file` show can still do nothing when it runs): one turn asks for a real run. Asked
+    // once; still no run, the user is told that the program's run was not checked.
+    fn run_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if self.run_check != Some(false) {
+            self.run_check = None;
+            return None;
+        }
+        if self.run_asked {
+            self.run_check = None;
+            out(&format!("{}· tests: no command ran the program, so it is not known to work{}\n", self.c(DIM), self.c(RESET)));
+            return None;
+        }
+        self.run_asked = true;
+        out(&format!("{}· tests: the program was only looked at or built, not run: asking for a run{}\n", self.c(DIM), self.c(RESET)));
+        Some(self.submit_now(&todo::run_prompt(), tx))
     }
 
     // the first message in a project with no index (and the project context on): make one, so the map
@@ -4720,10 +4748,14 @@ impl Repl {
         if let Some(d) = self.drive.as_mut() {
             d.ran = true;
         }
+        let background = call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false);
+        // the testing turn: a program started (a background job is one) counts as a run; `ls`, `file`, a build do not
+        if self.run_check == Some(false) && (background || tools::command::runs_program(&cmd)) {
+            self.run_check = Some(true);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, tx, call2) = (cancel.clone(), tx.clone(), call.clone());
         // background: a server or another command with no end runs on as a job
-        let background = call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false);
         if background {
             let jobs = self.jobs.clone();
             let what = format!("starting {}", cut(&cmd, 60));
