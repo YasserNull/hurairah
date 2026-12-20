@@ -685,3 +685,44 @@ fn a_choice_of_one_row_does_not_move_the_cursor_up() {
     assert_eq!(hurairah::repl::cursor_up(0), "");
     assert_eq!(hurairah::repl::cursor_up(3), "\x1b[3A");
 }
+
+#[test]
+fn a_save_writes_only_what_this_run_changed() {
+    use hurairah::settings::{merge, Switches};
+    let d = Switches::default();
+    // another run turned fission on meanwhile; this run turns the advisor on: both stay
+    let disk = Switches { fission: true, ..d.clone() }.text();
+    let now = Switches { advisor: !d.advisor, ..d.clone() };
+    let m = Switches::parse(&merge(&disk, &d.text(), &now.text()));
+    assert!(m.fission && m.advisor != d.advisor, "{:?}", m);
+    // a line this build does not know (a newer one's switch) stays, and nothing is written twice
+    let disk = format!("{}someday on\n", d.text());
+    let out = merge(&disk, &d.text(), &Switches { calls: 9, ..d.clone() }.text());
+    assert!(out.contains("someday on\n") && out.contains("calls 9\n") && out.matches("calls ").count() == 1, "{}", out);
+    // the two-word keys are their own: learn text does not replace learn
+    let out = merge("learn on\nlearn text on\n", &d.text(), &Switches { learn_text: false, ..d.clone() }.text());
+    assert!(out.contains("learn on\n") && out.contains("learn text off\n"), "{}", out);
+    // no file yet: what changed is written; an empty change writes nothing new
+    assert_eq!(merge("", &d.text(), &d.text()), "");
+    assert_eq!(merge("", &d.text(), &Switches { raw: !d.raw, ..d.clone() }.text()).lines().count(), 1);
+    // the file's own order is kept, and a line set twice is set once
+    let off = Switches { search: false, ..d.clone() };
+    let out = merge("search off\nraw on\nsearch off\n", &off.text(), &d.text());
+    let s = Switches::parse(&out);
+    assert!(s.search && s.raw && out.matches("search").count() == 1 && out.starts_with("search on\nraw on\n"), "{}", out);
+}
+
+#[test]
+fn save_changes_keeps_another_run_s_switch() {
+    use hurairah::settings::Switches;
+    let dir = std::env::temp_dir().join(format!("hurairah-settings-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = dir.join("settings");
+    let d = Switches::default();
+    // run A loaded the defaults; run B saved fission on after that
+    Switches { fission: true, ..d.clone() }.save(&f).unwrap();
+    Switches { tests: false, ..d.clone() }.save_changes(&d, &f).unwrap();
+    let got = Switches::load(&f);
+    assert!(got.fission && !got.tests, "{:?}", got);
+    let _ = std::fs::remove_dir_all(&dir);
+}

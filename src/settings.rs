@@ -197,6 +197,62 @@ impl Switches {
     }
 }
 
+// The key of a line of the file: its first word, or two words for "learn text" and "learn notes".
+fn key_of(line: &str) -> Option<String> {
+    let mut it = line.split_whitespace();
+    let k = it.next()?;
+    match (k, it.next()) {
+        ("learn", Some(w @ ("text" | "notes"))) => Some(format!("learn {}", w)),
+        _ => Some(k.to_string()),
+    }
+}
+
+// What is written when this run saves: the file as it is on disk now, with only the lines this run changed (the
+// ones where `now` differs from `before`, what it loaded or last saved) put in. Another hurairah running at the
+// same time, or an older one, keeps what it set, and a line this build does not know (a switch of a newer one)
+// stays in the file instead of being dropped.
+pub fn merge(disk: &str, before: &str, now: &str) -> String {
+    let lines = |t: &str| t.lines().filter_map(|l| Some((key_of(l)?, l.trim().to_string()))).collect::<Vec<(String, String)>>();
+    let (b, n) = (lines(before), lines(now));
+    let mut out: Vec<String> = disk.lines().map(|l| l.to_string()).collect();
+    for (k, line) in &n {
+        if b.iter().any(|(bk, bl)| bk == k && bl == line) {
+            continue;
+        }
+        let mut put = false;
+        out.retain_mut(|l| {
+            if key_of(l).as_deref() != Some(k.as_str()) {
+                return true;
+            }
+            if put {
+                return false;
+            }
+            *l = line.clone();
+            put = true;
+            true
+        });
+        if !put {
+            out.push(line.clone());
+        }
+    }
+    let mut t = out.join("\n");
+    if !t.is_empty() {
+        t.push('\n');
+    }
+    t
+}
+
+impl Switches {
+    // saves what this run changed since `before` into the file as it is now (merge), written whole at once
+    pub fn save_changes(&self, before: &Switches, file: &Path) -> io::Result<()> {
+        if let Some(d) = file.parent() {
+            fs::create_dir_all(d)?;
+        }
+        let disk = fs::read_to_string(file).unwrap_or_default();
+        crate::project::write_atomic(file, &merge(&disk, &before.text(), &self.text()))
+    }
+}
+
 pub fn file() -> PathBuf {
     session::home().join("settings")
 }

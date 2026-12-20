@@ -952,6 +952,7 @@ pub struct Repl {
     auto_scroll: bool,   // /auto-scroll: off holds the output of an answer or a research
     notes: bool,         // /notes: research writes Notes.md
     sw: Switches,        // /search, /command, /research, /todo: kept in the settings file
+    sw_saved: Switches,  // the switches as this run loaded or last saved them: a save writes only what changed since
     told_hold: bool,     // the line that says output is held was shown once
     cols: usize,         // terminal width, read once
     messages: Vec<Json>,
@@ -1385,6 +1386,7 @@ impl Repl {
             show_thinking: sw.thinking,
             auto_scroll: sw.auto_scroll,
             notes: sw.notes,
+            sw_saved: sw.clone(),
             sw,
             told_hold: false,
             cols: 80,
@@ -3026,10 +3028,11 @@ impl Repl {
     // ---- /research ----
 
     // the switches to the settings file, so the next run starts with them
-    fn save_switches(&self) {
+    fn save_switches(&mut self) {
         let f = settings::file();
-        if let Err(e) = self.sw.save(&f) {
-            out(&format!("{}could not save the switches ({}): {}{}\n", self.c(DIM), f.display(), e, self.c(RESET)));
+        match self.sw.save_changes(&self.sw_saved, &f) {
+            Ok(()) => self.sw_saved = self.sw.clone(),
+            Err(e) => out(&format!("{}could not save the switches ({}): {}{}\n", self.c(DIM), f.display(), e, self.c(RESET))),
         }
     }
 
