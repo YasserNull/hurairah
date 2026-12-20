@@ -195,6 +195,15 @@ pub fn text(before: &Snapshot, after: &Snapshot, max: usize) -> String {
     crate::tools::head_tail(&s, max / 2)
 }
 
+// every file that differs between two snapshots (prose and plain text too), in path order: what /fission's report
+// says a step changed
+pub fn all_paths(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let mut v: Vec<String> = after.files.iter().filter(|(p, a)| before.files.get(*p) != Some(*a)).map(|(p, _)| p.clone()).collect();
+    v.extend(before.files.keys().filter(|p| !after.files.contains_key(*p)).cloned());
+    v.sort();
+    v
+}
+
 // the files a step changed, by path
 pub fn paths(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     changed(before, after).into_iter().map(|c| c.0.to_string()).collect()

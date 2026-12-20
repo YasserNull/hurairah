@@ -162,7 +162,7 @@ fn each_step_is_a_worker_and_the_main_chat_gets_reports() {
             _ => sse(&[content("ok"), done("stop")]),
         }
     }));
-    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nand now?\n", &["a.txt"]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nand now?\n", &["a.txt", ".hurairah/Fission.md"]);
     assert_eq!(files[0], "one\n", "{}", out);
     let got = got.lock().unwrap();
     assert_eq!(got.len(), 7, "{}", out);
@@ -179,13 +179,41 @@ fn each_step_is_a_worker_and_the_main_chat_gets_reports() {
     assert_eq!(tools_of(&got[4]), tools_of(&got[2]));
     assert_eq!(msgs(&got[4]).len(), 2, "{}", got[4]);
     assert!(!got[4].contains("WORKER ONE SAYS"), "{}", got[4]);
-    assert!(got[4].contains("Step 1/2 done: write one"), "{}", got[4]);
+    // its report is what hurairah saw: the file the step changed and its check
+    assert!(got[4].contains("Step 1/2 Completed: write one · files: a.txt · check `echo one > a.txt && cat a.txt` exit 0"), "{}", got[4]);
     // the main chat comes back: the plan, then the two reports, and none of the workers' turns
     let main = &got[6];
     assert!(!system_of(main).contains("working as a worker"), "{}", main);
-    assert!(main.contains("Step 1/2 done: write one") && main.contains("Step 2/2 done: read one back") && main.contains("and now?"), "{}", main);
-    assert!(!main.contains("WORKER ONE SAYS") && !main.contains("cat a.txt"), "{}", main);
-    assert!(out.contains("· fission: Step 1/2 done: write one"), "{}", out);
+    assert!(main.contains("Step 1/2 Completed: write one") && main.contains("Step 2/2 Completed: read one back") && main.contains("and now?"), "{}", main);
+    // the worker's own answer comes as its claim, apart from the facts; its tool calls do not come at all
+    assert!(main.contains("The worker's own answer (its claim, not checked):\\nWORKER ONE SAYS"), "{}", main);
+    assert!(!main.contains("\"c1\"") && !main.contains("\"c2\""), "{}", main);
+    assert!(out.contains("· fission: Step 1/2 Completed: write one"), "{}", out);
+    // Fission.md: one heading for the request, a task per step
+    let log = &files[1];
+    assert!(log.starts_with("# Fission Execution Log") && log.contains("UTC · make it\n") && log.contains("### Task 001: write one") && log.contains("### Task 002: read one back"), "{}", log);
+    assert!(log.contains("- Files: a.txt") && log.contains("- Check: `cat a.txt` exit 0") && log.contains("- Handoff (from the plan): a.txt holds the word one"), "{}", log);
+}
+
+#[test]
+fn a_step_whose_check_fails_is_reported_failed() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo broken; exit 3"}"#), done("tool_calls")]),
+            4 => sse(&[content("Done, it all works."), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[".hurairah/Fission.md"]);
+    let _ = got;
+    // the worker said it works; hurairah saw the check fail
+    assert!(out.contains("· fission: Step 1/1 Failed (check `echo broken; exit 3` exited 3): only step"), "{}", out);
+    assert!(files[0].contains("- Status: Failed (check `echo broken; exit 3` exited 3)") && files[0].contains("broken"), "{}", files[0]);
 }
 
 #[test]

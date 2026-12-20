@@ -52,6 +52,8 @@ pub struct Current {
     pub total: usize,
     pub text: String,
     pub context: String,
+    pub snap: Option<crate::review::diff::Snapshot>, // the project's files when the step started: what it changed
+    pub open_before: u64, // review findings left open in this request before the step (what it leaves open is its own)
 }
 
 // One request's run of workers. Made when its first step goes out, dropped when the user's next message starts
@@ -63,11 +65,12 @@ pub struct Run {
     pub main: Option<(Vec<Json>, u64)>,
     pub current: Option<Current>,
     pub reports: Vec<String>, // one line per step that ended, in order (the next workers get them)
+    pub logged: bool,         // this request's heading is in Fission.md
 }
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new() }
+        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false }
     }
 
     pub fn working(&self) -> bool {
@@ -75,14 +78,198 @@ impl Run {
     }
 }
 
-// the report line of a step as the main chat and the next workers get it
-pub fn report_line(c: &Current, status: &str) -> String {
-    format!("Step {}/{} {}: {}", c.i + 1, c.total, status, c.text.trim())
+// How a step ended, from what hurairah saw itself, never from what the worker said.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    Completed,       // its last check passed and the reviewer left nothing open
+    Unchecked,       // commands are off, so nothing could be checked
+    Failed(String),  // why: the check failed, no check ran, the reviewer left findings open, the server failed
+    Stopped,         // Ctrl+C, or the steps stopped before it was done
 }
 
-// the message that brings a step's report into the main chat
-pub fn report_message(line: &str) -> String {
-    format!("[Fission report: a worker did this step in its own chat, and the application recorded how it ended]\n{}", line)
+impl Status {
+    pub fn text(&self) -> String {
+        match self {
+            Status::Completed => "Completed".into(),
+            Status::Unchecked => "Completed (not checked: commands are off)".into(),
+            Status::Failed(why) => format!("Failed ({})", why),
+            Status::Stopped => "Stopped".into(),
+        }
+    }
+
+    pub fn ok(&self) -> bool {
+        matches!(self, Status::Completed | Status::Unchecked)
+    }
+}
+
+// a step's turns are over: how it ended. commands: /command is on; open: review findings it left open
+pub fn status(check: Option<&Check>, commands: bool, open: u64) -> Status {
+    match check {
+        None if !commands => Status::Unchecked,
+        None => Status::Failed("no check ran".into()),
+        Some(c) if !c.passed() => Status::Failed(match c.code {
+            Some(n) => format!("check `{}` exited {}", cut(&c.cmd, 80), n),
+            None => format!("check `{}` did not finish", cut(&c.cmd, 80)),
+        }),
+        Some(_) if open > 0 => Status::Failed(format!("the code review left {} finding{} open", open, if open == 1 { "" } else { "s" })),
+        Some(_) => Status::Completed,
+    }
+}
+
+// What the log and the main chat say of a step: hurairah's facts (status, files, check, review) and, kept apart,
+// the worker's own last answer.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub i: usize,
+    pub total: usize,
+    pub text: String,
+    pub context: String,
+    pub status: Status,
+    pub files: Vec<String>,
+    pub check: Option<Check>,
+    pub open: u64,
+    pub summary: String, // the worker's last answer (its claim), cut
+}
+
+pub const SUMMARY_MAX: usize = 800;
+
+impl Report {
+    // the one line the main chat's report and the next workers get
+    pub fn line(&self) -> String {
+        let mut s = format!("Step {}/{} {}: {}", self.i + 1, self.total, self.status.text(), self.text.trim());
+        if !self.files.is_empty() {
+            s.push_str(&format!(" · files: {}", cut(&self.files.join(", "), 200)));
+        }
+        if let Some(c) = &self.check {
+            match c.code {
+                Some(n) => s.push_str(&format!(" · check `{}` exit {}", cut(&c.cmd, 80), n)),
+                None => s.push_str(&format!(" · check `{}` did not finish", cut(&c.cmd, 80))),
+            }
+        }
+        s
+    }
+
+    // the message that brings it into the main chat: the line, a failed check's last lines, and the worker's answer
+    pub fn message(&self) -> String {
+        let mut s = format!("[Fission report: a worker did this step in its own chat; the application recorded how it ended]\n{}", self.line());
+        if let Some(c) = self.check.as_ref().filter(|c| !c.passed() && !c.tail.is_empty()) {
+            s.push_str(&format!("\nLast lines of the check:\n{}", c.tail));
+        }
+        if !self.summary.trim().is_empty() {
+            s.push_str(&format!("\nThe worker's own answer (its claim, not checked):\n{}", self.summary.trim()));
+        }
+        s
+    }
+
+    // its entry in Fission.md (n: its number in the file)
+    pub fn entry(&self, n: usize) -> String {
+        let mut s = format!("### Task {:03}: {}\n\n", n, self.text.trim());
+        s.push_str(&format!("- Step: {} of {}\n- Status: {}\n", self.i + 1, self.total, self.status.text()));
+        if self.files.is_empty() {
+            s.push_str("- Files: none changed\n");
+        } else {
+            s.push_str(&format!("- Files: {}\n", self.files.join(", ")));
+        }
+        match &self.check {
+            Some(c) => {
+                let how = match c.code {
+                    Some(n) => format!("exit {}", n),
+                    None => "did not finish".into(),
+                };
+                s.push_str(&format!("- Check: `{}` {}\n", c.cmd, how));
+                if !c.passed() && !c.tail.is_empty() {
+                    s.push_str(&format!("{}\n", fenced(&c.tail)));
+                }
+            }
+            None => s.push_str("- Check: none ran\n"),
+        }
+        if self.open > 0 {
+            s.push_str(&format!("- Review: {} finding{} left open (see review.md)\n", self.open, if self.open == 1 { "" } else { "s" }));
+        }
+        if !self.context.trim().is_empty() {
+            s.push_str(&format!("- Handoff (from the plan): {}\n", self.context.trim()));
+        }
+        if !self.summary.trim().is_empty() {
+            s.push_str(&format!("- Worker's answer (its claim):\n{}\n", fenced(self.summary.trim())));
+        }
+        s.push_str("\n");
+        s
+    }
+}
+
+// text in a fence longer than any run of backticks in it, so it cannot close the fence
+fn fenced(t: &str) -> String {
+    let mut most = 0;
+    let mut run = 0;
+    for c in t.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        most = most.max(run);
+    }
+    let f = "`".repeat((most + 1).max(3));
+    format!("{}\n{}\n{}", f, t, f)
+}
+
+fn cut(s: &str, n: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= n {
+        one
+    } else {
+        format!("{}...", one.chars().take(n).collect::<String>())
+    }
+}
+
+// the worker's last answer, from its messages: the last assistant message with text, cut
+pub fn worker_summary(messages: &[Json]) -> String {
+    let t = messages
+        .iter()
+        .rev()
+        .filter(|m| m.get("role").and_then(Json::as_str) == Some("assistant"))
+        .filter_map(|m| m.get("content").and_then(Json::as_str))
+        .find(|c| !c.trim().is_empty() && c.trim() != "(stopped)")
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if t.chars().count() <= SUMMARY_MAX {
+        t
+    } else {
+        format!("{}\n[cut]", t.chars().take(SUMMARY_MAX).collect::<String>())
+    }
+}
+
+// .hurairah/Fission.md (else in hurairah's home folder): entries are only added
+pub fn log_path(project_root: Option<&std::path::Path>) -> std::path::PathBuf {
+    match project_root {
+        Some(r) => r.join(crate::project::DIR).join("Fission.md"),
+        None => crate::session::home().join("Fission.md"),
+    }
+}
+
+// the heading of a request's entries
+pub fn request_heading(request: &str, secs: u64) -> String {
+    let first = request.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    format!("## {} UTC · {}\n\n", crate::research::store::stamp(secs), cut(first, 120))
+}
+
+// adds the report to the log, with the request's heading first when `heading` is given; the file starts with a
+// title. Returns the task's number in the file.
+pub fn log(path: &std::path::Path, heading: Option<&str>, r: &Report) -> std::io::Result<usize> {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let had = std::fs::read_to_string(path).unwrap_or_default();
+    let n = had.lines().filter(|l| l.starts_with("### Task ")).count() + 1;
+    let mut add = String::new();
+    if had.is_empty() {
+        add.push_str("# Fission Execution Log\n\nWritten by hurairah from what it saw (the files each step changed, its check), not from what the workers said.\n\n");
+    }
+    if let Some(h) = heading {
+        add.push_str(h);
+    }
+    add.push_str(&r.entry(n));
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    f.write_all(add.as_bytes())?;
+    Ok(n)
 }
 
 // the most earlier steps a worker's task lists (the newest), and how much of the user's request it gets
@@ -226,6 +413,61 @@ mod tests {
         assert_eq!(s.code, None);
         assert!(s.tail.starts_with("stopped: the time limit"), "{}", s.tail);
         assert_eq!(check_of("x", "could not run: no such file").code, None);
+    }
+
+    fn report(status: Status, check: Option<Check>) -> Report {
+        Report { i: 1, total: 3, text: "parse it".into(), context: "src/p.rs: fn parse".into(), status, files: vec!["src/p.rs".into()], check, open: 0, summary: "I wrote parse; all good".into() }
+    }
+
+    #[test]
+    fn a_step_is_completed_only_on_what_hurairah_saw() {
+        let ok = check_of("make test", "exit code 0 after 1.0s\nok");
+        let bad = check_of("make test", "exit code 2 after 1.0s\nboom");
+        assert_eq!(status(Some(&ok), true, 0), Status::Completed);
+        assert_eq!(status(None, false, 0), Status::Unchecked);
+        assert_eq!(status(None, true, 0), Status::Failed("no check ran".into()));
+        assert_eq!(status(Some(&bad), true, 0), Status::Failed("check `make test` exited 2".into()));
+        assert_eq!(status(Some(&ok), true, 2), Status::Failed("the code review left 2 findings open".into()));
+        assert!(Status::Completed.ok() && Status::Unchecked.ok() && !Status::Stopped.ok());
+    }
+
+    #[test]
+    fn a_report_keeps_the_facts_and_the_worker_s_claim_apart() {
+        let r = report(Status::Failed("check `make test` exited 2".into()), Some(check_of("make test", "exit code 2 after 1.0s\nline a\nline b\nline c")));
+        assert_eq!(r.line(), "Step 2/3 Failed (check `make test` exited 2): parse it · files: src/p.rs · check `make test` exit 2");
+        let m = r.message();
+        assert!(m.contains("Last lines of the check:\nline b\nline c") && m.contains("The worker's own answer (its claim, not checked):\nI wrote parse"), "{}", m);
+        let e = r.entry(7);
+        assert!(e.starts_with("### Task 007: parse it\n") && e.contains("- Status: Failed") && e.contains("- Files: src/p.rs") && e.contains("- Check: `make test` exit 2") && e.contains("- Handoff (from the plan): src/p.rs: fn parse"), "{}", e);
+        // a completed step's report has no check lines
+        let ok = report(Status::Completed, Some(check_of("make test", "exit code 0 after 1.0s\nfine")));
+        assert!(!ok.message().contains("Last lines"));
+    }
+
+    #[test]
+    fn the_log_is_only_added_to_and_numbers_its_tasks() {
+        let dir = std::env::temp_dir().join(format!("hurairah-fission-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join(".hurairah").join("Fission.md");
+        let h = request_heading("make a thing\nmore", 0);
+        assert_eq!(log(&p, Some(&h), &report(Status::Completed, None)).unwrap(), 1);
+        assert_eq!(log(&p, None, &report(Status::Stopped, None)).unwrap(), 2);
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.starts_with("# Fission Execution Log") && t.contains("UTC · make a thing\n") && t.contains("### Task 001") && t.contains("### Task 002") && t.contains("- Status: Stopped"), "{}", t);
+        assert_eq!(t.matches("# Fission Execution Log").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_worker_s_answer_is_its_last_text() {
+        let m = vec![
+            Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str("first"))]),
+            Json::obj(vec![("role", Json::str("tool")), ("content", Json::str("x"))]),
+            Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str("(stopped)"))]),
+        ];
+        assert_eq!(worker_summary(&m), "first");
+        let long = vec![Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str(&"y".repeat(SUMMARY_MAX + 5)))])];
+        assert!(worker_summary(&long).ends_with("[cut]"));
     }
 
     #[test]

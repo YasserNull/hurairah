@@ -3607,7 +3607,8 @@ impl Repl {
                     self.messages.push(msg("assistant", "(stopped)"));
                 }
                 // a worker's chat is set right above; then the main chat comes back with the step's report
-                self.worker_back(if self.stopped_request { "stopped" } else { "failed: server error" });
+                let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed("the server failed".into()) };
+                self.worker_back(None, Some(why));
                 self.end_jobs();
                 self.save();
                 Step::Idle
@@ -3680,7 +3681,7 @@ impl Repl {
 
     // /steps: the step that was given is done; the next open one goes
     fn close_and_next(&mut self, dr: Drive, tx: &Sender<Ev>) -> Option<Step> {
-        self.worker_back("done");
+        self.worker_back(Some(&dr), None);
         if todo::close(&mut self.todo, &dr.text) {
             out(&format!("{}· step done: {}{}\n", self.c(DIM), cut(&dr.text, 80), self.c(RESET)));
         }
@@ -3747,7 +3748,11 @@ impl Repl {
         let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports));
         // the main chat waits; the worker starts with the shared prefix alone
         run.main = Some((std::mem::take(&mut self.messages), self.prompt_used));
-        run.current = Some(crate::fission::Current { i, total, text: item.text.clone(), context: item.context.clone() });
+        // the files as they are now, to say what the step changed (the reviewer's snapshot when it took one)
+        let snap = self.part.as_ref().map(|p| p.snap.clone()).or_else(|| self.project_root().map(|r| crate::review::diff::take(&r)));
+        let open_before = self.sum.left;
+        let run = self.fission.as_mut().expect("made above");
+        run.current = Some(crate::fission::Current { i, total, text: item.text.clone(), context: item.context.clone(), snap, open_before });
         self.messages = vec![msg("system", &run.prefix.system)];
         self.prompt_used = 0;
         // another worker's calls are not this one's: a call it repeats is new to it
@@ -3765,25 +3770,56 @@ impl Repl {
         crate::fission::prefix(SYSTEM, &self.project_block, &note, defs)
     }
 
-    // A worker's step is over (or stopped): the main chat comes back, with the step's report at its end. `status`
-    // says how the step ended. Nothing happens when no worker runs.
-    fn worker_back(&mut self, status: &str) {
-        let Some(run) = self.fission.as_mut() else { return };
-        let Some((main, used)) = run.main.take() else { return };
+    // A worker's step is over (or stopped): its report is made from what hurairah saw (the files it changed, its
+    // last check, what the reviewer left open), written to Fission.md, and the main chat comes back with it at its
+    // end. `dr`: the step's drive when its turns ended normally (None: stopped, or the server failed: `why`).
+    // Returns the step's status; None when no worker runs.
+    fn worker_back(&mut self, dr: Option<&Drive>, why: Option<crate::fission::Status>) -> Option<crate::fission::Status> {
+        use crate::fission::{self, Report};
+        let working = self.fission.as_ref().map(|f| f.working()).unwrap_or(false);
+        if !working {
+            return None;
+        }
+        let summary = fission::worker_summary(&self.messages);
+        let root = self.project_root();
+        let run = self.fission.as_mut().expect("checked above");
+        let (main, used) = run.main.take().expect("working");
         self.messages = main;
         self.prompt_used = used;
-        let Some(cur) = run.current.take() else { return };
-        let line = crate::fission::report_line(&cur, status);
-        run.reports.push(line.clone());
-        self.messages.push(msg("user", &crate::fission::report_message(&line)));
-        out(&format!("{}· fission: {}{}\n", self.c(DIM), cut(&line, 120), self.c(RESET)));
+        let cur = run.current.take()?;
+        let open = self.sum.left.saturating_sub(cur.open_before);
+        let check = dr.and_then(|d| d.check.clone());
+        let status = match why {
+            Some(s) => s,
+            None => fission::status(check.as_ref(), self.sw.command.on(), open),
+        };
+        let files = match (&cur.snap, &root) {
+            (Some(before), Some(r)) => crate::review::diff::all_paths(before, &crate::review::diff::take(r)),
+            _ => vec![],
+        };
+        let rep = Report { i: cur.i, total: cur.total, text: cur.text.clone(), context: cur.context.clone(), status: status.clone(), files, check, open, summary };
+        let heading = if run.logged { None } else { Some(fission::request_heading(self.request_line.as_deref().unwrap_or(""), crate::research::store::now_secs())) };
+        let path = fission::log_path(root.as_deref());
+        let logged = fission::log(&path, heading.as_deref(), &rep);
+        let run = self.fission.as_mut().expect("checked above");
+        run.reports.push(rep.line());
+        if logged.is_ok() {
+            run.logged = true;
+        }
+        self.messages.push(msg("user", &rep.message()));
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        out(&format!("{}· fission: {}{}\n", if status.ok() { d } else { red }, cut(&rep.line(), 160), r));
+        if let Err(e) = logged {
+            out(&format!("{}· fission: could not write {} ({}); the report is in the chat{}\n", red, path.display(), e, r));
+        }
+        Some(status)
     }
 
     // the answer to the message is over: every job still running is stopped
     // (the request is over too: its summary line)
     fn end_jobs(&mut self) {
         // a worker still out when the request ends: its step stopped, and the main chat comes back
-        self.worker_back("stopped");
+        self.worker_back(None, Some(crate::fission::Status::Stopped));
         let was = self.jobs.lock().unwrap().stop_all();
         for c in was {
             out(&format!("{}· stopped the job left running: {}{}\n", self.c(DIM), cut(&c, 80), self.c(RESET)));
@@ -3800,7 +3836,7 @@ impl Repl {
     // them: run or write tests, read the output and logs, fix until it passes. Once per request.
     fn test_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
         // the steps stopped with a worker out: the main chat comes back before anything else
-        self.worker_back("stopped");
+        self.worker_back(None, Some(crate::fission::Status::Stopped));
         if !self.sw.tests || !self.sw.command.on() || self.tested || !self.sw.map_here {
             return None;
         }
