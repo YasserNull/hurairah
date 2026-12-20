@@ -990,6 +990,7 @@ pub struct Repl {
     tested: bool,              // this request had its testing turn
     run_check: Option<bool>,   // in the testing turn: whether a command ran the program (not only looked at or built it)
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
+    split_asked: bool,         // the request's first plan was asked once to be split into smaller steps
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1431,6 +1432,7 @@ impl Repl {
             tested: false,
             run_check: None,
             run_asked: false,
+            split_asked: false,
             part: None,
             empty_calls: 0,
             spy_calls: 0,
@@ -2261,6 +2263,7 @@ impl Repl {
         self.tested = false;
         self.run_check = None;
         self.run_asked = false;
+        self.split_asked = false;
         self.drive = None;
         self.fission = None;
         self.request_line = None;
@@ -4421,6 +4424,14 @@ impl Repl {
                     }
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
+                    // /steps: the request's first plan, in too few or too large steps, is asked once to be split into
+                    // units (a list sent with "keep": true is saved as it is)
+                    Ok(items) if self.sw.steps && self.sw.todo && !self.listed && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::split_note(&items).is_some() && !self.split_asked => {
+                        self.split_asked = true;
+                        let note = todo::split_note(&items).unwrap_or_default();
+                        self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
+                        self.add_result(&call, &note);
+                    }
                     Ok(items) => {
                         let items = todo::keep_context(&self.todo, items);
                         // /steps: a step is marked done only in its own turn; the others it marked go back to open

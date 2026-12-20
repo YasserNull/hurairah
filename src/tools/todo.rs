@@ -62,6 +62,63 @@ pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>, no_co
     (v, reopened)
 }
 
+// the parts a text lists at its top level: pieces between commas and semicolons outside brackets and quotes
+// (a signature's arguments `f(a, b)` are one part)
+fn listed_parts(t: &str) -> usize {
+    let (mut depth, mut quote, mut parts, mut any) = (0i32, false, 0usize, false);
+    for c in t.chars() {
+        match c {
+            '`' => quote = !quote,
+            '(' | '[' | '{' if !quote => depth += 1,
+            ')' | ']' | '}' if !quote => depth -= 1,
+            ',' | ';' if !quote && depth <= 0 => {
+                if any {
+                    parts += 1;
+                }
+                any = false;
+            }
+            c if !c.is_whitespace() => any = true,
+            _ => {}
+        }
+    }
+    parts + usize::from(any)
+}
+
+// a step that lists this many parts, or whose text and context run this long, is asked to be split once
+pub const MAX_PARTS: usize = 6;
+pub const MAX_CHARS: usize = 300;
+
+// The first plan of a request is checked before it is saved: a step whose text or context lists many parts, or
+// runs long, is much of the work in one go (a real run planned "research" and one step for the
+// whole game with 15 features in its context, and the worker went silent for 14 minutes). The model is asked once
+// to split it into the programmer's units; the list sent with "keep": true is saved as it is (the same call again
+// would be a repeat).
+pub fn split_note(items: &[Item]) -> Option<String> {
+    let open: Vec<(usize, &Item)> = items.iter().enumerate().filter(|(_, i)| !i.done).collect();
+    if open.is_empty() {
+        return None;
+    }
+    let big: Vec<String> = open
+        .iter()
+        .filter_map(|(k, i)| {
+            let n = listed_parts(&i.text).max(listed_parts(&i.context));
+            let len = i.text.chars().count() + i.context.chars().count();
+            if n >= MAX_PARTS {
+                Some(format!("step {} lists {} parts", k + 1, n))
+            } else if len >= MAX_CHARS {
+                Some(format!("step {} takes {} characters to say", k + 1, len))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if big.is_empty() {
+        return None;
+    }
+    let why = big.join(", ");
+    Some(format!("not saved: this plan does too much in one step ({}). A large step is written in one go, and long code written at once comes out wrong in many places (or the model goes silent). Split it into the programmer's units: each function, type or small part with what it takes and gives back is one step, in the order they depend on each other, each with its own check. Research is not a step. If a step truly is one unit, send the list again with \"keep\": true next to \"items\" and it is saved as it is.", why))
+}
+
 // A list given again without a step's context (to mark one done, say) keeps the context the step had: the same
 // text, and none given now.
 pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
@@ -252,6 +309,29 @@ pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn it(t: &str, c: &str, d: bool) -> Item {
+        Item { text: t.into(), done: d, context: c.into() }
+    }
+
+    #[test]
+    fn a_plan_in_one_large_step_is_asked_to_be_split() {
+        // the real run: research (done) and one step for everything
+        let one = vec![it("Research the parts", "", true), it("Create the complete game with all features", "canvas rendering, bird physics, pipe generation, collision detection, scoring, particles, screen shake", false)];
+        let n = split_note(&one).unwrap();
+        assert!(n.contains("step 2 lists 7 parts") && n.contains("\"keep\": true"), "{}", n);
+        assert!(split_note(&[it("a", "", false), it("b", "", false)]).is_none());
+        assert!(split_note(&[it("do it all", &"x".repeat(320), false)]).unwrap().contains("step 1 takes 329 characters"));
+        // units, with signatures in their contexts: saved
+        let units = vec![it("Write the state module", "provides `init(w, h)`, `step(dt)` and `reset()`", false), it("Write the input handler", "calls step(dt) from state.js", false), it("Write the renderer", "", false)];
+        assert!(split_note(&units).is_none());
+        assert_eq!(listed_parts("f(a, b), g(c)"), 2);
+    }
 }
 
 #[cfg(test)]

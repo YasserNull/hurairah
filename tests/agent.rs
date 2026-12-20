@@ -997,3 +997,29 @@ fn a_list_that_was_gone_through_is_not_asked_for_again() {
     assert!(out.contains("· step 1/1: unit one") && out.contains("· tests:"), "{}", out);
     assert!(!out.contains("no to-do list was written"), "{}", out);
 }
+
+// A real run planned one step for the whole game, with all its features in the step's context, and the worker went
+// silent for 14 minutes: the first plan with such a step is asked once to be split; sent with "keep" it is saved
+#[test]
+fn a_first_plan_with_a_step_that_holds_many_parts_is_asked_to_be_split_once() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let big = r#"[{"text": "make everything", "context": "rendering, physics, spawning, collisions, scoring, menus, storage"}]"#;
+        match n {
+            1 => sse(&[todo_call("t1", big), done("tool_calls")]),
+            2 => {
+                let args = hurairah::json::Json::str(&format!("{{\"items\": {}, \"keep\": true}}", big)).dump();
+                sse(&[format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"t2","type":"function","function":{{"name":"todo","arguments":{}}}}}]}}}}]}}"#, args), done("tool_calls")])
+            }
+            3 => sse(&[content("Planned."), done("stop")]),
+            n => sse(&[content(&format!("Did turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\n/experts off\nmake it\n");
+    assert!(out.contains("todo · not saved: a step of the plan does too much"), "{}", out);
+    assert!(out.contains("· step 1/1: make everything"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("step 1 lists 7 parts") && got[1].contains("keep"), "{}", &got[1][got[1].len().saturating_sub(800)..]);
+}
