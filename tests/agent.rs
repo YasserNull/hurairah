@@ -927,3 +927,24 @@ fn a_piece_written_again_and_again_deeper_each_time_is_stopped() {
     // the stopped answer is not in the chat that is asked again
     assert!(!got[1].contains("Here it is:"), "the stopped answer was dropped");
 }
+
+// A request that had the planner, a list and its steps, then the testing turn: no turn asks for a list again
+// (the testing turn sets the list's flag back; a real run said "no to-do list was written" at the end)
+#[test]
+fn a_list_that_was_gone_through_is_not_asked_for_again() {
+    let (port, _got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
+            2 => sse(&[todo_call("t1", r#"[{"text": "unit one"}]"#), done("tool_calls")]),
+            3 => sse(&[content("Planned."), done("stop")]),
+            4 => sse(&[command_call(4, "echo 'x = 1' > a.py && python3 -c 1"), done("tool_calls")]),
+            n => sse(&[content(&format!("Did turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\nmake it\n");
+    assert!(out.contains("· step 1/1: unit one") && out.contains("· tests:"), "{}", out);
+    assert!(!out.contains("no to-do list was written"), "{}", out);
+}

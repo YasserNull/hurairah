@@ -996,6 +996,7 @@ pub struct Repl {
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
     planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
     plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
+    listed: bool,             // a to-do list was written in this request (stays true after its steps and the testing turn)
     fix_known: Vec<(tools::errors::Error, String)>, // build and test errors made fix steps in this request, with the command that gave them
     fix_planning: Option<(String, Vec<tools::errors::Group>)>, // the planner's turn for them is running: the command and the groups
     fix_rounds: usize,        // failures made fix steps in this request (at most errors::MAX_ROUNDS)
@@ -1434,6 +1435,7 @@ impl Repl {
             todo_new: false,
             planner_used: false,
             plan_asked: false,
+            listed: false,
             fix_known: vec![],
             fix_planning: None,
             fix_rounds: 0,
@@ -2213,6 +2215,7 @@ impl Repl {
         self.todo_new = false;
         self.planner_used = false;
         self.plan_asked = false;
+        self.listed = false;
         self.plan_only = false;
         // a project with no index: an empty folder is set up from this request; files are learned first
         // (not for @learn, which is about the chat, not a request for work)
@@ -3759,7 +3762,7 @@ impl Repl {
     // change to the code waits for it: the plan comes first for every work request, whether or not the advisor
     // named the planner (a prompt it passed as clear went straight to the code)
     fn plan_first(&self) -> bool {
-        self.sw.steps && self.sw.todo && self.sw.experts && self.drive.is_none() && !self.planner_used && !self.todo_new && !self.plan_only && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
+        self.sw.steps && self.sw.todo && self.sw.experts && self.drive.is_none() && !self.planner_used && !self.todo_new && !self.listed && !self.plan_only && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
     }
 
     // /steps: the plan was saved outside a step and no step runs yet: the planning answer is closing
@@ -3771,7 +3774,8 @@ impl Repl {
     // follow the plan in its head and write everything at once): one turn asks for the list, so the work then
     // goes one step, one unit of code, at a time. Once per request.
     fn plan_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
-        if !self.sw.steps || !self.sw.todo || !self.planner_used || self.plan_asked || self.todo_new || self.drive.is_some() {
+        // `listed`, not todo_new: the testing turn sets todo_new back, and a list made and gone through is a list
+        if !self.sw.steps || !self.sw.todo || !self.planner_used || self.plan_asked || self.listed || self.todo_new || self.drive.is_some() {
             return None;
         }
         self.plan_asked = true;
@@ -4355,6 +4359,7 @@ impl Repl {
                         }
                         self.todo = items;
                         self.todo_new = true;
+                        self.listed = true;
                         // the list written outside a step: this turn only plans; the code is written in the steps,
                         // each its own turn (a model can go on writing everything at once after its list)
                         if self.drive.is_none() && self.sw.steps && self.sw.todo {
