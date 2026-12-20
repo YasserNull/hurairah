@@ -39,12 +39,18 @@ pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
 // A step is marked done only in its own turn. `driving`: the step being driven now (its place and text), None
 // outside a step (the turn that plans). A step newly marked done that is not that one goes back to open, and
 // is returned: a model that wrote much at once marks the rest done in one go, and those steps would never be
-// checked, tested or reviewed. A step that was done already in the list before stays done.
-pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>) -> (Vec<Item>, Vec<String>) {
+// checked, tested or reviewed. A step that was done already in the list before stays done. `no_code`: the turn
+// that plans wrote no code yet in this request, so what it marks done is work with no code to check (the planner's
+// research): it stays done, and does not go to a worker of its own (one wrote its research into a file and called
+// a grep of it a check).
+pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>, no_code: bool) -> (Vec<Item>, Vec<String>) {
     let mut reopened = Vec::new();
     let mut v = new;
     for (k, it) in v.iter_mut().enumerate() {
         if !it.done || old.iter().any(|o| o.done && o.text == it.text) {
+            continue;
+        }
+        if driving.is_none() && no_code {
             continue;
         }
         if matches!(driving, Some((i, t)) if it.text == t || k == i) {
@@ -317,17 +323,21 @@ mod guard_tests {
     fn only_the_driven_step_is_marked_done() {
         let old = vec![it("a", true), it("b", false), it("c", false), it("d", false)];
         // in step b's turn the model marks b, c and d done: c and d stay open
-        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("c", true), it("d", true)], Some((1, "b")));
+        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("c", true), it("d", true)], Some((1, "b")), false);
         assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, true, false, false]);
         assert_eq!(re, vec!["c", "d"]);
         // the step reworded in place still counts as itself
-        let (v, re) = guard(&old, vec![it("a", true), it("b, reworded", true), it("c", false), it("d", false)], Some((1, "b")));
+        let (v, re) = guard(&old, vec![it("a", true), it("b, reworded", true), it("c", false), it("d", false)], Some((1, "b")), false);
         assert!(v[1].done && re.is_empty());
         // the planning turn (no step): nothing is newly done; what was done before stays done
-        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("e", true)], None);
+        let (v, re) = guard(&old, vec![it("a", true), it("b", true), it("e", true)], None, false);
         assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false, false]);
         assert_eq!(re, vec!["b", "e"]);
         assert!(reopened_note(&re).contains("b; e") && reopened_note(&re).contains("its own turn"));
+        // the planning turn wrote no code yet: what it marks done (its research) stays done, no worker of its own
+        let (v, re) = guard(&[], vec![it("research the parts", true), it("write the game loop", false)], None, true);
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false]);
+        assert!(re.is_empty());
     }
 }
 

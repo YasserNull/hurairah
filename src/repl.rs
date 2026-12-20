@@ -4428,7 +4428,9 @@ impl Repl {
                             // the step driven now, or the one the /fission main agent decides about (it may skip it)
                             let step = self.drive.as_ref().map(|d| d.text.clone()).or_else(|| self.fission.as_ref().and_then(|f| f.deciding.clone()));
                             let driving = step.map(|t| (self.todo.iter().position(|x| x.text == t).unwrap_or(usize::MAX), t));
-                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())))
+                            // no code written yet in this request: what the plan marks done (its research) has nothing to check
+                            let no_code = self.written.is_empty() && self.touched.is_empty();
+                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code)
                         } else {
                             (items, vec![])
                         };
