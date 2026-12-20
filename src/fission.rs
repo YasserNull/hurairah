@@ -8,6 +8,9 @@
 // what the planner is told on top of its own instructions when the steps run as workers
 pub const PLANNER_NOTE: &str = include_str!("../include/fission/planner.txt");
 
+// the worker's role: what a worker is and how it does its one step (part of the shared prefix)
+pub const WORKER: &str = include_str!("../include/fission/worker.txt");
+
 // the planner's instructions, with the part about each step's context when fission is on
 pub fn planner(on: bool) -> String {
     let p = crate::experts::PLANNER.trim_end();
@@ -21,6 +24,15 @@ pub fn planner(on: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_worker_does_one_step_and_names_no_topic() {
+        assert!(WORKER.contains("Do your step only") && WORKER.contains("Read the files your step uses"));
+        // no step, file or language of any one project is written into the role
+        for w in ["game", "flappy", "python", "rust", "cargo", "html"] {
+            assert!(!WORKER.to_lowercase().contains(w), "{}", w);
+        }
+    }
 
     #[test]
     fn the_planner_gets_the_context_part_only_with_fission_on() {
