@@ -80,6 +80,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. The programmer expert always comes with the planner. Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
+- `/fission on|off`: off by default (needs `/steps` and `/todo` on). Each step of `/steps` runs as a worker: the
+  same model with messages of its own, so the chat does not grow with every step's turns. See Fission below.
 - `/code-reviewer on|off`: on by default (needs `/command` on). Each part of code written is read by the code
   reviewer once it is over: a step of `/steps` after its check has run, or, when no step drives the work, an answer
   that changed code (`· code review: reading what this part changed (calc.py)`). It reads only what the part
@@ -483,6 +485,45 @@ Programs it calls (no Rust crates): `curl` (needed), `git` (repositories), `pdft
 Limits: 20 MB a page, 200 MB a file, files in a repository up to 1 MB, links followed 3 deep, one request a second
 per site. Page text is treated as data, never as instructions to the model.
 
+## Fission (/fission)
+
+With `/fission on`, the chat you talk to is the main agent: it plans the work with the planner as usual, and each
+step of the to-do list goes to a worker that starts from nothing but a prefix every worker shares and its task.
+The main chat gets a short report of each step, not the step's turns.
+
+- The prefix: `include/system.txt`, the project block, the worker's role (`include/fission/worker.txt`), the
+  programmer expert and the tools, made once per request and the same to the byte for every worker (a server goes
+  on from a cached state only when the tokens are the request's own). A worker has no to-do list and no expert
+  tool: the plan is the main agent's.
+- The task: the step, its `context` (what it needs from earlier steps: paths, names and signatures, formats; the
+  planner writes one for each step when fission is on), your request, and one line for each step done before it.
+  The worker reads the files it needs with its tools, writes its part, runs its check and fixes it, and its code
+  is reviewed as in `/steps`.
+- The report: hurairah writes it from what it saw, not from what the worker says: the files the step changed (from
+  the files as they were when it started, with or without git), its last check and exit code, and what the code
+  review left open. A step is `Completed` only when its last check passed and the review left nothing open
+  (`Completed (not checked)` with `/command off`); otherwise `Failed (why)` or `Stopped`. The worker's own last
+  answer comes after the facts, marked as its claim. Each report also goes to `.hurairah/Fission.md` (only added
+  to: a heading per request, a `### Task NNN` per step).
+- The main agent gets a turn of its own when a step did not end well (it decides, with the to-do tool: try again,
+  maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, then the
+  steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
+  steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
+- On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
+  `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the
+  workers' requests go as side requests (`strata_side`), so the engine holds the main chat and its next turn is not
+  read again. When the server's cached tokens show that either was read again, a line says so
+  (`· fission: the workers' prefix was read again (cached 0 of 2140 tokens)`); the work is right either way, only
+  slower. On other servers workers read their prefix each time.
+
+```
+· fission: workers' prefix pinned (2140 tokens, 1.8s)
+· step 2/5: parse the config file
+· fission: Step 2/5 Completed: parse the config file · files: src/config.rs · check `cargo test` exit 0
+· fission: Step 3/5 Failed (check `cargo test` exited 101): load the plugins · check `cargo test` exit 101
+· fission: the main agent decides about the step (try 1 of 3)
+```
+
 ## Servers
 
 It speaks the OpenAI chat completions API that both serve:
@@ -499,6 +540,7 @@ It speaks the OpenAI chat completions API that both serve:
 | Tokens and speed | `usage` and `timings` on the last chunk | `timings` on the last chunk (`prompt_n` + `cache_n`) |
 | Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
 | Lessons (@learn) | `strata_jasosa` in `/props` and chat requests; `/v1/jasosa/trace`, `record`, `check`, `lessons` | text lessons only |
+| `/fission` | `strata_pin` (prefill only) for the workers' prefix, `strata_side` on workers' requests | plain requests |
 
 ## Layout
 
@@ -515,6 +557,8 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/init/`: `/init`: `scan.rs` the files by code, `links.rs` which file uses which, `steps.rs` the model's steps, `probe.rs` project lessons from
   questions, `mod.rs` writing, review helpers and the build checks.
 - `src/repl/`: `init_ui.rs` `/init` in the REPL, `topic_ui.rs` topics in the REPL, `review_ui.rs` the code reviewer in the REPL.
+- `src/fission.rs`: `/fission`: the workers' prefix, their task, the report and `Fission.md`, when the main agent
+  gets a turn (`include/fission/`).
 - `src/review/`: `/code-reviewer`: `mod.rs` its instructions (`include/experts/reviewer.txt`), findings, the fix turn and `review.md`; `diff.rs` what a part changed.
 - `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,
   `rewrite.rs` the note, `locate.rs` the step, `check.rs` the checks, `flow.rs` @learn from start to review,
