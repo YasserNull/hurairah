@@ -4348,6 +4348,17 @@ impl Repl {
                                 self.add_result(&call, &format!("not saved: {}", e));
                                 continue;
                             }
+                            // a skill the advisor named for every project stays general: this request's names and
+                            // sizes are not saved in it (a GTK skill was saved with the app's name and window size)
+                            if !project && self.skills_yes.contains(&name) {
+                                let details = crate::skills::request_details(self.request_line.as_deref().unwrap_or(""));
+                                let found = crate::skills::holds_details(&format!("{}\n{}", desc, body), &details);
+                                if !found.is_empty() {
+                                    self.tool_line(&format!("Skill save · not saved: it holds this request's details ({})", cut(&found.join(", "), 50)));
+                                    self.add_result(&call, &crate::skills::details_note(&found));
+                                    continue;
+                                }
+                            }
                             if !self.sw.approval && !self.skills_yes.contains(&name) {
                                 if !self.tty {
                                     self.tool_line("Skill not saved · no terminal to ask in (/approval on saves without asking)");

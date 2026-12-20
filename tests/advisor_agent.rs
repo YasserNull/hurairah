@@ -267,6 +267,8 @@ fn the_skills_expert_names_the_skills_and_where_each_new_one_is_saved() {
     assert!(sk.contains("Which language? -> Rust") && sk.contains("make a skilled tool"), "{}", &sk[..200]);
     let main = g.iter().find(|b| !b.starts_with("ADVISOR")).unwrap();
     assert!(main.contains("area-one (scope project)") && main.contains("area-two (scope global)"), "no scopes in the main request");
+    // the skills are written general: this request's own choices stay in the prompt and AGENTS.md
+    assert!(main.contains("Keep each skill general") && main.contains("AGENTS.md"), "no note to keep skills general");
     // with no skills needed, the expert says so and nothing is added
     drop(g);
     let (port, _) = fake(QS);

@@ -220,7 +220,7 @@ pub fn mention_note(line: &str, root: Option<&Path>, in_project: &[String]) -> O
     if !miss.is_empty() {
         let named: Vec<String> = miss.iter().map(|n| format!("{} (scope {})", n, if root.is_some() && in_project.contains(n) { "project" } else { "global" })).collect();
         parts.push(format!(
-            "The work needs skills that are not saved yet: {}. Before the work, make each one: call the expert tool with name skills, research the area (search, research, docs, this machine), write the skill and save it with the skill tool in the scope named (project: this project only; global: every project). Then load it.",
+            "The work needs skills that are not saved yet: {}. Before the work, make each one: call the expert tool with name skills, research the area (search, research, docs, this machine), write the skill and save it with the skill tool in the scope named (project: this project only; global: every project). Keep each skill general: it holds the craft (how to use the tool or library, build, test, avoid its known mistakes), not this request's own choices (its names, titles, sizes, colors, files, features), which stay in the prompt and the project's AGENTS.md. Then load it.",
             named.join(", ")
         ));
     }
@@ -229,4 +229,76 @@ pub fn mention_note(line: &str, root: Option<&Path>, in_project: &[String]) -> O
         parts.push(format!("Load the saved skills {} with the skill tool before the work and follow them.", l.join(", ")));
     }
     Some(format!("({})", parts.join(" ")))
+}
+
+// The details of one request that a skill for every project must not carry: what the request quotes ("my app",
+// `notes.db`), sizes (1280x720) and numbers of 3 digits or more. A skill the advisor named for every project that
+// holds them was written from this request, not as a craft (a GTK skill saved with the app's name and window size).
+pub fn request_details(request: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut add = |w: String| {
+        if !w.trim().is_empty() && !v.contains(&w) {
+            v.push(w);
+        }
+    };
+    // quoted names
+    for q in ['"', '\'', '`'] {
+        let parts: Vec<&str> = request.split(q).collect();
+        for (i, part) in parts.iter().enumerate() {
+            if i % 2 == 1 && i + 1 < parts.len() && part.chars().count() >= 2 && part.chars().count() <= 40 && !part.contains('\n') {
+                add(format!("{}{}{}", q, part, q));
+            }
+        }
+    }
+    // sizes and numbers
+    for w in request.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')) {
+        let w = w.trim_matches('.');
+        let is_size = w.split_once(['x', 'X']).is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.chars().all(|c| c.is_ascii_digit()) && b.chars().all(|c| c.is_ascii_digit()));
+        if is_size || (w.len() >= 3 && w.chars().all(|c| c.is_ascii_digit())) {
+            add(w.to_string());
+        }
+    }
+    v
+}
+
+// which of those details the skill holds: a quoted name quoted in the skill too (in any quotes), a size or number
+// as a word of its own (1280 in `set_default_size(w, 1280, 720)`)
+pub fn holds_details(text: &str, details: &[String]) -> Vec<String> {
+    let words: Vec<&str> = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).map(|w| w.trim_matches('.')).collect();
+    details
+        .iter()
+        .filter(|d| {
+            let first = d.chars().next().unwrap_or(' ');
+            if matches!(first, '"' | '\'' | '`') {
+                let inner = &d[1..d.len() - 1];
+                ['"', '\'', '`'].iter().any(|q| text.contains(&format!("{}{}{}", q, inner, q)))
+            } else {
+                words.contains(&d.as_str())
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+// what the model gets back when such a skill is not saved
+pub fn details_note(found: &[String]) -> String {
+    format!("not saved: this skill is for every project, but it holds details of this request: {}. A skill keeps the craft (how to use the tool or library, build, test, avoid its mistakes) in a general form; this project's names, sizes and choices belong in the prompt and AGENTS.md. Take them out (use a placeholder where an example needs one) and save it again.", found.join(", "))
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_for_every_project_does_not_carry_the_requests_details() {
+        let req = "Make a C GTK3 app called \"test\" with a 1280x720 window and a counter starting at 100.";
+        let d = request_details(req);
+        assert_eq!(d, vec!["\"test\"", "1280x720", "100"]);
+        let body = "Create the window:\n\n    gtk_window_set_title(GTK_WINDOW(w), \"test\");\n    gtk_window_set_default_size(GTK_WINDOW(w), 1280, 720); // 1280x720\n\nTest the build with pkg-config.";
+        assert_eq!(holds_details(body, &d), vec!["\"test\"", "1280x720"]);
+        // the plain word test, another size, a placeholder: general
+        let general = "Test the build. gtk_window_set_title(GTK_WINDOW(w), \"<title>\"); gtk_window_set_default_size(GTK_WINDOW(w), 800, 600);";
+        assert!(holds_details(general, &d).is_empty());
+        assert!(details_note(&["\"test\"".into()]).contains("AGENTS.md"));
+    }
 }
