@@ -51,7 +51,7 @@ impl CommandMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Switches {
     pub search: bool,
     pub command: CommandMode,
@@ -73,6 +73,10 @@ pub struct Switches {
     pub review: bool,   // /code-reviewer on: each part of code written (a step, or an answer that changed files) is reviewed
     pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
+    pub thinking: bool, // /thinking: the thinking text shown (off: a line counts it)
+    pub auto_scroll: bool, // /auto-scroll: new text shows as it comes
+    pub notes: bool,    // /notes: research writes Notes.md
+    pub effort: String, // /effort: the level picked ("auto", or one the model lists); "": the server's default
     pub map_here: bool, // not kept: the project has an index (/init's map); set by the REPL
     pub jasosa_here: bool, // not kept: the server takes note records (BadPolyStrata jasosa); set by the REPL
 }
@@ -88,7 +92,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     }
 }
 
@@ -139,6 +143,11 @@ impl Switches {
                 "edit-only" => s.edit_only = on_off(v).unwrap_or(s.edit_only),
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 "calls" => s.calls = calls_named(v).unwrap_or(s.calls),
+                "thinking" => s.thinking = on_off(v).unwrap_or(s.thinking),
+                "auto-scroll" => s.auto_scroll = on_off(v).unwrap_or(s.auto_scroll),
+                "notes" => s.notes = on_off(v).unwrap_or(s.notes),
+                // a level is one word; "default" is the server's
+                "effort" => s.effort = if v == "default" { String::new() } else { v.to_string() },
                 _ => {}
             }
         }
@@ -148,7 +157,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -168,7 +177,11 @@ impl Switches {
             w(self.tests),
             w(self.review),
             w(self.edit_only),
-            self.calls
+            self.calls,
+            w(self.thinking),
+            w(self.auto_scroll),
+            w(self.notes),
+            if self.effort.is_empty() { "default" } else { &self.effort }
         )
     }
 

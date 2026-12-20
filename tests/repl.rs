@@ -188,28 +188,33 @@ fn switches_file() {
     let d = Switches::parse("");
     assert_eq!(
         d,
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: 24 }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: 24, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\nproject off\napproval on\njasosa off\nadvisor on\nskills off\n");
     assert_eq!(
         s,
-        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: 24 }
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: 24, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     // the calls for one turn: 1 to 200, anything else keeps the default
     assert_eq!(Switches::parse("calls 50\n").calls, 50);
     assert_eq!(Switches::parse("calls 0\n").calls, 24);
     assert_eq!(Switches::parse("calls 201\n").calls, 24);
     assert_eq!(Switches::parse("calls many\n").calls, 24);
-    let c = Switches { calls: 7, ..d };
+    let c = Switches { calls: 7, ..d.clone() };
     assert_eq!(Switches::parse(&c.text()), c);
     // the code reviewer: on by default, kept between runs
     assert!(!Switches::parse("code-reviewer off\n").review);
-    let o = Switches { review: false, ..d };
+    let o = Switches { review: false, ..d.clone() };
     assert_eq!(Switches::parse(&o.text()), o);
+    // /thinking, /auto-scroll, /notes and /effort are kept too
+    let v = Switches { thinking: false, auto_scroll: false, notes: false, effort: "high".into(), ..d.clone() };
+    assert_eq!(Switches::parse(&v.text()), v);
+    assert_eq!(Switches::parse("effort default\n").effort, "");
+    assert!(d.text().contains("effort default\n"));
     // fission: off by default, kept between runs
     assert!(!d.fission);
     assert!(Switches::parse("fission on\n").fission);
-    let f = Switches { fission: true, ..d };
+    let f = Switches { fission: true, ..d.clone() };
     assert_eq!(Switches::parse(&f.text()), f);
     // the two learn layers are apart from the main switch
     let l = Switches::parse("learn notes off\n");

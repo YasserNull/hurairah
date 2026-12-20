@@ -115,7 +115,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   earlier edits to it, is refused and the model is pointed to smaller edits (lines only put in, like a new
   function, do not count). `>>`, logs, notes and files outside the folder are not
   checked; files the request started with `write` are not counted. Off, files may be written again whole.
-  All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
+  All are on by default and kept between runs in `~/.hurairah/settings`, with `/thinking`, `/auto-scroll`, `/notes`
+  and `/effort` (a level is used again only when the model has it). See Tools below.
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
   (until the model finds nothing left, or Ctrl+C). `/command off` still takes the tool away.

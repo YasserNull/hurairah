@@ -1374,15 +1374,18 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
 
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
+        let sw = Switches::load(&settings::file());
+        // the level kept from the last run, when this model has it (auto: when it has levels at all)
+        let effort = Some(sw.effort.clone()).filter(|e| model.efforts.contains(e) || (e == "auto" && !model.efforts.is_empty()));
         let mut r = Repl {
             ep,
             model,
             build,
-            effort: None,
-            show_thinking: true,
-            auto_scroll: true,
-            notes: true,
-            sw: Switches::load(&settings::file()),
+            effort,
+            show_thinking: sw.thinking,
+            auto_scroll: sw.auto_scroll,
+            notes: sw.notes,
+            sw,
             told_hold: false,
             cols: 80,
             messages: vec![],
@@ -2305,16 +2308,22 @@ impl Repl {
                 self.auto_scroll = on.unwrap_or(!self.auto_scroll);
                 let what = if self.auto_scroll { "on: new text shows as it comes" } else { "off: answers and research show at the end, or when you press a key" };
                 out(&format!("{}auto-scroll {}{}\n", d, what, r));
+                self.sw.auto_scroll = self.auto_scroll;
+                self.save_switches();
             }
             Command::Notes(on) => {
                 self.notes = on.unwrap_or(!self.notes);
                 let what = if self.notes { "on: research writes Notes.md, what was found where and what was noticed" } else { "off: research writes no Notes.md" };
                 out(&format!("{}notes {}{}\n", d, what, r));
+                self.sw.notes = self.notes;
+                self.save_switches();
             }
             Command::Thinking(on) => {
                 self.show_thinking = on.unwrap_or(!self.show_thinking);
                 let what = if self.show_thinking { "shown" } else { "hidden (a line counts it while it runs)" };
                 out(&format!("{}thinking {}{}\n", d, what, r));
+                self.sw.thinking = self.show_thinking;
+                self.save_switches();
             }
             Command::Effort(None) => {
                 if self.model.efforts.is_empty() {
@@ -2334,12 +2343,16 @@ impl Repl {
             }
             Command::Effort(Some(level)) if level == "auto" && !self.model.efforts.is_empty() => {
                 out(&format!("{}effort: auto (the plan's effort: lines set it per step){}\n", d, r));
+                self.sw.effort = level.clone();
                 self.effort = Some(level);
+                self.save_switches();
             }
             Command::Effort(Some(level)) => {
                 if self.model.efforts.contains(&level) {
                     out(&format!("{}effort: {}{}\n", d, level, r));
+                    self.sw.effort = level.clone();
                     self.effort = Some(level);
+                    self.save_switches();
                 } else if self.model.efforts.is_empty() {
                     out(&format!("{}this model does not offer thinking levels{}\n", d, r));
                 } else {
