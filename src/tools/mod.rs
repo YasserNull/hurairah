@@ -9,6 +9,7 @@
 // The chat is stored in the native form; `wire` turns it into the text form when needed.
 
 pub mod command;
+pub mod edit;
 pub mod jobs;
 pub mod search;
 pub mod todo;
@@ -17,7 +18,7 @@ use crate::api::Delta;
 use crate::json::Json;
 use crate::settings::Switches;
 
-pub const NAMES: [&str; 9] = ["search", "command", "job", "research", "todo", "jasosa", "expert", "skill", "map"];
+pub const NAMES: [&str; 10] = ["search", "command", "job", "edit", "research", "todo", "jasosa", "expert", "skill", "map"];
 
 // what the model is told once the limit of `max` calls for a turn is reached, at the end of every request
 // after it. It says plainly that no tool runs again in this turn, so the model does not try the same call
@@ -108,6 +109,8 @@ fn on(sw: &Switches, name: &str) -> bool {
         "search" => sw.search,
         "command" => sw.command.on(),
         "job" => sw.command.on(),
+        // it writes files, as commands do, so it goes with /command
+        "edit" => sw.command.on(),
         "research" => sw.research,
         "todo" => sw.todo,
         "jasosa" => sw.jasosa && sw.jasosa_here,
@@ -133,7 +136,7 @@ pub fn turn_on(name: &str) -> String {
     if name == "map" {
         return "/init".into();
     }
-    if name == "job" {
+    if name == "job" || name == "edit" {
         return "/command on".into();
     }
     format!("/{} on", name)
@@ -161,6 +164,16 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         "expert" => (
             "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
             vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
+        ),
+        "edit" => (
+            "Change part of a file that already exists: use it for every change to an existing file, instead of writing the file again. Only the lines you change are touched; the rest stays as it is. Two forms: old and new (the exact text to replace, which must be in the file exactly once, and the text that goes in its place; give a few lines around the place so it matches once), or start, end and new (lines start to end, from 1, become the new lines; end = start - 1 puts the lines in before start; an empty new takes them out). You get back a short diff and the new lines around the change with their numbers. Read the lines you change first, and make one edit per place.",
+            vec![
+                ("path", "string", "the file's path from the folder you work in"),
+                ("old", "string?", "the exact text to replace, spaces included (found exactly once)"),
+                ("new", "string", "the text or lines that go in its place (empty takes it out)"),
+                ("start", "integer?", "instead of old: the first line to replace, from 1"),
+                ("end", "integer?", "instead of old: the last line to replace (start - 1 puts lines in before start)"),
+            ],
         ),
         "job" => (
             "The jobs started with the command tool's background flag (servers and other commands that do not end on their own). Action \"read\" with id: its new output since the last read, and whether it still runs. Action \"stop\" with id: stop it and get its last output. Action \"list\": the jobs. Every job is stopped when your answer to this message ends, so stop one yourself as soon as you are done with it.",

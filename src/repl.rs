@@ -3929,6 +3929,34 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
+                "edit" if self.plan_only && self.drive.is_none() => {
+                    self.tool_line(&format!("{} · not run: this turn only plans, the steps come next", name));
+                    self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
+                }
+                "edit" => {
+                    // a change that cannot be made asks nothing: the model gets the reason back
+                    let preview = match self.file_preview(&call) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            self.tool_line(&format!("{} · {}", name, cut(&e, 100)));
+                            self.add_result(&call, &e);
+                            continue;
+                        }
+                    };
+                    // it writes a file, as a command does: asked the same way, and Always covers both
+                    if self.asks() && !self.commands_ok {
+                        let what = call.arg("path").unwrap_or_default();
+                        if !self.tty {
+                            self.tool_line(&format!("Did not {} {} · no terminal to ask in (/command auto runs it without asking)", name, cut(&what, 60)));
+                            self.add_result(&call, "the user could not be asked, so this was not done. They can allow it with /command auto.");
+                            continue;
+                        }
+                        out(&format!("{}{}{}\n", self.c(DIM), preview, r));
+                        self.show_choice(&format!("{}{}?{} {}", self.c(BOLD), name, r, what), &RUN_CHOICES);
+                        return Step::Confirm(call);
+                    }
+                    self.file_tool(&call);
+                }
                 "command" if self.plan_only && self.drive.is_none() => {
                     self.tool_line("command · not run: this turn only plans, the steps come next");
                     self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
@@ -4130,6 +4158,42 @@ impl Repl {
         let l = format!("· {} · {:.1}s (ctrl+c stops it)", t.what, t.started.elapsed().as_secs_f64());
         let l: String = l.chars().take(self.cols.saturating_sub(1)).collect();
         out_status(&format!("\r\x1b[2K{}{}{}", DIM, l, RESET));
+    }
+
+    // a call the user said yes to: a command starts; a file tool is done here and the next call goes
+    fn run_approved(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {
+        if call.name == "command" {
+            return self.start_command(call, cmd, tx);
+        }
+        self.file_tool(&call);
+        self.next_call(tx)
+    }
+
+    // the edit a file tool would make, as the diff it gives back, without writing anything (for the question)
+    fn file_preview(&self, call: &Call) -> Result<String, String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let args = call.json().unwrap_or(Json::Null);
+        let (path, f, text) = tools::edit::prepare(&cwd, &args)?;
+        let e = tools::edit::apply(&text, &f)?;
+        Ok(tools::edit::report(&tools::edit::shown(&cwd, &path), &e))
+    }
+
+    // edit: the change is made in the folder hurairah runs in (where commands run), and the result goes back
+    fn file_tool(&mut self, call: &Call) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let args = call.json().unwrap_or(Json::Null);
+        let path = call.arg("path").unwrap_or_default();
+        match tools::edit::run(&cwd, &args) {
+            Ok((text, e)) => {
+                let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
+                self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
+                self.add_result(call, &text);
+            }
+            Err(e) => {
+                self.tool_line(&format!("Edit {} · {}", cut(path.trim(), 60), cut(&e, 100)));
+                self.add_result(call, &format!("not edited: {}", e));
+            }
+        }
     }
 
     fn start_command(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {
@@ -4377,7 +4441,7 @@ impl Repl {
         if call.name == "skill" {
             return self.skill_key(k, call, tx);
         }
-        let cmd = call.arg("cmd").unwrap_or_default();
+        let cmd = if call.name == "command" { call.arg("cmd") } else { call.arg("path") }.unwrap_or_default();
         let k = match self.move_choice(k, &RUN_CHOICES) {
             Some(k) => k,
             None => return None,
@@ -4385,12 +4449,12 @@ impl Repl {
         match k {
             Key::Char('y') | Key::Char('Y') => {
                 self.end_choice(&RUN_CHOICES, 0);
-                Some(self.start_command(call, cmd, tx))
+                Some(self.run_approved(call, cmd, tx))
             }
             Key::Char('a') | Key::Char('A') => {
                 self.end_choice(&RUN_CHOICES, 2);
                 self.commands_ok = true;
-                Some(self.start_command(call, cmd, tx))
+                Some(self.run_approved(call, cmd, tx))
             }
             Key::Char('n') | Key::Char('N') => {
                 self.end_choice(&RUN_CHOICES, 1);

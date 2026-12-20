@@ -37,7 +37,7 @@ fn only_tools_that_are_on() {
     let names = |sw: &Switches| -> Vec<String> {
         tools::defs(sw).as_arr().unwrap().iter().map(|t| t.get("function").unwrap().get("name").unwrap().as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&sw), ["search", "command", "job", "research", "todo", "expert", "skill"]);
+    assert_eq!(names(&sw), ["search", "command", "job", "edit", "research", "todo", "expert", "skill"]);
     sw.search = false;
     sw.command = CommandMode::Off;
     assert_eq!(names(&sw), ["research", "todo", "expert", "skill"]);

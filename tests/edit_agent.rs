@@ -1,0 +1,158 @@
+// The file tools through the whole program, against a fake server: an existing file is changed with the edit
+// tool (only the lines it needs), and the edit is asked about like a command.
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+type Route = Box<dyn Fn(&str, &str, usize) -> String + Send>;
+
+// a fake server: route(path, body, n) gives the reply, n counts the chat requests (the reviewer's too)
+fn server(route: Route) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let g = got.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut buf = Vec::new();
+            let mut b = [0u8; 65536];
+            let (path, body) = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                buf.extend_from_slice(&b[..n]);
+                let t = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = t.find("\r\n\r\n") {
+                    let len: usize = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        break (t.split_whitespace().nth(1).unwrap_or("").to_string(), t[i + 4..].to_string());
+                    }
+                }
+                if n == 0 {
+                    break (String::new(), String::new());
+                }
+            };
+            let n = if path.starts_with("/v1/chat") {
+                let mut g = g.lock().unwrap();
+                g.push(body.clone());
+                g.len()
+            } else {
+                0
+            };
+            let _ = s.write_all(route(&path, &body, n).as_bytes());
+        }
+    });
+    (port, got)
+}
+
+fn http(ctype: &str, body: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", ctype, body.len(), body)
+}
+
+fn sse(events: &[String]) -> String {
+    let mut body = String::new();
+    for e in events {
+        body.push_str(&format!("data: {}\n\n", e));
+    }
+    body.push_str("data: [DONE]\n\n");
+    http("text/event-stream", &body)
+}
+
+fn content(t: &str) -> String {
+    format!(r#"{{"choices":[{{"delta":{{"content":{}}}}}]}}"#, hurairah::json::Json::str(t).dump())
+}
+
+fn done(why: &str) -> String {
+    format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{}"}}]}}"#, why)
+}
+
+// the reviewer's answer: a request of its own, not streamed
+fn reviewed(t: &str) -> String {
+    http("application/json", &format!(r#"{{"choices":[{{"message":{{"content":{}}},"finish_reason":"stop"}}]}}"#, hurairah::json::Json::str(t).dump()))
+}
+
+fn call(id: &str, name: &str, args: &str) -> String {
+    let a = hurairah::json::Json::str(args).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"{}","arguments":{}}}}}]}}}}]}}"#, id, name, a)
+}
+
+const NATIVE: &str = "{% if tools %}{{ tools | tojson }}<tool_call>{\"name\": ...}</tool_call>{% endif %}";
+
+fn base(path: &str) -> Option<String> {
+    if path.starts_with("/v1/models") {
+        return Some(http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model"}]}"#));
+    }
+    if path.starts_with("/props") {
+        return Some(http("application/json", &format!(r#"{{"chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump())));
+    }
+    None
+}
+
+
+// runs hurairah in a folder of its own; gives what it printed and the files asked for, as they are at the end
+fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
+    let home = std::env::temp_dir().join(format!("hurairah-edit-agent-{}-{}", std::process::id(), port));
+    let _ = std::fs::remove_dir_all(&home);
+    let work = home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
+        .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
+        .env("HURAIRAH_HOME", &home)
+        .current_dir(&work)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    let files = read.iter().map(|p| std::fs::read_to_string(work.join(p)).unwrap_or_default()).collect();
+    let _ = std::fs::remove_dir_all(&home);
+    (format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), files)
+}
+
+#[test]
+fn an_existing_file_is_changed_by_the_edit_tool() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("c1", "command", r#"{"cmd": "printf 'def f():\n    return 1\n\ndef g():\n    return 1\n' > calc.py"}"#), done("tool_calls")]),
+            // matches twice: the count comes back and nothing is written
+            2 => sse(&[call("e1", "edit", r#"{"path": "calc.py", "old": "    return 1\n", "new": "    return 2\n"}"#), done("tool_calls")]),
+            // more lines around it: once
+            3 => sse(&[call("e2", "edit", r#"{"path": "calc.py", "old": "def g():\n    return 1\n", "new": "def g():\n    return 2\n"}"#), done("tool_calls")]),
+            // a range of lines
+            4 => sse(&[call("e3", "edit", r#"{"path": "calc.py", "start": 2, "end": 2, "new": "    return 0"}"#), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/steps off\nchange g\n", &["calc.py"]);
+    assert_eq!(files[0], "def f():\n    return 0\n\ndef g():\n    return 2\n", "{}", out);
+    assert!(out.contains("· Edited calc.py · lines 5-5 → 1 lines") && out.contains("· Edited calc.py · lines 2-2 → 1 lines"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("found 2 times") && got[2].contains("lines 2, 5"), "{}", got[2]);
+    assert!(got[3].contains("edited calc.py: lines 5-5 replaced by 1 line(s)") && got[3].contains("+5     return 2"), "{}", got[3]);
+}
+
+#[test]
+fn an_edit_is_asked_about_like_a_command() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("c1", "command", r#"{"cmd": "printf 'x = 1\n' > calc.py"}"#), done("tool_calls")]),
+            3 => sse(&[call("e1", "edit", r#"{"path": "calc.py", "start": 1, "end": 1, "new": "x = 2"}"#), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    // /command ask with no terminal: nobody can say yes, so nothing is written
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake it\n/command on\nchange it\n", &["calc.py"]);
+    assert!(out.contains("Did not edit calc.py · no terminal to ask in"), "{}", out);
+    assert_eq!(files[0], "x = 1\n");
+    assert!(got.lock().unwrap()[3].contains("could not be asked"));
+}
