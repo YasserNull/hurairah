@@ -64,6 +64,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
 - `/calls N`: tool calls for one turn, 24 by default (1 to 200); `/calls` alone says how many. Past them the turn
   ends and the work goes on in one new turn.
+- `/stall N`: seconds the server may send nothing during an answer (no text, thinking or prompt progress), 180 by
+  default (3 times that before the answer's first sign); past them the answer is stopped as the server failing
+  (`the server sent nothing for 180 s`). `/stall 0` never stops; `/stall` alone says how long.
 - `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
@@ -80,11 +83,16 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   does not know something; then the next step comes. A step whose turn ran no command is asked once to run its
   check (`· step 2/5: no check ran, asking for it`; only with `/command` on, and `/command auto` runs them without
   asking). A step it did not mark done is done once its turn is over. The turn that writes the list only plans: once
-  the list is saved, the planning answer finishes in text with no tools offered (a call it writes anyway is not run:
+  the list is saved (its result names the step that comes next), the planning answer finishes in text with no tools offered (a call it writes anyway is not run:
   `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
-  already is checked, tested and reviewed. Each step's message lists the files later steps create, and a step
+  already is checked, tested and reviewed. What the planning turn marks done before any code is written (its
+  research) stays done: research is part of planning, never a step. The request's first plan is checked before it is
+  saved: a step that lists 6 parts or more, or runs 300 characters or more, is refused once
+  (`todo · not saved: a step of the plan does too much`) and the model is asked for the programmer's units; a list
+  sent with `"keep": true` is saved as it is. The planner brings the programmer's instructions and keeps the steps to
+  what your answers chose. Each step's message lists the files later steps create, and a step
   (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
   belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner, and every work
   request is planned first: with no planner, list or step yet in a request, a write or edit of a code file (or a
@@ -528,13 +536,15 @@ The main chat gets a short report of each step, not the step's turns.
   (`Completed (not checked)` with `/command off`); otherwise `Failed (why)` or `Stopped`. The worker's own last
   answer comes after the facts, marked as its claim. Each report also goes to `.hurairah/Fission.md` (only added
   to: a heading per request, a `### Task NNN` per step). A check is a command that looks at, tests, builds or runs
-  the work: one made only of git, moving around and writing files is not, and a step's turn does not commit or
-  change git's state unless your request speaks of git or a commit (`git commit in a step: not asked for`). A
+  the work: one made only of git, moving around and writing files is not (a commit is allowed, the programmer's rule, but
+  is no check), and a step's turn does not push or throw work away with git (reset, checkout, restore, stash, clean)
+  unless your request speaks of git or a commit (`git reset in a step: not asked for`). A
   worker the server failed is reported with the server's own words (`Failed (the server failed: ...)`).
 - Each worker's own chat is kept in `.hurairah/fission/step-N.json` (`step-N-try-K.json` for a step's later
   workers), with the step and how it ended (`running` while it works), so a worker that failed or looped can be
   read afterwards; a step that did not end well says where its chat is.
-- The main agent gets a turn of its own when a step did not end well, a server failure included (it decides, with the to-do tool: try again,
+- The main agent gets a turn of its own when a step did not end well, a server failure or silence (`/stall`)
+  included, when it is told to split the step (it decides, with the to-do tool: try again,
   maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, then the
   steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
   steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
