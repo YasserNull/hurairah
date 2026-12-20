@@ -527,8 +527,14 @@ The main chat gets a short report of each step, not the step's turns.
   review left open. A step is `Completed` only when its last check passed and the review left nothing open
   (`Completed (not checked)` with `/command off`); otherwise `Failed (why)` or `Stopped`. The worker's own last
   answer comes after the facts, marked as its claim. Each report also goes to `.hurairah/Fission.md` (only added
-  to: a heading per request, a `### Task NNN` per step).
-- The main agent gets a turn of its own when a step did not end well (it decides, with the to-do tool: try again,
+  to: a heading per request, a `### Task NNN` per step). A check is a command that looks at, tests, builds or runs
+  the work: one made only of git, moving around and writing files is not, and a step's turn does not commit or
+  change git's state unless your request speaks of git or a commit (`git commit in a step: not asked for`). A
+  worker the server failed is reported with the server's own words (`Failed (the server failed: ...)`).
+- Each worker's own chat is kept in `.hurairah/fission/step-N.json` (`step-N-try-K.json` for a step's later
+  workers), with the step and how it ended (`running` while it works), so a worker that failed or looped can be
+  read afterwards; a step that did not end well says where its chat is.
+- The main agent gets a turn of its own when a step did not end well, a server failure included (it decides, with the to-do tool: try again,
   maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, then the
   steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
   steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
