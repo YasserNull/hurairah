@@ -83,6 +83,11 @@ impl Run {
         self.main.is_some()
     }
 
+    // the workers this step has had so far (the one out now not counted)
+    pub fn tries_of(&self, step: &str) -> usize {
+        self.tries.iter().find(|(t, _)| t == step).map(|(_, n)| *n).unwrap_or(0)
+    }
+
     // one more worker for this step; returns how many it has had
     pub fn tried(&mut self, step: &str) -> usize {
         match self.tries.iter_mut().find(|(t, _)| t == step) {
@@ -262,6 +267,36 @@ pub fn log_path(project_root: Option<&std::path::Path>) -> std::path::PathBuf {
         Some(r) => r.join(crate::project::DIR).join("Fission.md"),
         None => crate::session::home().join("Fission.md"),
     }
+}
+
+// Where a worker's own chat is kept: .hurairah/fission/step-N.json (step-N-try-K.json for a step's later
+// workers). The main chat holds only a step's report, so without this a worker that failed or looped could not be
+// read afterwards. `try_n` counts from 1.
+pub fn worker_path(project_root: Option<&std::path::Path>, i: usize, try_n: usize) -> std::path::PathBuf {
+    let dir = match project_root {
+        Some(r) => r.join(crate::project::DIR).join("fission"),
+        None => crate::session::home().join("fission"),
+    };
+    if try_n <= 1 {
+        dir.join(format!("step-{}.json", i + 1))
+    } else {
+        dir.join(format!("step-{}-try-{}.json", i + 1, try_n))
+    }
+}
+
+// writes a worker's chat: its step, how it ended ("running" while it works) and its messages, as they were sent
+pub fn save_worker(path: &std::path::Path, i: usize, total: usize, step: &str, status: &str, messages: &[Json]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let j = Json::obj(vec![
+        ("step", Json::Num((i + 1) as f64)),
+        ("of", Json::Num(total as f64)),
+        ("text", Json::str(step)),
+        ("status", Json::str(status)),
+        ("messages", Json::Arr(messages.to_vec())),
+    ]);
+    std::fs::write(path, j.dump())
 }
 
 // the heading of a request's entries

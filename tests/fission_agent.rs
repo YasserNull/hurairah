@@ -423,9 +423,17 @@ fn a_worker_the_server_failed_goes_to_the_main_agent_with_what_the_server_said()
             _ => sse(&[content("ok"), done("stop")]),
         }
     }));
-    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[".hurairah/fission/step-1.json", ".hurairah/fission/step-1-try-2.json"]);
     let got = got.lock().unwrap();
     assert!(out.contains("Failed (the server failed: ") && out.contains("the context is too long"), "{}", out);
+    // each worker's own chat is kept, with how it ended
+    assert!(out.contains("· fission: the worker's own chat is in .hurairah/fission/step-1.json"), "{}", out);
+    let first = hurairah::json::parse(&files[0]).expect("the first worker's chat");
+    assert!(first.get("status").and_then(|s| s.as_str()).unwrap_or("").starts_with("Failed (the server failed"), "{}", files[0]);
+    assert!(files[0].contains("working as a worker") && files[0].contains("only step"), "{}", files[0]);
+    let second = hurairah::json::parse(&files[1]).expect("the second worker's chat");
+    assert_eq!(second.get("status").and_then(|s| s.as_str()), Some("Completed"));
+    assert!(files[1].contains("works now"), "{}", files[1]);
     assert!(out.contains("· fission: the main agent decides about the step (try 1 of 3)"), "{}", out);
     assert!(got.len() >= 6, "{}", out);
     assert!(got[3].contains("Decide what to do with it"), "{}", got[3]);

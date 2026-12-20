@@ -1534,8 +1534,20 @@ impl Repl {
     // ---- saved chats ----
 
     // after each answer: the whole chat to its file
+    // /fission: the worker out now, its chat as it is, in .hurairah/fission (its own file per step and try)
+    fn save_worker(&self, status: &str) {
+        let Some(run) = self.fission.as_ref() else { return };
+        let (Some(cur), true) = (run.current.as_ref(), run.working()) else { return };
+        let path = crate::fission::worker_path(self.project_root().as_deref(), cur.i, run.tries_of(&cur.text) + 1);
+        if let Err(e) = crate::fission::save_worker(&path, cur.i, cur.total, &cur.text, status, &self.messages) {
+            crate::debuglog::log("fission_save", vec![("error", Json::str(&e.to_string()))]);
+        }
+    }
+
     fn save(&mut self) {
-        // while a /fission worker runs, the chat saved is the main one, not the worker's
+        // while a /fission worker runs, the chat saved is the main one, not the worker's: the worker's goes to its
+        // own file, so a worker that fails or loops can be read later
+        self.save_worker("running");
         let messages = match self.fission.as_ref().and_then(|f| f.main.as_ref()) {
             Some((m, _)) => m.clone(),
             None => self.messages.clone(),
@@ -4038,6 +4050,9 @@ impl Repl {
         }
         let summary = fission::worker_summary(&self.messages);
         let root = self.project_root();
+        // the worker's own chat, kept below with how it ended (the main chat takes its place now)
+        let worker_chat = self.messages.clone();
+        let try_n = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) + 1)).unwrap_or(1);
         let run = self.fission.as_mut().expect("checked above");
         let (main, used) = run.main.take().expect("working");
         self.messages = main;
@@ -4054,6 +4069,10 @@ impl Repl {
             (Some(before), Some(r)) => crate::review::diff::all_paths(before, &crate::review::diff::take(r)),
             _ => vec![],
         };
+        let chat_path = fission::worker_path(root.as_deref(), cur.i, try_n);
+        if let Err(e) = fission::save_worker(&chat_path, cur.i, cur.total, &cur.text, &status.text(), &worker_chat) {
+            crate::debuglog::log("fission_save", vec![("error", Json::str(&e.to_string()))]);
+        }
         let rep = Report { i: cur.i, total: cur.total, text: cur.text.clone(), context: cur.context.clone(), status: status.clone(), files, check, open, summary };
         let heading = if run.logged { None } else { Some(fission::request_heading(self.request_line.as_deref().unwrap_or(""), crate::research::store::now_secs())) };
         let path = fission::log_path(root.as_deref());
@@ -4068,6 +4087,10 @@ impl Repl {
         out(&format!("{}· fission: {}{}\n", if status.ok() { d } else { red }, cut(&rep.line(), 160), r));
         if let Err(e) = logged {
             out(&format!("{}· fission: could not write {} ({}); the report is in the chat{}\n", red, path.display(), e, r));
+        }
+        if !status.ok() && chat_path.exists() {
+            let shown = root.as_deref().and_then(|r| chat_path.strip_prefix(r).ok()).map(|p| p.display().to_string()).unwrap_or_else(|| chat_path.display().to_string());
+            out(&format!("{}· fission: the worker's own chat is in {}{}\n", d, shown, r));
         }
         Some(status)
     }
