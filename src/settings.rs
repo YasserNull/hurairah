@@ -69,6 +69,7 @@ pub struct Switches {
     pub jasosa: bool,   // /jasosa on: the jasosa tool is offered (only where the engine has it)
     pub tests: bool,    // /tests on: a request that changed project files gets one more turn to test them
     pub steps: bool,    // /steps on: once the model has a to-do list, each open step goes to it as a turn of its own
+    pub fission: bool,  // /fission on: each step of /steps runs as a worker with messages of its own; off by default
     pub review: bool,   // /code-reviewer on: each part of code written (a step, or an answer that changed files) is reviewed
     pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
@@ -87,7 +88,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: false, jasosa: true, jasosa_here: false, map_here: false, advisor: false, experts: true, skills: true, raw: false, steps: true, fission: false, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS }
     }
 }
 
@@ -132,6 +133,7 @@ impl Switches {
                 "experts" => s.experts = on_off(v).unwrap_or(s.experts),
                 "raw" => s.raw = on_off(v).unwrap_or(s.raw),
                 "steps" => s.steps = on_off(v).unwrap_or(s.steps),
+                "fission" => s.fission = on_off(v).unwrap_or(s.fission),
                 "tests" => s.tests = on_off(v).unwrap_or(s.tests),
                 "code-reviewer" => s.review = on_off(v).unwrap_or(s.review),
                 "edit-only" => s.edit_only = on_off(v).unwrap_or(s.edit_only),
@@ -146,7 +148,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -162,6 +164,7 @@ impl Switches {
             w(self.skills),
             w(self.raw),
             w(self.steps),
+            w(self.fission),
             w(self.tests),
             w(self.review),
             w(self.edit_only),

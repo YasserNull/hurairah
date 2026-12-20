@@ -253,6 +253,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/research", "toggle deep web research", true));
     all.push(item("/todo", "toggle the to-do list", true));
     all.push(item("/steps", "the to-do list's steps sent to the model one at a time", true));
+    all.push(item("/fission", "each step a worker with messages of its own; the main chat gets a short report", true));
     all.push(item("/tests", "a request that changed files ends with a turn that tests them", true));
     all.push(item("/code-reviewer", "each part of code written is reviewed (bugs, logic, useless code, a better algorithm) and fixed", true));
     all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
@@ -285,6 +286,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/research" => (sw.research, "deep web research"),
         "/todo" => (sw.todo, "the to-do list"),
         "/steps" => (sw.steps, "steps one at a time (each to-do step a turn of its own)"),
+        "/fission" => (sw.fission, "fission (each step a worker with messages of its own, a report in the main chat)"),
         "/tests" => (sw.tests, "testing at the end of a request that changed files"),
         "/code-reviewer" => (sw.review, "the code reviewer (each part written is reviewed, then fixed)"),
         "/edit-only" => (sw.edit_only, "edits only for files that exist (no whole rewrites)"),
@@ -346,6 +348,7 @@ pub enum Command {
     Jasosa(Option<bool>),     // None: toggle
     Advisor(Option<bool>),    // None: toggle
     Steps(Option<bool>),      // None: toggle
+    Fission(Option<bool>),    // None: toggle
     Tests(Option<bool>),      // None: toggle
     Review(Option<bool>),     // /code-reviewer; None: toggle
     EditOnly(Option<bool>),   // /edit-only; None: toggle
@@ -453,6 +456,11 @@ pub fn command(line: &str) -> Option<Command> {
         "/steps" => match arg.as_deref().map(on_off) {
             None => Command::Steps(None),
             Some(Some(b)) => Command::Steps(Some(b)),
+            Some(None) => Command::Unknown(line.to_string()),
+        },
+        "/fission" => match arg.as_deref().map(on_off) {
+            None => Command::Fission(None),
+            Some(Some(b)) => Command::Fission(Some(b)),
             Some(None) => Command::Unknown(line.to_string()),
         },
         "/advisor" => match arg.as_deref().map(on_off) {
@@ -2403,6 +2411,18 @@ impl Repl {
                 self.sw.steps = on.unwrap_or(!self.sw.steps);
                 let what = if self.sw.steps { "on: once the model has a to-do list, each open step goes to it as a turn of its own (Ctrl+C stops)" } else { "off: the model works through its to-do list in one go" };
                 out(&format!("{}steps {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            Command::Fission(on) => {
+                self.sw.fission = on.unwrap_or(!self.sw.fission);
+                let what = if !self.sw.fission {
+                    "off: the steps of /steps share the chat as before"
+                } else if self.sw.steps && self.sw.todo {
+                    "on: each step of /steps runs as a worker with messages of its own, and the main chat gets a short report (in .hurairah/Fission.md too)"
+                } else {
+                    "on, but it works only with /steps on and /todo on"
+                };
+                out(&format!("{}fission {}{}\n", d, what, r));
                 self.save_switches();
             }
             Command::Advisor(on) => {
