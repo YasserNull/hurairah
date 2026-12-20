@@ -170,7 +170,8 @@ fn an_answer_the_server_stopped_in_goes_on_from_where_it_stopped() {
         // the answer goes on: the text written comes again first, then the rest
         assert!(body.contains("strata_resume\""), "{}", body);
         let first = r#"{"choices":[{"delta":{"role":"assistant","content":""}}],"strata_resume_id":"req0002","strata_resume":{"ok":true,"record":true,"checkpoint_tokens":9,"read_again":2}}"#.to_string();
-        sse(&[first, reasoning("Thinking about the greeting."), content("Hello, wor"), content("ld! All done."), done("stop")])
+        // (a line break past the thinking on screen, and a space held before the next word)
+        sse(&[first, reasoning("Thinking about the greeting."), reasoning("\n"), content("Hello, wor"), content("ld!"), content(" "), content("All done."), done("stop")])
     }));
     let (out, home) = run_in(port, "/advisor off\nsay hello\n\n", "yes");
     if std::env::var("SHOW").is_ok() { eprintln!("-----\n{}\n-----", out); }
@@ -309,5 +310,25 @@ fn resume_goes_on_with_an_answer_that_was_cut_off() {
     let chats = hurairah::session::list(&home.join("sessions"));
     assert_eq!(chats[0].pending, None);
     assert_eq!(chats[0].messages.last().and_then(|m| m.get("content")).and_then(|x| x.as_str()), Some("Hello, world!"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_space_held_past_the_screen_shows_once() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = strata(path) {
+            return r;
+        }
+        if n == 1 {
+            let id = r#"{"choices":[{"delta":{"content":""}}],"strata_resume_id":"req0003"}"#.to_string();
+            return cut_sse(&[id, content("Hello,")]);
+        }
+        sse(&[content("Hello,"), content(" "), content("world."), done("stop")])
+    }));
+    let (out, home) = run_in(port, "/advisor off\nsay hello\ny\n", "space");
+    assert!(out.contains("Hello,\n") && out.contains(" world."), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 2);
+    let chats = hurairah::session::list(&home.join("sessions"));
+    assert_eq!(chats[0].messages.last().and_then(|m| m.get("content")).and_then(|x| x.as_str()), Some("Hello, world."));
     let _ = std::fs::remove_dir_all(&home);
 }

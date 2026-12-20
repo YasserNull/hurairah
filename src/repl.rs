@@ -1221,6 +1221,26 @@ struct Answer {
     echo: Option<Echo>,                 // /continue: the text on screen, which the server sends again first
 }
 
+impl Answer {
+    // what is written: the text taken in so far, or, while an answer that goes on is still coming back (/continue),
+    // the text on screen (more of it may be shown than came back yet)
+    fn written(&self) -> (String, String) {
+        let longer = |now: &str, shown: &str| if now.trim_start().len() < shown.trim_start().len() { shown.to_string() } else { now.to_string() };
+        match &self.echo {
+            Some(e) => (longer(&self.think, e.shown().0), longer(&self.content, e.shown().1)),
+            None => (self.think.clone(), self.content.clone()),
+        }
+    }
+
+    // the echo ends with nothing wrong in it (a call comes, or the answer ends): the text on screen stands
+    fn end_echo(&mut self) {
+        let (t, c) = self.written();
+        self.think = t;
+        self.content = c;
+        self.echo = None;
+    }
+}
+
 // how often an answer being written is saved with the chat, so it can go on after a stop (hurairah's or the server's)
 const KEEP_EVERY: Duration = Duration::from_secs(2);
 
@@ -1261,7 +1281,8 @@ pub fn call_live_line(pieces: u64, secs: f64) -> String {
 
 // An answer that goes on after the server stopped (/continue) comes with the text already written sent again first:
 // the server reads it back into the conversation. Echo holds what is on screen, so the pieces that match it are
-// taken in without being drawn again, and only what is new shows. Leading spaces aside, since the server trims them.
+// taken in without being drawn again, and only what is new shows. Spaces at the ends aside, since the server trims
+// them (or adds a line break where the thinking ends).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Echo {
     think: String,   // the thinking on screen
@@ -1292,8 +1313,9 @@ impl Echo {
         (&self.got_t, &self.got_c)
     }
 
+    // the thinking came back whole (spaces at its ends aside: the server may trim them, or add a line break)
     fn think_done(&self) -> bool {
-        self.got_t.trim_start().len() >= self.think.trim_start().len()
+        self.got_t.trim().len() >= self.think.trim().len()
     }
 
     pub fn take(&mut self, reasoning: bool, t: &str) -> Take {
@@ -1301,10 +1323,14 @@ impl Echo {
         if (!reasoning && !self.think_done()) || (reasoning && !self.got_c.is_empty()) {
             return Take::Differs;
         }
-        let (shown, got) = if reasoning { (self.think.trim_start(), &mut self.got_t) } else { (self.content.trim_start(), &mut self.got_c) };
+        let (shown, got) = if reasoning { (self.think.trim(), &mut self.got_t) } else { (self.content.trim(), &mut self.got_c) };
         got.push_str(t);
         let g = got.trim_start();
         if shown.starts_with(g) {
+            return Take::Seen;
+        }
+        // only spaces or line breaks past the screen so far: held as seen (they show with the text that follows)
+        if g.starts_with(shown) && g[shown.len()..].trim().is_empty() {
             return Take::Seen;
         }
         // thinking that goes on where the screen already had text: another answer
@@ -3615,7 +3641,17 @@ impl Repl {
                         }
                         Take::New(rest) => {
                             a.echo = None;
-                            self.echo_in(a, reasoning, &t[..t.len() - rest.len()]);
+                            if rest.len() > t.len() {
+                                // spaces held from the pieces before: taken in, not drawn; they show now with the rest
+                                let held = rest.len() - t.len();
+                                let text = if reasoning { &mut a.think } else { &mut a.content };
+                                let keep = text.len().saturating_sub(held);
+                                if text.is_char_boundary(keep) {
+                                    text.truncate(keep);
+                                }
+                            } else {
+                                self.echo_in(a, reasoning, &t[..t.len() - rest.len()]);
+                            }
                             if !rest.is_empty() {
                                 self.show_delta(a, if reasoning { Delta::Reasoning(rest) } else { Delta::Content(rest) });
                             }
@@ -3631,8 +3667,8 @@ impl Repl {
                     self.echo_differs(a, "the server could not go on from there");
                     return;
                 }
-                // a call while the text came again: the text is not coming back as it was
-                Delta::ToolCall { .. } | Delta::CallText(_) => self.echo_differs(a, "the server's text is not what was written"),
+                // a call: the text before it stands as shown, and the call is new
+                Delta::ToolCall { .. } | Delta::CallText(_) => a.end_echo(),
                 _ => {}
             }
         }
@@ -3840,13 +3876,19 @@ impl Repl {
         if a.req.is_null() || (a.think.is_empty() && a.content.is_empty()) {
             return;
         }
-        self.pending = Some(session::Pending { think: a.think.clone(), content: a.content.clone(), resume_id: a.resume_id.clone(), req: a.req.clone() });
+        let (think, content) = a.written();
+        self.pending = Some(session::Pending { think, content, resume_id: a.resume_id.clone(), req: a.req.clone() });
         self.save();
     }
 
     fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         self.clear_live(&mut a);
+        // an answer that went on and ended before it caught up with the screen (stopped, or cut again): its text is
+        // what the screen shows
+        if a.echo.is_some() {
+            a.end_echo();
+        }
         // the answer ended: what was kept of it while it was written goes (a cut that can go on keeps it again)
         if self.pending.take().is_some() {
             self.save();
@@ -3896,11 +3938,7 @@ impl Repl {
     // go on from there (/continue ask), or it goes on once the server is back (/continue auto)
     fn cut(&mut self, a: Answer, res: Result<(), StreamError>, why: String, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
-        // an answer that was going on itself and was cut again before it caught up: what is on screen is the text
-        let (think, content) = match &a.echo {
-            Some(e) => (e.shown().0.to_string(), e.shown().1.to_string()),
-            None => (a.think.clone(), a.content.clone()),
-        };
+        let (think, content) = (a.think.clone(), a.content.clone());
         let cut = Cut { think, content, resume_id: a.resume_id.clone(), req: a.req.clone(), why, live: None };
         if !self.fission.as_ref().map(|f| f.main.is_some()).unwrap_or(false) && !(cut.think.is_empty() && cut.content.is_empty()) {
             self.pending = Some(session::Pending { think: cut.think.clone(), content: cut.content.clone(), resume_id: cut.resume_id.clone(), req: cut.req.clone() });

@@ -762,6 +762,16 @@ fn echo_takes_in_what_is_on_screen() {
     let mut e = Echo::new("abc", "x");
     assert_eq!(e.take(true, "abc"), Take::Seen);
     assert_eq!(e.take(true, " more"), Take::Differs);
+    // the server ends the thinking with a line break the screen did not have, then the text comes
+    let mut e = Echo::new("so it is \n", "Hi");
+    assert_eq!(e.take(true, "so it is"), Take::Seen);
+    assert_eq!(e.take(true, "\n"), Take::Seen);
+    assert_eq!(e.take(false, "Hi"), Take::Seen);
+    assert_eq!(e.take(false, " there"), Take::New(" there".into()));
+    // spaces past the screen show with the word after them
+    let mut e = Echo::new("", "a");
+    assert_eq!(e.take(false, "a "), Take::Seen);
+    assert_eq!(e.take(false, "b"), Take::New(" b".into()));
 }
 
 #[test]
