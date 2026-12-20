@@ -3664,7 +3664,15 @@ impl Repl {
             }
             return self.close_and_next(dr, tx);
         }
-        self.start_next(0, tx)
+        // after a turn of the /fission main agent's own, the steps go on where they were
+        let n = match self.fission.as_mut() {
+            Some(run) => {
+                run.deciding = None;
+                run.turns
+            }
+            None => 0,
+        };
+        self.start_next(n, tx)
     }
 
     // /steps: the planner was brought in for this request but the answer ended with no to-do list (a model can
@@ -3681,11 +3689,52 @@ impl Repl {
 
     // /steps: the step that was given is done; the next open one goes
     fn close_and_next(&mut self, dr: Drive, tx: &Sender<Ev>) -> Option<Step> {
-        self.worker_back(Some(&dr), None);
+        if let Some(status) = self.worker_back(Some(&dr), None) {
+            return self.after_worker(dr, status, tx);
+        }
         if todo::close(&mut self.todo, &dr.text) {
             out(&format!("{}· step done: {}{}\n", self.c(DIM), cut(&dr.text, 80), self.c(RESET)));
         }
         self.start_next(dr.n, tx)
+    }
+
+    // /fission: a worker's step is over and its report is in the main chat. A completed step is closed, and after
+    // every few the main agent checks that the parts fit; a step that did not end well stays open and the main
+    // agent decides about it (retry, revise, skip), until it has had its tries. The main agent's turns are turns of
+    // the main chat with no step driving them; the steps go on after them (next_step).
+    fn after_worker(&mut self, dr: Drive, status: crate::fission::Status, tx: &Sender<Ev>) -> Option<Step> {
+        let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let run = self.fission.as_mut()?;
+        run.turns = dr.n;
+        let tries = run.tried(&dr.text);
+        if status.ok() {
+            todo::close(&mut self.todo, &dr.text);
+            let run = self.fission.as_mut()?;
+            run.since_check += 1;
+            if run.since_check >= crate::fission::CHECK_EVERY && todo::next_open(&self.todo).is_some() {
+                run.since_check = 0;
+                out(&format!("{}· fission: {} steps done, the main agent checks that the parts fit{}\n", dim, crate::fission::CHECK_EVERY, r));
+                return Some(self.main_turn(&crate::fission::review_prompt(), None, tx));
+            }
+            return self.start_next(dr.n, tx);
+        }
+        if tries >= crate::fission::MAX_TRIES {
+            out(&format!("{}· fission: the step had {} workers and still did not end well: the steps stop here (see .hurairah/Fission.md){}\n\n", red, tries, r));
+            return None;
+        }
+        out(&format!("{}· fission: the main agent decides about the step (try {} of {}){}\n", dim, tries, crate::fission::MAX_TRIES, r));
+        Some(self.main_turn(&crate::fission::failed_prompt(tries), Some(dr.text), tx))
+    }
+
+    // a turn of the main agent's own, in the main chat; `deciding`: the step it decides about (it may mark it done)
+    fn main_turn(&mut self, prompt: &str, deciding: Option<String>, tx: &Sender<Ev>) -> Step {
+        if let Some(run) = self.fission.as_mut() {
+            run.deciding = deciding;
+        }
+        // the main agent writes no code in these turns, so there is no part to review
+        self.part = None;
+        self.drive = None;
+        self.submit_now(prompt, tx)
     }
 
     // /steps: the next open step goes to the model (n: the turns the steps had so far)
@@ -4115,7 +4164,9 @@ impl Repl {
                         let items = todo::keep_context(&self.todo, items);
                         // /steps: a step is marked done only in its own turn; the others it marked go back to open
                         let (items, reopened) = if self.sw.steps && self.sw.todo {
-                            let driving = self.drive.as_ref().map(|d| (self.todo.iter().position(|t| t.text == d.text).unwrap_or(usize::MAX), d.text.clone()));
+                            // the step driven now, or the one the /fission main agent decides about (it may skip it)
+                            let step = self.drive.as_ref().map(|d| d.text.clone()).or_else(|| self.fission.as_ref().and_then(|f| f.deciding.clone()));
+                            let driving = step.map(|t| (self.todo.iter().position(|x| x.text == t).unwrap_or(usize::MAX), t));
                             todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())))
                         } else {
                             (items, vec![])

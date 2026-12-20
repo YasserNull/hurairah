@@ -1,0 +1,5 @@
+[Fission: a step did not end well; the application asks this, not the user] The step in the report above did not end as Completed. Decide what to do with it, with the to-do tool, from the report (the check's last lines show what went wrong; the worker's own answer is only its claim):
+- retry: leave the step open as it is, or give it a better context when the worker lacked something it needed (a path, a name, a signature, a format);
+- revise: change the step's text, or split it into smaller steps in its place;
+- skip: mark it done, when it is not needed or is done already; say why in your answer.
+Do not write or change code yourself: the step goes to a new worker. Then say in a line what you chose.

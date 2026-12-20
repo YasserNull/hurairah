@@ -66,15 +66,33 @@ pub struct Run {
     pub current: Option<Current>,
     pub reports: Vec<String>, // one line per step that ended, in order (the next workers get them)
     pub logged: bool,         // this request's heading is in Fission.md
+    pub turns: usize,         // the turns the steps have had (todo::MAX_STEPS counts across the main agent's turns)
+    pub since_check: usize,   // steps completed since the main agent last checked that the parts fit
+    pub tries: Vec<(String, usize)>, // per step text: the workers it had
+    pub deciding: Option<String>,    // the step the main agent is deciding about now (it may mark that one done)
 }
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false }
+        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None }
     }
 
     pub fn working(&self) -> bool {
         self.main.is_some()
+    }
+
+    // one more worker for this step; returns how many it has had
+    pub fn tried(&mut self, step: &str) -> usize {
+        match self.tries.iter_mut().find(|(t, _)| t == step) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.tries.push((step.to_string(), 1));
+                1
+            }
+        }
     }
 }
 
@@ -270,6 +288,26 @@ pub fn log(path: &std::path::Path, heading: Option<&str>, r: &Report) -> std::io
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     f.write_all(add.as_bytes())?;
     Ok(n)
+}
+
+// The main agent gets a turn of its own only now and then, not after every step (each turn of its own reads the
+// reports and thinks, which is the growth fission is there to stop): when a step did not end well, and after every
+// CHECK_EVERY completed steps to check that the parts fit together. The end of the request has the testing turn.
+pub const CHECK_EVERY: usize = 3;
+// the tries a step gets (the first and two more) before the steps stop on it
+pub const MAX_TRIES: usize = 3;
+
+pub const REVIEW: &str = include_str!("../include/fission/review.txt");
+pub const FAILED: &str = include_str!("../include/fission/failed.txt");
+
+// the main agent's turn after CHECK_EVERY completed steps
+pub fn review_prompt() -> String {
+    REVIEW.trim().to_string()
+}
+
+// the main agent's turn after a step that did not end well (tries: how many it has had)
+pub fn failed_prompt(tries: usize) -> String {
+    format!("{}\nThis step has had {} of {} tries.", FAILED.trim(), tries, MAX_TRIES)
 }
 
 // the most earlier steps a worker's task lists (the newest), and how much of the user's request it gets
@@ -468,6 +506,14 @@ mod tests {
         assert_eq!(worker_summary(&m), "first");
         let long = vec![Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str(&"y".repeat(SUMMARY_MAX + 5)))])];
         assert!(worker_summary(&long).ends_with("[cut]"));
+    }
+
+    #[test]
+    fn a_step_s_tries_are_counted_by_its_text() {
+        let mut r = Run::new(prefix("", "", "", Json::Arr(vec![])));
+        assert_eq!((r.tried("a"), r.tried("a"), r.tried("b")), (1, 2, 1));
+        assert!(failed_prompt(2).ends_with("2 of 3 tries.") && failed_prompt(2).contains("Do not write or change code yourself"));
+        assert!(review_prompt().contains("run the build"));
     }
 
     #[test]

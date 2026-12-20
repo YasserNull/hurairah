@@ -238,3 +238,82 @@ fn with_fission_off_the_steps_share_the_chat() {
     assert!(got[4].contains("WORKER ONE SAYS") && got[4].contains("Step 2 of 2 on the to-do list"), "{}", got[4]);
     assert!(!out.contains("· fission:"), "{}", out);
 }
+
+#[test]
+fn a_failed_step_goes_to_the_main_agent_and_is_tried_again() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "exit 3"}"#), done("tool_calls")]),
+            4 => sse(&[content("done"), done("stop")]),
+            // the main agent decides: try again
+            5 => sse(&[content("Retry it as it is."), done("stop")]),
+            6 => sse(&[call("c2", "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            7 => sse(&[content("works now"), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 7, "{}", out);
+    let m = msgs(&got[4]);
+    let last = m.last().unwrap().get("content").and_then(|c| c.as_str()).unwrap();
+    assert!(last.contains("Decide what to do with it") && last.ends_with("1 of 3 tries."), "{}", last);
+    assert!(!system_of(&got[4]).contains("working as a worker"));
+    // the new worker starts clean, and the step is done this time
+    assert_eq!(msgs(&got[5]).len(), 2, "{}", got[5]);
+    assert!(got[5].contains("Step 1/1 Failed (check `exit 3` exited 3): only step"), "{}", got[5]);
+    assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+}
+
+#[test]
+fn the_main_agent_may_skip_a_failed_step() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "exit 3"}"#), done("tool_calls")]),
+            4 => sse(&[content("done"), done("stop")]),
+            5 => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+            6 => sse(&[content("Skipped: not needed."), done("stop")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{}", out);
+    assert!(!out.contains("kept open"), "{}", out);
+}
+
+#[test]
+fn after_some_steps_the_main_agent_checks_that_the_parts_fit() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": ["s1", "s2", "s3", "s4"]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            // three workers, then the main agent's check, then the fourth worker
+            3 | 5 | 7 | 10 => sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            9 => sse(&[content("They fit."), done("stop")]),
+            _ => sse(&[content(&format!("step answer {}", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 11, "{}", out);
+    let m = msgs(&got[8]);
+    let last = m.last().unwrap().get("content").and_then(|c| c.as_str()).unwrap();
+    assert!(last.starts_with("[Fission check") && !system_of(&got[8]).contains("working as a worker"), "{}", last);
+    // the fourth step is a worker again, and its task lists the three before it
+    assert!(got[9].contains("Your step, 4 of 4: s4") && got[9].contains("Step 3/4 Completed: s3"), "{}", got[9]);
+    assert!(out.contains("the main agent checks that the parts fit"), "{}", out);
+}
