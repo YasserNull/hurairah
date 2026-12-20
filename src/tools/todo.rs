@@ -142,7 +142,7 @@ pub fn close(items: &mut [Item], text: &str) -> bool {
 // the message that gives the model one step (i counts from 0)
 pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part (its one unit of code, not the next ones): a new file with the write tool, and a file that exists changed with the edit tool, only in the lines that need it. Where a line is there for a reason the code does not show (a version, a system, a compiler, a bug it works around, a fact you found by testing, something that must not change), put a short comment with that reason above it. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works) and fix the part until the check passes, reading its output and logs (add logs where it fails, take them out once it passes). When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. Do not start the next step: it comes after this one.",
+        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part (its one unit of code, not the next ones): a new file with the write tool, and a file that exists changed with the edit tool, only in the lines that need it. Where a line is there for a reason the code does not show (a version, a system, a compiler, a bug it works around, a fact you found by testing, something that must not change), put a short comment with that reason above it. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works) and fix the part until the check passes; when the project has a way to build it (a build file, or a build command in AGENTS.md), the check builds the project, so a call or a name that does not exist fails here and not later, reading its output and logs (add logs where it fails, take them out once it passes). When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. Do not start the next step: it comes after this one.",
         i + 1,
         total,
         text
@@ -168,7 +168,7 @@ pub fn plan_prompt() -> String {
 
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works. Read its output and logs; if it fails, add logs where it fails, run it again, fix the part (with the edit tool, only the lines that need it), take out the logs you added, and run the check again until it passes. Then mark the step done with the to-do tool.",
+        "Step {} of {} ({}) ran no check. Run its check now with the command tool: a test for this part, a build or a run that shows it works (when the project has a way to build it, a build file or a build command in AGENTS.md, build it). Read its output and logs; if it fails, add logs where it fails, run it again, fix the part (with the edit tool, only the lines that need it), take out the logs you added, and run the check again until it passes. Then mark the step done with the to-do tool.",
         i + 1,
         total,
         text
@@ -210,5 +210,15 @@ mod guard_tests {
         assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false, false]);
         assert_eq!(re, vec!["b", "e"]);
         assert!(reopened_note(&re).contains("b; e") && reopened_note(&re).contains("its own turn"));
+    }
+}
+
+#[cfg(test)]
+mod build_check_tests {
+    #[test]
+    fn a_step_check_builds_the_project_when_it_can() {
+        let p = super::step_prompt(0, 2, "unit");
+        assert!(p.contains("when the project has a way to build it") && p.contains("fails here and not later"));
+        assert!(super::check_prompt(0, 2, "unit").contains("build it"));
     }
 }
