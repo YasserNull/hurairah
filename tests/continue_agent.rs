@@ -75,6 +75,11 @@ fn done(why: &str) -> String {
 
 // runs hurairah with these lines on stdin; gives what it printed
 fn run_in(port: u16, lines: &str, tag: &str) -> (String, std::path::PathBuf) {
+    run_with(port, lines, tag, &[])
+}
+
+// the same, with files put in hurairah's home first (a saved chat)
+fn run_with(port: u16, lines: &str, tag: &str, files: &[(&str, String)]) -> (String, std::path::PathBuf) {
     let home = std::env::temp_dir().join(format!("hurairah-cont-{}-{}-{}", std::process::id(), port, tag));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
@@ -85,6 +90,11 @@ fn run_in(port: u16, lines: &str, tag: &str) -> (String, std::path::PathBuf) {
         let _ = std::fs::create_dir_all(h);
         if !h.join("settings").exists() {
             let _ = std::fs::write(h.join("settings"), "advisor off\napproval off\nfission off\n");
+        }
+        for (name, text) in files {
+            let f = h.join(name);
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            std::fs::write(f, text).unwrap();
         }
     }
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
@@ -267,5 +277,37 @@ fn auto_waits_for_the_server_and_asks_again() {
     assert_eq!(got.len(), 2, "{:?}", got);
     // nothing was written: the request goes again as it was
     assert!(json_of(&got[1]).get("strata_resume").is_none(), "{}", got[1]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn resume_goes_on_with_an_answer_that_was_cut_off() {
+    // hurairah itself stopped while an answer was written: the chat keeps it as pending, and /resume asks to go on
+    let req = r#"{"model":"m","messages":[{"role":"system","content":"s"},{"role":"user","content":"say hello"}],"stream":true,"strata_resume_dir":"/x/.hurairah/resume"}"#;
+    let chat = format!(
+        r#"{{"title":"say hello","model":"m","created":1,"updated":2,"messages":[{{"role":"system","content":"s"}},{{"role":"user","content":"say hello"}}],"pending":{{"think":"Thinking.","content":"Hello, wor","resume_id":"req0009","req":{}}}}}"#,
+        req
+    );
+    let (port, got) = server(Box::new(|path, _body, _n| {
+        if let Some(r) = strata(path) {
+            return r;
+        }
+        sse(&[reasoning("Thinking."), content("Hello, wor"), content("ld!"), done("stop")])
+    }));
+    let (out, home) = run_with(port, "/resume\n/resume 1\n\n", "resume", &[("sessions/20261220-1200.json", chat)]);
+    assert!(out.contains("its last answer was cut off"), "{}", out);
+    assert!(out.contains("this answer was cut off while it was written"), "{}", out);
+    assert!(out.contains("Continue from where it stopped?"), "{}", out);
+    assert!(out.contains("ld!"), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 1, "{:?}", got);
+    // the request it was sent with, again, with what was written
+    let b = json_of(&got[0]);
+    assert_eq!(b.get("strata_resume").and_then(|r| r.get("id")).and_then(|x| x.as_str()), Some("req0009"));
+    assert_eq!(b.get("strata_resume").and_then(|r| r.get("content")).and_then(|x| x.as_str()), Some("Hello, wor"));
+    assert_eq!(b.get("strata_resume_dir").and_then(|x| x.as_str()), Some("/x/.hurairah/resume"));
+    let chats = hurairah::session::list(&home.join("sessions"));
+    assert_eq!(chats[0].pending, None);
+    assert_eq!(chats[0].messages.last().and_then(|m| m.get("content")).and_then(|x| x.as_str()), Some("Hello, world!"));
     let _ = std::fs::remove_dir_all(&home);
 }

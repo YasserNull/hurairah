@@ -1730,7 +1730,7 @@ impl Repl {
         api::erase_cache(&self.ep).is_ok()
     }
 
-    fn resume(&mut self, arg: Option<String>) {
+    fn resume(&mut self, arg: Option<String>, tx: &Sender<Ev>) -> Step {
         let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
         let now = now_secs();
         let cols = self.cols.max(20);
@@ -1739,15 +1739,16 @@ impl Repl {
             None => {
                 if list.is_empty() {
                     out(&format!("{}no saved chats yet ({}){}\n", d, session::root().display(), r));
-                    return;
+                    return Step::Idle;
                 }
                 for (i, c) in list.iter().enumerate() {
                     let n = c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).count();
-                    let line = format!("{:>3}. {} · {} messages · {}", i + 1, c.title, n, session::ago(c.updated, now));
+                    let cut_off = if c.pending.is_some() { " · its last answer was cut off" } else { "" };
+                    let line = format!("{:>3}. {} · {} messages · {}{}", i + 1, c.title, n, session::ago(c.updated, now), cut_off);
                     out(&format!("{}{}{}\n", d, cut(&line, cols - 1), r));
                 }
                 out(&format!("{}/resume N opens one; research has its own list: /research list{}\n", d, r));
-                return;
+                return Step::Idle;
             }
             Some(a) => a,
         };
@@ -1755,7 +1756,7 @@ impl Repl {
             Ok(n) if n >= 1 && n <= list.len() => list[n - 1].clone(),
             _ => {
                 out(&format!("{}there is no saved chat {} (/resume lists {}){}\n", d, arg, list.len(), r));
-                return;
+                return Step::Idle;
             }
         };
         // the saved turns under today's system prompt, with the project part the chat started with
@@ -1785,6 +1786,22 @@ impl Repl {
         out("\n");
         out(&replay(&self.messages, !self.sw.raw, self.tty, self.show_thinking, cols));
         out("\n");
+        // the chat's last answer was cut off (the server or hurairah stopped while it was written): what it had is
+        // shown, and it can go on from there with the request it was sent with
+        let Some(p) = c.pending.clone() else { return Step::Idle };
+        self.pending = Some(p.clone());
+        if !p.think.is_empty() && self.show_thinking {
+            out(&format!("{}{}{}\n\n", d, p.think.trim_end(), r));
+        }
+        if !p.content.is_empty() {
+            out(&format!("{}\n", p.content.trim_end()));
+        }
+        out(&format!("{}· this answer was cut off while it was written{}\n", d, r));
+        let cut = Cut { think: p.think, content: p.content, resume_id: p.resume_id, req: p.req, why: String::new(), live: None };
+        if !self.sw.cont.on() {
+            return self.give_up(Box::new(cut), tx);
+        }
+        self.ask_continue(Box::new(cut), tx)
     }
 
     // escape codes only on a terminal; piped output stays plain text
@@ -2218,6 +2235,8 @@ impl Repl {
                                             screen = Screen::default();
                                             screen.draw(&ed, &[]);
                                         }
+                                        // /resume of a chat whose answer was cut off: a question, nothing held
+                                        s @ Step::ContinueAsk(_) => busy = s,
                                         s => {
                                             busy = s;
                                             self.started();
@@ -2498,7 +2517,7 @@ impl Repl {
                 let cleared = if self.erase_server_cache() { " · the server's prompt cache is cleared" } else { "" };
                 out(&format!("{}new chat (the last one is in /resume){}{}\n\n", d, cleared, r));
             }
-            Command::Resume(arg) => self.resume(arg),
+            Command::Resume(arg) => return self.resume(arg, _tx),
             Command::AutoScroll(on) => {
                 self.auto_scroll = on.unwrap_or(!self.auto_scroll);
                 let what = if self.auto_scroll { "on: new text shows as it comes" } else { "off: answers and research show at the end, or when you press a key" };
