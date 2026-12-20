@@ -74,9 +74,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
   does not know something; then the next step comes. A step whose turn ran no command is asked once to run its
   check (`· step 2/5: no check ran, asking for it`; only with `/command` on, and `/command auto` runs them without
-  asking). A step it did not mark done is done once its turn is over. The turn that writes the list only plans: a
-  command after the list is not run (`command · not run: this turn only plans`), so no code is written before
-  step 1. A step is marked done only in its own turn: other steps a turn marks done stay open
+  asking). A step it did not mark done is done once its turn is over. The turn that writes the list only plans: once
+  the list is saved, the planning answer finishes in text with no tools offered (a call it writes anyway is not run:
+  `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
+  written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. The programmer expert always comes with the planner. Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.

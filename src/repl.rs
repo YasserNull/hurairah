@@ -3226,11 +3226,17 @@ impl Repl {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
             tools::tail_note(&mut messages, &tools::limit_note(self.sw.calls));
         }
+        // /steps: the plan was saved: the planning answer ends in text, with no tools offered, and the steps
+        // follow (a model that kept its tools wrote the list again and tried code until its repeats ended it)
+        let closing = self.plan_closing();
+        if closing {
+            tools::tail_note(&mut messages, todo::PLAN_CLOSE);
+        }
         // past the limit of calls for one message, no tools: the model answers with what it has. A /fission worker
         // keeps its tools (they are part of the prefix every worker shares); the note says no tool runs again.
         let defs = match worker_defs {
             Some(d) => d,
-            None if self.mode == Mode::Native && self.turn_calls < self.sw.calls => tools::defs(&self.sw),
+            None if self.mode == Mode::Native && self.turn_calls < self.sw.calls && !closing => tools::defs(&self.sw),
             None => Json::Arr(vec![]),
         };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
@@ -3569,6 +3575,19 @@ impl Repl {
                     self.end_jobs();
                     return Step::Idle;
                 }
+                if self.plan_closing() {
+                    // the planning answer's last part still called tools: they are not run, the steps take the work
+                    out(&format!("{}· the plan is saved: the calls in this answer wait for their steps{}\n", dim, r));
+                    let text = a.content.trim().to_string();
+                    self.messages.push(with_reasoning(msg("assistant", if text.is_empty() { "(the plan is saved)" } else { &text }), &a.think, &text));
+                    self.save();
+                    if let Some(s) = self.next_step(tx) {
+                        return s;
+                    }
+                    self.plan_only = false;
+                    self.end_jobs();
+                    return Step::Idle;
+                }
                 if self.capped {
                     // the model was told that no tool runs again for this message and still called one: a refusal
                     // would bring the same call back (the same context gives the same call), so the message ends
@@ -3683,6 +3702,11 @@ impl Repl {
             None => 0,
         };
         self.start_next(n, tx)
+    }
+
+    // /steps: the plan was saved outside a step and no step runs yet: the planning answer is closing
+    fn plan_closing(&self) -> bool {
+        self.plan_only && self.drive.is_none() && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
     }
 
     // /steps: the planner was brought in for this request but the answer ended with no to-do list (a model can
@@ -4277,7 +4301,7 @@ impl Repl {
                         // each its own turn (a model can go on writing everything at once after its list)
                         if self.drive.is_none() && self.sw.steps && self.sw.todo {
                             self.plan_only = true;
-                            res.push_str(&format!("\n{}", todo::PLAN_ONLY));
+                            res.push_str(&format!("\n{}", todo::PLAN_SAVED));
                         }
                         self.add_result(&call, &res);
                     }
@@ -4287,8 +4311,8 @@ impl Repl {
                     }
                 },
                 "edit" | "write" if self.plan_only && self.drive.is_none() => {
-                    self.tool_line(&format!("{} · not run: this turn only plans, the steps come next", name));
-                    self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
+                    self.tool_line(&format!("{} · not run now: the plan is saved, this goes in its step", name));
+                    self.add_result(&call, todo::PLAN_ONLY);
                 }
                 "edit" | "write" => {
                     // a change that cannot be made asks nothing: the model gets the reason back
@@ -4315,8 +4339,8 @@ impl Repl {
                     self.file_tool(&call);
                 }
                 "command" if self.plan_only && self.drive.is_none() => {
-                    self.tool_line("command · not run: this turn only plans, the steps come next");
-                    self.add_result(&call, &format!("not run: {}", todo::PLAN_ONLY));
+                    self.tool_line("command · not run now: the plan is saved, this goes in its step");
+                    self.add_result(&call, todo::PLAN_ONLY);
                 }
                 "command" => {
                     let cmd = match call.arg("cmd") {

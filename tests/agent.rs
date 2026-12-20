@@ -799,8 +799,9 @@ fn the_programmer_alone_brings_the_planner() {
     assert!(got[1].contains("planner on this request") && got[1].contains("The programmer expert's instructions"), "the planner's text is in the result");
 }
 
-// After its to-do list, outside a step, the model goes on to write the code in the same turn (seen on a real
-// model): the command is not run, the turn ends with the plan, and the steps then go one at a time.
+// After its to-do list, outside a step, the model goes on to write the code (seen on a real model: it wrote the
+// list again and tried the same file over and over until its repeats ended the message). The planning answer's
+// last request offers no tools; a call in it is not run, and the steps start at once.
 #[test]
 fn the_turn_that_writes_the_list_only_plans() {
     let (port, got) = server(Box::new(|path, _body, n| {
@@ -810,18 +811,23 @@ fn the_turn_that_writes_the_list_only_plans() {
         match n {
             1 => sse(&[todo_call("t1", r#"[{"text": "unit one"}, {"text": "unit two"}]"#), done("tool_calls")]),
             2 => sse(&[command_call(2, "echo writing everything > all.txt"), done("tool_calls")]),
-            3 => sse(&[content("The plan."), done("stop")]),
-            4 => sse(&[command_call(4, "echo unit one"), done("tool_calls")]),
-            _ => sse(&[content("Did the step."), done("stop")]),
+            3 => sse(&[command_call(3, "echo unit one"), done("tool_calls")]),
+            4 => sse(&[content("Did step one."), done("stop")]),
+            n => sse(&[content(&format!("Did turn {}.", n)), done("stop")]),
         }
     }));
     let out = run(port, "/command auto\nmake the thing\n");
-    assert!(out.contains("command · not run: this turn only plans"), "{}", out);
+    assert!(out.contains("· the plan is saved: the calls in this answer wait for their steps"), "{}", out);
     assert!(out.contains("· step 1/2: unit one") && out.contains("· step 2/2: unit two"), "{}", out);
+    assert!(!out.contains("repeat caught · tool call"), "{}", out);
     let got = got.lock().unwrap();
-    assert!(got[1].contains("this turn only plans: write no code"), "the list's result tells the model");
-    // in the step, the command runs (its output goes back to the model)
-    assert!(got.iter().skip(4).any(|b| b.contains("unit one\\n") && b.contains("exit code 0")), "the step's command ran");
+    assert!(got[0].contains(r#""tools":[{"#), "the first request has tools");
+    // the planning answer's last request: no tools, and a note that says why
+    assert!(got[1].contains("Finish this planning answer now in text only") && !got[1].contains(r#""tools":[{"#), "{}", &got[1][got[1].len().saturating_sub(600)..]);
+    assert!(got[1].contains("finish this planning answer in text"), "the list's result says so too");
+    // the call it wrote anyway was not run, and the step has its tools and runs its own command
+    assert!(!got[2].contains("all.txt") && got[2].contains("Step 1 of 2") && got[2].contains(r#""tools":[{"#), "{}", got[2]);
+    assert!(got[3].contains("unit one\\n") && got[3].contains("exit code 0"), "the step's command ran");
 }
 
 // In step 1's turn the model marks every step done at once (seen on a real model): the others stay open and

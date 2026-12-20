@@ -109,7 +109,13 @@ pub fn result(items: &[Item]) -> String {
 // ---- /steps: the steps one at a time ----
 
 // what the model is told once its list is written outside a step, and when it runs a command after that
-pub const PLAN_ONLY: &str = "The to-do list is written, so this turn only plans: write no code and run no command now. End your answer with the plan; each step then comes to you as a turn of its own, where its one unit is written, checked and reviewed.";
+pub const PLAN_ONLY: &str = "Not run now: the plan is saved, so this planning answer only finishes in text, and each step comes to you as a turn of its own. Do this in its step.";
+
+// the note at the end of the planning answer's last request (no tools are offered there)
+pub const PLAN_CLOSE: &str = "The plan is saved in the to-do list. Finish this planning answer now in text only, in a few lines: no tool runs in it (none is offered), and no code is written here. Step 1 then comes to you as a turn of its own, with your tools.";
+
+// added to the result of the to-do call that saves the plan outside a step: the turn ends after this answer's calls
+pub const PLAN_SAVED: &str = "The plan is saved: finish this planning answer in text, and step 1 comes to you next as a turn of its own.";
 
 // the most turns one request's steps take (a list the model keeps growing stops here)
 pub const MAX_STEPS: usize = 40;
