@@ -162,7 +162,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         ),
         "todo" => (
             "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
-            vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false}]")],
+            vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false, \"context\": \"what it needs from earlier steps (optional)\"}]")],
         ),
         "expert" => (
             "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
@@ -242,7 +242,11 @@ pub fn defs(sw: &Switches) -> Json {
             if t == "array" {
                 let item = Json::obj(vec![
                     ("type", Json::str("object")),
-                    ("properties", Json::obj(vec![("text", Json::obj(vec![("type", Json::str("string"))])), ("done", Json::obj(vec![("type", Json::str("boolean"))]))])),
+                    ("properties", Json::obj(vec![
+                        ("text", Json::obj(vec![("type", Json::str("string"))])),
+                        ("done", Json::obj(vec![("type", Json::str("boolean"))])),
+                        ("context", Json::obj(vec![("type", Json::str("string")), ("description", Json::str("optional: what this step needs from the steps before it (file paths, function names and signatures, data formats)"))])),
+                    ])),
                     ("required", Json::Arr(vec![Json::str("text")])),
                 ]);
                 p.push(("items", item));

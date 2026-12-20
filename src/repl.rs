@@ -3980,6 +3980,7 @@ impl Repl {
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
                     Ok(items) => {
+                        let items = todo::keep_context(&self.todo, items);
                         // /steps: a step is marked done only in its own turn; the others it marked go back to open
                         let (items, reopened) = if self.sw.steps && self.sw.todo {
                             let driving = self.drive.as_ref().map(|d| (self.todo.iter().position(|t| t.text == d.text).unwrap_or(usize::MAX), d.text.clone()));
@@ -4502,7 +4503,7 @@ impl Repl {
     fn fix_fallback(&mut self) {
         let Some((cmd, groups)) = self.fix_planning.take() else { return };
         let open: Vec<&str> = self.todo.iter().filter(|t| !t.done).map(|t| t.text.as_str()).collect();
-        let items: Vec<todo::Item> = tools::errors::missing(&groups, &open).iter().map(|g| todo::Item { text: tools::errors::step_text(g, &cmd), done: false }).collect();
+        let items: Vec<todo::Item> = tools::errors::missing(&groups, &open).iter().map(|g| todo::Item { text: tools::errors::step_text(g, &cmd), ..todo::Item::default() }).collect();
         if items.is_empty() {
             return;
         }

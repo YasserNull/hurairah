@@ -3,26 +3,31 @@
 
 use crate::json::Json;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Item {
     pub text: String,
     pub done: bool,
+    // what the step needs from the steps before it (file paths, names and signatures, data formats); "" when none.
+    // /fission gives it to the worker that does the step, which sees nothing of the earlier steps' turns.
+    pub context: String,
 }
 
-// the list from the call's arguments: {"items": [{"text": ..., "done": ...}]}; plain strings count as open steps
+// the list from the call's arguments: {"items": [{"text": ..., "done": ..., "context": ...}]}; plain strings count
+// as open steps
 pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
     let list = args.get("items").and_then(|v| v.as_arr()).ok_or("todo needs \"items\": a list of {\"text\", \"done\"}")?;
     let mut v = Vec::new();
     for it in list {
-        let (text, done) = match it {
-            Json::Str(s) => (s.clone(), false),
+        let (text, done, context) = match it {
+            Json::Str(s) => (s.clone(), false, String::new()),
             _ => (
                 it.get("text").or_else(|| it.get("step")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
                 matches!(it.get("done"), Some(Json::Bool(true))),
+                it.get("context").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
             ),
         };
         if !text.trim().is_empty() {
-            v.push(Item { text: text.trim().to_string(), done });
+            v.push(Item { text: text.trim().to_string(), done, context });
         }
     }
     if v.is_empty() {
@@ -51,6 +56,18 @@ pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>) -> (V
     (v, reopened)
 }
 
+// A list given again without a step's context (to mark one done, say) keeps the context the step had: the same
+// text, and none given now.
+pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
+    let mut v = new;
+    for it in v.iter_mut().filter(|i| i.context.is_empty()) {
+        if let Some(o) = old.iter().find(|o| o.text == it.text && !o.context.is_empty()) {
+            it.context = o.context.clone();
+        }
+    }
+    v
+}
+
 // what the model is told about the steps guard() kept open
 pub fn reopened_note(reopened: &[String]) -> String {
     format!(
@@ -66,8 +83,21 @@ pub fn lines(items: &[Item]) -> Vec<String> {
     for (k, i) in items.iter().enumerate() {
         let mark = if i.done { "✓" } else if Some(k) == current { "✱" } else { "○" };
         v.push(format!("  {} {}", mark, i.text));
+        if !i.done && !i.context.is_empty() {
+            v.push(format!("      needs: {}", cut(&i.context, 100)));
+        }
     }
     v
+}
+
+// at most n characters, with ... when cut (on one line)
+fn cut(s: &str, n: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= n {
+        one
+    } else {
+        format!("{}...", one.chars().take(n).collect::<String>())
+    }
 }
 
 // what the model gets back
@@ -153,7 +183,7 @@ mod guard_tests {
     use super::*;
 
     fn it(t: &str, d: bool) -> Item {
-        Item { text: t.into(), done: d }
+        Item { text: t.into(), done: d, ..Item::default() }
     }
 
     #[test]

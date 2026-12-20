@@ -153,7 +153,7 @@ fn the_fallback_searches_the_question_then_answers() {
 #[test]
 fn steps_one_at_a_time() {
     use hurairah::tools::todo::{close, next_open, step_prompt, Item};
-    let mut v = vec![Item { text: "a".into(), done: true }, Item { text: "b".into(), done: false }, Item { text: "c".into(), done: false }];
+    let mut v = vec![Item { text: "a".into(), done: true, ..Item::default() }, Item { text: "b".into(), ..Item::default() }, Item { text: "c".into(), ..Item::default() }];
     assert_eq!(next_open(&v), Some(1));
     assert!(close(&mut v, "b"));
     assert!(!close(&mut v, "b")); // done already
@@ -165,4 +165,24 @@ fn steps_one_at_a_time() {
     assert!(p.starts_with("Step 2 of 3 on the to-do list: b\nDo this step only."), "{}", p);
     // one unit at a time, and a line with a reason the code does not show gets a comment saying it
     assert!(p.contains("its one unit of code") && p.contains("short comment with that reason"), "{}", p);
+}
+
+#[test]
+fn a_step_keeps_its_context() {
+    use hurairah::tools::todo::{keep_context, lines, parse, Item};
+    // the context is read with each step; a plain string or a step without one has none
+    let v = parse(&json::parse(r#"{"items": [{"text": "a", "context": " src/a.rs: fn a() -> u8 "}, {"text": "b"}, "c"]}"#).unwrap()).unwrap();
+    assert_eq!(v[0].context, "src/a.rs: fn a() -> u8");
+    assert_eq!(v[1].context, "");
+    assert_eq!(v[2].context, "");
+    // shown under an open step, not under a done one
+    let l = lines(&v);
+    assert!(l.iter().any(|x| x.contains("needs: src/a.rs: fn a() -> u8")), "{:?}", l);
+    let done = vec![Item { text: "a".into(), done: true, context: "x".into() }];
+    assert!(!lines(&done).iter().any(|x| x.contains("needs:")));
+    // the list given again without it keeps the context the step had; a new context wins
+    let again = parse(&json::parse(r#"{"items": [{"text": "a", "done": true}, {"text": "b", "context": "new"}]}"#).unwrap()).unwrap();
+    let old = vec![Item { text: "a".into(), context: "ctx a".into(), ..Item::default() }, Item { text: "b".into(), context: "old".into(), ..Item::default() }];
+    let k = keep_context(&old, again);
+    assert_eq!((k[0].context.as_str(), k[1].context.as_str()), ("ctx a", "new"));
 }
