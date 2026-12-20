@@ -67,7 +67,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
-  passes. Once per request, after its steps; it needs `/command` on and a project index.
+  passes. Once per request, after its steps; it needs `/command` on and a project index. What the testing turn
+  changes is read by the code reviewer like any other part.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
@@ -95,6 +96,20 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   line that is there for a reason the code does not show (a version, a system, a compiler, a bug it works around)
   gets a short comment saying it. The request's summary line counts the reviews (`3 reviews (2 findings to fix, 1
   open)`).
+  A build or a test that fails outside a step (a turn of its own, the testing turn, a review's fix turn) is not
+  fixed there: the turn ends (calls after it are not run), the errors in its output (file, line, message: the
+  usual compiler and test-runner forms) go to the planner (`· cargo build failed with 2 errors (src/a.rs:12, ...):
+  the planner makes them fix steps`), and it adds one fix step per error, or per group of errors in the same
+  function, to the to-do list. A group it leaves out gets a step made from its errors. Each fix step gets only the
+  lines around its errors (20 above and below, and the function's first line), changes them with the edit tool,
+  runs the same command again as its check and is reviewed like any other step. Inside a step, a failing check is
+  fixed by that step. At most 3 failures per request become fix steps; it needs `/steps` and `/todo` on.
+- `/edit-only on|off`: on by default. A file that exists and has text is changed with the `edit` tool, only in the
+  lines that need it: the `write` tool refuses it, a command that would write a whole code file over it (`>`,
+  `tee`, `cp`, `mv`, `dd of=`) is not run (`· Did not run ... · it writes src/a.rs again whole: use edit`), and an
+  edit that changes more than half of a file over 40 lines, alone or with the step's earlier edits to it, is
+  refused and the model is pointed to smaller edits. `>>`, logs, notes and files outside the folder are not
+  checked; files the request started with `write` are not counted. Off, files may be written again whole.
   All are on by default and kept between runs in `~/.hurairah/settings`. See Tools below.
 - `/approval on|off`: auto approval, off by default. On, nothing asks for a yes: the model's commands, `/init`'s
   build checks and a topic's test programs run without asking, and a topic that found nothing new for 3 rounds goes on
@@ -157,7 +172,7 @@ Without a terminal it reads one prompt or command per line: `printf 'hello\n' | 
 
 ## Tools
 
-The model has four tools and calls them itself when a request needs them; you do not have to name them.
+The model has its tools and calls them itself when a request needs them; you do not have to name them.
 `what is the newest rust version?` searches, `run ls -la` runs the command, and one message can ask for several:
 `run time --help, then search what time does and compare`.
 
@@ -189,6 +204,15 @@ then the call is drawn the same way.
   `a`; Always is for the rest of the chat); `/command auto` or `/approval on` stops asking,
   `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the
   question, so a command only runs with `/command auto`.
+- `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
+  the file exactly once; 0 or several matches is an error that says how many and at which lines) or `start`,
+  `end` and `new` (those lines, from 1, become the new lines; `end` = `start` - 1 puts lines in, an empty `new`
+  takes them out). The model gets back a short diff and the new lines around the change with their numbers
+  (`· Edited src/a.rs · lines 12-14 → 3 lines`). Paths stay inside the folder. Asked about like a command (the
+  diff shows first); `/command auto` or `/approval on` does not ask.
+- `write` (with `/command` on): writes a new or empty file, in parts of about 150 lines (the next parts with
+  `append`, which adds only to a file this request started). A file that exists is refused with `/edit-only` on.
+  Asked about like a command.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.
 - `todo`: the model's own to-do list for a request with several steps, printed as it changes.
 - `/raw on|off`: off by default, the answer is drawn as markdown in the terminal: ``` fences as a box on a grey
