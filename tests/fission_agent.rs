@@ -441,7 +441,7 @@ fn a_worker_the_server_failed_goes_to_the_main_agent_with_what_the_server_said()
 }
 
 #[test]
-fn a_git_commit_is_not_a_check_and_a_step_does_not_commit_unasked() {
+fn a_git_commit_is_not_a_check_and_a_step_does_not_throw_work_away_unasked() {
     // a real run: step 1's worker ran `git add && git commit` and the report called that its check (exit 0)
     let (port, got) = server(Box::new(|path, _body, n| {
         if let Some(r) = base(path) {
@@ -450,17 +450,19 @@ fn a_git_commit_is_not_a_check_and_a_step_does_not_commit_unasked() {
         match n {
             1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
             2 => sse(&[content("Planned."), done("stop")]),
-            3 => sse(&[call("c1", "command", r#"{"cmd": "echo one > a.txt && git add a.txt && git commit -m step"}"#), done("tool_calls")]),
-            4 => sse(&[content("Committed, step done."), done("stop")]),
+            // a commit runs (the programmer's rule) but is no check; a reset is refused
+            3 => sse(&[call("c1", "command", r#"{"cmd": "git init -q . && echo one > a.txt && git add a.txt && git -c user.email=t@t -c user.name=t commit -qm step"}"#), done("tool_calls")]),
+            4 => sse(&[call("c2", "command", r#"{"cmd": "git reset --hard"}"#), done("tool_calls")]),
+            5 => sse(&[content("Committed, step done."), done("stop")]),
             _ => sse(&[content("ok"), done("stop")]),
         }
     }));
     let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
     let got = got.lock().unwrap();
-    assert!(out.contains("git commit in a step: not asked for"), "{}", out);
-    assert!(got[3].contains("not run: git commit changes the repository"), "{}", got[3]);
+    assert!(out.contains("git reset in a step: not asked for"), "{}", out);
+    assert!(got[4].contains("not run: git reset throws work away"), "{}", got[4]);
     // no check ran: the step did not end well, and the main agent decides
     assert!(out.contains("Step 1/1 Failed (no check ran)"), "{}", out);
     // the worker is told not to commit
-    assert!(got[2].contains("you do not commit or change git's state"), "{}", got[2]);
+    assert!(got[2].contains("you do not push or throw work away with git"), "{}", got[2]);
 }

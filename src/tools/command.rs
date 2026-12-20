@@ -298,9 +298,10 @@ pub fn is_check(cmd: &str) -> bool {
     })
 }
 
-// the git sub-commands that change the repository's history or its working state: a step's turn does not run them
-// unless the user's request speaks of git (a worker committed its step on its own)
-const GIT_CHANGES: &[&str] = &["commit", "push", "reset", "rebase", "checkout", "switch", "stash", "merge", "revert", "restore", "clean", "tag", "cherry-pick", "am", "branch"];
+// the git sub-commands that throw work away, move off it or send it out: a step's turn does not run them unless the
+// user's request speaks of git. A commit is not one of them: the programmer's rules commit each change on its own
+// (it is still never a step's check)
+const GIT_CHANGES: &[&str] = &["push", "reset", "rebase", "checkout", "switch", "stash", "merge", "revert", "restore", "clean", "cherry-pick", "am"];
 
 // the first such git sub-command in the command, if any (`git status`, `git diff`, `git log` only look)
 pub fn git_change(cmd: &str) -> Option<String> {
@@ -338,7 +339,9 @@ mod check_tests {
 
     #[test]
     fn git_that_changes_the_repository() {
-        assert_eq!(git_change("cd /p && git add x && git commit -m s").as_deref(), Some("git commit"));
+        // a commit is the programmer's rule (each change on its own); throwing work away or pushing is not a step's
+        assert_eq!(git_change("cd /p && git add x && git commit -m s"), None);
+        assert_eq!(git_change("git checkout -- a.c").as_deref(), Some("git checkout"));
         assert_eq!(git_change("git -C /p push").as_deref(), Some("git push"));
         assert_eq!(git_change("git status && git diff"), None);
         assert_eq!(git_change("ls"), None);
