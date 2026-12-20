@@ -259,6 +259,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/code-reviewer", "each part of code written is reviewed (bugs, logic, useless code, a better algorithm) and fixed", true));
     all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
+    all.push(item("/continue", "the server stopped while answering: ask to go on from where it stopped, auto, or off", true));
     all.push(item("/stall", "seconds a silent server may take before an answer is stopped (/stall N, 0: never)", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
@@ -312,6 +313,13 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
                 "auto approval is off: commands ask first; enter turns it on".into()
             })
         }
+        "/continue" => {
+            return Some(match sw.cont {
+                CommandMode::Off => "off: an answer the server stopped in fails; /continue ask asks to go on".into(),
+                CommandMode::Ask => "ask: when the server stops while answering, asks to go on from where it stopped".into(),
+                CommandMode::Auto => "auto: when the server stops while answering, goes on from where it stopped".into(),
+            })
+        }
         "/command" => {
             return Some(match sw.command {
                 CommandMode::Off => "running commands is off, enter turns it on (asks before each)".into(),
@@ -345,6 +353,7 @@ pub enum Command {
     Notes(Option<bool>),      // None: toggle
     Search(Option<bool>),     // None: toggle
     Cmd(Option<CommandMode>), // None: toggle between off and ask
+    Continue(Option<CommandMode>), // None: say what it does now
     Approval(Option<bool>),   // None: toggle
     Todo(Option<bool>),       // None: toggle
     Jasosa(Option<bool>),     // None: toggle
@@ -413,6 +422,13 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Cmd(None),
             Some(a) => match CommandMode::named(a) {
                 Some(m) => Command::Cmd(Some(m)),
+                None => Command::Unknown(line.to_string()),
+            },
+        },
+        "/continue" => match arg.as_deref() {
+            None => Command::Continue(None),
+            Some(a) => match CommandMode::named(a) {
+                Some(m) => Command::Continue(Some(m)),
                 None => Command::Unknown(line.to_string()),
             },
         },
@@ -2424,6 +2440,18 @@ impl Repl {
                 };
                 out(&format!("{}running commands {}{}\n", d, what, r));
                 self.save_switches();
+            }
+            Command::Continue(m) => {
+                if let Some(m) = m {
+                    self.sw.cont = m;
+                    self.save_switches();
+                }
+                let what = match self.sw.cont {
+                    CommandMode::Off => "off: an answer the server stopped in is only said to have failed",
+                    CommandMode::Ask => "ask: when the server stops while answering, you are asked whether to go on from where it stopped",
+                    CommandMode::Auto => "auto: when the server stops while answering, the answer goes on from where it stopped once the server is back",
+                };
+                out(&format!("{}continue {}{}\n", d, what, r));
             }
             Command::Raw(on) => {
                 self.sw.raw = on.unwrap_or(!self.sw.raw);
