@@ -792,6 +792,7 @@ enum Ev {
     AdviseSkills(Box<AdvisePending>, Result<(), String>), // /advisor: the skills expert's picks are in the pending
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
     ReviewEnd(Result<String, String>), // /code-reviewer: the reviewer's answer on the part just written
+    ServerBack(bool),                  // /continue: the server answers again (false: the wait was stopped or ran out)
 }
 
 // @learn running on its own thread
@@ -1217,6 +1218,7 @@ struct Answer {
     stalled: Option<u64>,               // the answer was stopped after this many seconds with nothing from the server
     resume_id: Option<String>,          // BadPolyStrata: this request's id in its resume store (strata_resume_id)
     kept_at: Instant,                   // what was written was last saved with the chat (keep_pending)
+    echo: Option<Echo>,                 // /continue: the text on screen, which the server sends again first
 }
 
 // how often an answer being written is saved with the chat, so it can go on after a stop (hurairah's or the server's)
@@ -1240,10 +1242,77 @@ pub fn live_line(secs: f64, any_output: bool, hidden_thinking: bool, think_chunk
     })
 }
 
+// the live line while an answer that goes on is read back by the server (/continue): what it reads, if it says
+pub fn echo_live_line(secs: f64, progress: Option<(u64, u64, u64)>) -> String {
+    match progress {
+        Some((done, total, cache)) if total > cache => {
+            let (d, t) = (done.saturating_sub(cache), total - cache);
+            format!("· going on from where it stopped · reading {}/{} tokens · {:.1}s", d.min(t), t, secs)
+        }
+        _ => format!("· going on from where it stopped · {:.1}s", secs),
+    }
+}
+
 // the live line while a tool call written as text is held until it is whole: how much and how fast
 pub fn call_live_line(pieces: u64, secs: f64) -> String {
     let rate = rate(pieces, secs).map(|r| format!(" · {}", speed(r))).unwrap_or_default();
     format!("· writing a tool call · ~{} tokens{} · {:.1}s", pieces, rate, secs)
+}
+
+// An answer that goes on after the server stopped (/continue) comes with the text already written sent again first:
+// the server reads it back into the conversation. Echo holds what is on screen, so the pieces that match it are
+// taken in without being drawn again, and only what is new shows. Leading spaces aside, since the server trims them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Echo {
+    think: String,   // the thinking on screen
+    content: String, // the text on screen
+    got_t: String,   // the thinking sent again so far
+    got_c: String,   // the text sent again so far
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Take {
+    Seen,        // all of the piece is on screen already
+    New(String), // the piece goes past what is on screen: this is its new end (the echo is over)
+    Differs,     // the server's text is not what is on screen: the answer started again
+}
+
+impl Echo {
+    pub fn new(think: &str, content: &str) -> Echo {
+        Echo { think: think.to_string(), content: content.to_string(), ..Echo::default() }
+    }
+
+    // what is on screen: (thinking, text)
+    pub fn shown(&self) -> (&str, &str) {
+        (&self.think, &self.content)
+    }
+
+    // what the server sent again so far: (thinking, text)
+    pub fn got(&self) -> (&str, &str) {
+        (&self.got_t, &self.got_c)
+    }
+
+    fn think_done(&self) -> bool {
+        self.got_t.trim_start().len() >= self.think.trim_start().len()
+    }
+
+    pub fn take(&mut self, reasoning: bool, t: &str) -> Take {
+        // text before the thinking caught up, or thinking after the text began: another answer
+        if (!reasoning && !self.think_done()) || (reasoning && !self.got_c.is_empty()) {
+            return Take::Differs;
+        }
+        let (shown, got) = if reasoning { (self.think.trim_start(), &mut self.got_t) } else { (self.content.trim_start(), &mut self.got_c) };
+        got.push_str(t);
+        let g = got.trim_start();
+        if shown.starts_with(g) {
+            return Take::Seen;
+        }
+        // thinking that goes on where the screen already had text: another answer
+        if g.starts_with(shown) && !(reasoning && !self.content.trim().is_empty()) {
+            return Take::New(g[shown.len()..].to_string());
+        }
+        Take::Differs
+    }
 }
 
 // What a whole request took, from the message to the end of its last turn (steps, checks and tests included):
@@ -1807,8 +1876,26 @@ impl Repl {
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
             let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
-            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_))) {
+            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_) | Step::ContinueAsk(_))) {
                 if let Some(line) = pending.pop_front() {
+                    // /continue: y, yes or an empty line go on, n or no end the answer; any other line is not an
+                    // answer to it (the answer ends, and the line goes as the next message)
+                    if let Step::ContinueAsk(_) = &busy {
+                        let word = line.trim().to_lowercase();
+                        let ans = match word.as_str() {
+                            "" | "y" | "yes" => "y",
+                            "n" | "no" => "n",
+                            _ => {
+                                pending.push_front(line);
+                                "n"
+                            }
+                        };
+                        out(&format!("{}\n", if ans == "y" { "yes" } else { "no" }));
+                        if let Step::ContinueAsk(c) = std::mem::replace(&mut busy, Step::Idle) {
+                            busy = self.continue_line(c, ans, &tx);
+                        }
+                        continue;
+                    }
                     if line.trim().is_empty() && !matches!(busy, Step::AdviseAsk(_) | Step::AdviseReview(_)) {
                         continue;
                     }
@@ -1829,6 +1916,12 @@ impl Repl {
                             self.init_answers(*p);
                         }
                         Step::ProbeReview(_) => out("no project lesson saved (no answer came)\n"),
+                        // nobody to say yes: the answer ends as it would have, and what comes after it runs
+                        Step::ContinueAsk(c) => {
+                            out("no\n");
+                            busy = self.give_up(c, &tx);
+                            continue;
+                        }
                         _ => {}
                     }
                     return;
@@ -1848,6 +1941,7 @@ impl Repl {
                             self.research_status(r, &s);
                         }
                         Step::Tool(t) => self.tool_status(t),
+                        Step::ContinueWait(w) => self.wait_status(w),
                         _ => {}
                     }
                     continue;
@@ -1919,6 +2013,12 @@ impl Repl {
                                     }
                                     continue;
                                 }
+                                Step::ContinueWait(w) => {
+                                    if k == Key::CtrlC && !w.cancel.swap(true, Ordering::Relaxed) {
+                                        self.wait_status(w);
+                                    }
+                                    continue;
+                                }
                                 _ => {}
                             }
                             if let Step::Review(_) | Step::InitReview(_) = &busy {
@@ -1963,6 +2063,22 @@ impl Repl {
                                 match self.on_line(b, ans, &tx) {
                                     Step::Idle => next = Some(Step::Idle),
                                     s => busy = s,
+                                }
+                                continue;
+                            }
+                            // /continue: Enter (or y) goes on from where the server stopped, n or Ctrl+C ends the answer
+                            if let Step::ContinueAsk(_) = &busy {
+                                let ans = match k {
+                                    Key::Cr | Key::Lf | Key::Char('y') | Key::Char('Y') => "y",
+                                    Key::Char('n') | Key::Char('N') | Key::CtrlC => "n",
+                                    _ => continue,
+                                };
+                                out(&format!("{}\n", if ans == "y" { "yes" } else { "no" }));
+                                if let Step::ContinueAsk(c) = std::mem::replace(&mut busy, Step::Idle) {
+                                    match self.continue_line(c, ans, &tx) {
+                                        Step::Idle => next = Some(Step::Idle),
+                                        s => busy = s,
+                                    }
                                 }
                                 continue;
                             }
@@ -2150,6 +2266,11 @@ impl Repl {
                 Ev::StreamEnd(res) => {
                     if let Step::Answering(a) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.finish(a, res, &tx));
+                    }
+                }
+                Ev::ServerBack(up) => {
+                    if let Step::ContinueWait(w) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.server_back(w, up, &tx));
                     }
                 }
                 Ev::LearnSay(say) => {
@@ -3325,7 +3446,6 @@ impl Repl {
     }
 
     fn ask(&self, tx: Sender<Ev>) -> Answer {
-        let cancel = Arc::new(AtomicBool::new(false));
         // the system prompt says which tools are on; near the end of the context older results are cut
         let (note, worker_defs) = self.chat_parts();
         let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
@@ -3367,6 +3487,12 @@ impl Repl {
                 kv.push(("strata_jasosa".to_string(), Json::obj(vec![("lessons", list), ("notes", Json::str(learn::check::NOTES))])));
             }
         }
+        self.send(tx, req, sent_tools)
+    }
+
+    // the request goes to the server on its own thread; the answer's pieces come back as events
+    fn send(&self, tx: Sender<Ev>, req: Json, sent_tools: bool) -> Answer {
+        let cancel = Arc::new(AtomicBool::new(false));
         let (ep, mode) = (self.ep.clone(), self.mode);
         let c = cancel.clone();
         let sent = req.clone();
@@ -3421,6 +3547,7 @@ impl Repl {
             stalled: None,
             resume_id: None,
             kept_at: Instant::now(),
+            echo: None,
             req: sent,
         }
     }
@@ -3429,7 +3556,9 @@ impl Repl {
         if !self.tty || holding() {
             return;
         }
-        let line = if a.held > 0 {
+        let line = if a.echo.is_some() {
+            Some(echo_live_line(a.started.elapsed().as_secs_f64(), a.progress))
+        } else if a.held > 0 {
             Some(call_live_line(a.held, a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0)))
         } else {
             live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress)
@@ -3453,6 +3582,41 @@ impl Repl {
 
     fn show_delta(&self, a: &mut Answer, d: Delta) {
         let dim = self.c(DIM);
+        // /continue: the text already on screen comes again first; what matches is taken in, not drawn again
+        if a.echo.is_some() {
+            match &d {
+                Delta::Reasoning(t) | Delta::Content(t) => {
+                    let reasoning = matches!(d, Delta::Reasoning(_));
+                    let took = a.echo.as_mut().map(|e| e.take(reasoning, t)).unwrap_or(Take::Differs);
+                    match took {
+                        Take::Seen => {
+                            self.echo_in(a, reasoning, t);
+                            self.draw_live(a);
+                            return;
+                        }
+                        Take::New(rest) => {
+                            a.echo = None;
+                            self.echo_in(a, reasoning, &t[..t.len() - rest.len()]);
+                            if !rest.is_empty() {
+                                self.show_delta(a, if reasoning { Delta::Reasoning(rest) } else { Delta::Content(rest) });
+                            }
+                            return;
+                        }
+                        Take::Differs => {
+                            self.echo_differs(a, "the server's text is not what was written");
+                            return;
+                        }
+                    }
+                }
+                Delta::Resumed(r) if !r.ok => {
+                    self.echo_differs(a, "the server could not go on from there");
+                    return;
+                }
+                // a call while the text came again: the text is not coming back as it was
+                Delta::ToolCall { .. } | Delta::CallText(_) => self.echo_differs(a, "the server's text is not what was written"),
+                _ => {}
+            }
+        }
         // a tool call's pieces count too: writing a file in a call is writing
         if matches!(d, Delta::Reasoning(_) | Delta::Content(_) | Delta::ToolCall { .. } | Delta::CallText(_)) {
             a.chunks += 1;
@@ -3498,7 +3662,18 @@ impl Repl {
             }
             Delta::Done { .. } => a.done = Some(d),
             Delta::ResumeId(id) => a.resume_id = Some(id),
-            Delta::Resumed(_) => {}
+            Delta::Resumed(r) => {
+                if r.ok {
+                    self.clear_live(a);
+                    let from = if r.record {
+                        format!("its checkpoint ({} tokens) and {} tokens read again", r.checkpoint, r.read_again)
+                    } else {
+                        format!("the text written ({} tokens read again; it had no checkpoint for it)", r.read_again)
+                    };
+                    out(&format!("{}· the server goes on from {}{}\n", dim, from, self.c(RESET)));
+                    self.draw_live(a);
+                }
+            }
             // a call written as text is held until it is whole: the live line says it is being written
             Delta::CallText(ref t) => {
                 Self::watch(a, t);
@@ -3517,13 +3692,47 @@ impl Repl {
         }
     }
 
+    // a piece the screen already shows: into the answer's text (and the markdown's state), not drawn
+    fn echo_in(&self, a: &mut Answer, reasoning: bool, t: &str) {
+        if t.is_empty() {
+            return;
+        }
+        if reasoning {
+            a.think.push_str(t);
+            a.think_chunks += 1;
+        } else {
+            a.content.push_str(t);
+            let _ = a.md.feed(t);
+        }
+    }
+
+    // the server's answer is not the one on screen: it started again. A line says so, and its text so far is shown.
+    fn echo_differs(&self, a: &mut Answer, why: &str) {
+        let Some(e) = a.echo.take() else { return };
+        self.clear_live(a);
+        out(&format!("{}· {}, so the answer starts again{}\n", self.c(DIM), why, self.c(RESET)));
+        let (t, c) = (e.got().0.to_string(), e.got().1.to_string());
+        a.think.clear();
+        a.content.clear();
+        a.think_chunks = 0;
+        a.md = crate::render::Md::default();
+        if !t.is_empty() {
+            self.show_delta(a, Delta::Reasoning(t));
+        }
+        if !c.is_empty() {
+            self.show_delta(a, Delta::Content(c));
+        }
+    }
+
     // /stall: the server sent nothing (no piece, no prompt progress) for too long: the answer is stopped, and
     // finish() takes it as the server failing (a /fission worker's step then goes to the main agent)
     fn check_stall(&self, a: &mut Answer) {
         if self.sw.stall == 0 || a.stalled.is_some() || a.looped.is_some() || a.cancel.load(Ordering::Relaxed) {
             return;
         }
-        let limit = if a.first_at.is_none() && a.progress.is_none() { self.sw.stall * crate::settings::STALL_FIRST } else { self.sw.stall };
+        // before the first sign, and while an answer that goes on is being read back (the server loads its checkpoint
+        // from disk and reads what came after it), the wait is longer
+        let limit = if (a.first_at.is_none() && a.progress.is_none()) || a.echo.is_some() { self.sw.stall * crate::settings::STALL_FIRST } else { self.sw.stall };
         let quiet = a.last_at.elapsed().as_secs();
         if quiet >= limit {
             a.stalled = Some(quiet);
@@ -3617,7 +3826,7 @@ impl Repl {
     }
 
     fn finish(&mut self, mut a: Answer, res: Result<(), StreamError>, tx: &Sender<Ev>) -> Step {
-        let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let (dim, r) = (self.c(DIM), self.c(RESET));
         self.clear_live(&mut a);
         // the answer ended: what was kept of it while it was written goes (a cut that can go on keeps it again)
         if self.pending.take().is_some() {
@@ -3640,6 +3849,175 @@ impl Repl {
         if a.any_output && !a.ends_nl {
             out("\n");
         }
+        // /continue: the server stopped while answering (not the user, not a repeat): ask to go on from there
+        if let Some(why) = self.cut_reason(&a, &res) {
+            if self.sw.cont.on() && !a.req.is_null() {
+                return self.cut(a, res, why, tx);
+            }
+        }
+        self.finish_rest(a, res, tx)
+    }
+
+    // Why an answer counts as cut by the server, or None. The server went away (it could not be reached, or the
+    // stream broke), BadPolyStrata's stream ended with no finish reason (it always sends one), or /stall stopped an
+    // answer the server had gone silent in. Ctrl+C and a repeat caught are not cuts.
+    fn cut_reason(&self, a: &Answer, res: &Result<(), StreamError>) -> Option<String> {
+        if a.looped.is_some() {
+            return None;
+        }
+        match (res, a.stalled) {
+            (Err(StreamError::Cancelled), Some(secs)) => Some(format!("it sent nothing for {} s", secs)),
+            (Err(StreamError::Lost(e)), _) => Some(e.clone()),
+            (Ok(()), _) if self.strata() && matches!(a.done, Some(Delta::Done { finish: None, .. })) => Some("its stream ended before the answer did".into()),
+            _ => None,
+        }
+    }
+
+    // the server stopped while answering: what was written is kept with the chat, and the user is asked whether to
+    // go on from there (/continue ask), or it goes on once the server is back (/continue auto)
+    fn cut(&mut self, a: Answer, res: Result<(), StreamError>, why: String, tx: &Sender<Ev>) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        // an answer that was going on itself and was cut again before it caught up: what is on screen is the text
+        let (think, content) = match &a.echo {
+            Some(e) => (e.shown().0.to_string(), e.shown().1.to_string()),
+            None => (a.think.clone(), a.content.clone()),
+        };
+        let cut = Cut { think, content, resume_id: a.resume_id.clone(), req: a.req.clone(), why, live: None };
+        if !self.fission.as_ref().map(|f| f.main.is_some()).unwrap_or(false) && !(cut.think.is_empty() && cut.content.is_empty()) {
+            self.pending = Some(session::Pending { think: cut.think.clone(), content: cut.content.clone(), resume_id: cut.resume_id.clone(), req: cut.req.clone() });
+            self.save();
+        }
+        let cut = Cut { live: Some((Box::new(a), res)), ..cut };
+        out(&format!("{}· the server stopped while answering ({}){}\n", dim, crate::repl::cut(&cut.why, 160), r));
+        self.ask_continue(Box::new(cut), tx)
+    }
+
+    // /continue ask: the question; auto: straight to waiting for the server
+    fn ask_continue(&mut self, cut: Box<Cut>, tx: &Sender<Ev>) -> Step {
+        if self.sw.cont == CommandMode::Auto {
+            return self.wait_server(cut, tx);
+        }
+        let (dim, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
+        let n = cut.think.chars().count() + cut.content.chars().count();
+        let q = if n == 0 { "Ask again once it is back?".to_string() } else { format!("{} characters were written. Continue from where it stopped?", n) };
+        out(&format!("{}{}{} {}[Enter: yes · n: no]{} ", b, q, r, dim, r));
+        hold_flush(false);
+        Step::ContinueAsk(cut)
+    }
+
+    // the answer to "continue?": yes waits for the server and goes on; no ends the answer as it would have ended
+    fn continue_line(&mut self, cut: Box<Cut>, line: &str, tx: &Sender<Ev>) -> Step {
+        match line.trim().to_lowercase().as_str() {
+            "" | "y" | "yes" => self.wait_server(cut, tx),
+            _ => self.give_up(cut, tx),
+        }
+    }
+
+    // the answer does not go on: it ends as it would have without /continue (the error said, the turn closed)
+    fn give_up(&mut self, cut: Box<Cut>, tx: &Sender<Ev>) -> Step {
+        self.pending = None;
+        let cut = *cut;
+        match cut.live {
+            Some((a, res)) => self.finish_rest(*a, res, tx),
+            None => {
+                // a chat opened with /resume: the text written is kept as the answer, as a failed answer's is
+                out(&format!("{}· the cut answer is kept as it was{}\n\n", self.c(DIM), self.c(RESET)));
+                self.close_cut_turn(&cut.content);
+                self.save();
+                Step::Idle
+            }
+        }
+    }
+
+    // the chat after an answer that stopped: its text closes the turn; with none, a question with no answer goes
+    // (turns stay paired), and tool results that came before get an answer
+    fn close_cut_turn(&mut self, content: &str) {
+        if !content.is_empty() {
+            self.messages.push(msg("assistant", content));
+        } else if self.messages.last().map(|m| m.get("role").and_then(|x| x.as_str()) == Some("user")).unwrap_or(false) {
+            self.messages.pop();
+        } else {
+            self.messages.push(msg("assistant", "(stopped)"));
+        }
+    }
+
+    // waiting for the server to answer /health again, on its own thread (every 2 s, at most WAIT_MAX)
+    fn wait_server(&mut self, cut: Box<Cut>, tx: &Sender<Ev>) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (ep, c, tx) = (self.ep.clone(), cancel.clone(), tx.clone());
+        thread::spawn(move || {
+            let start = Instant::now();
+            loop {
+                if c.load(Ordering::Relaxed) {
+                    let _ = tx.send(Ev::ServerBack(false));
+                    return;
+                }
+                if api::healthy(&ep) {
+                    let _ = tx.send(Ev::ServerBack(true));
+                    return;
+                }
+                if start.elapsed() >= WAIT_MAX {
+                    let _ = tx.send(Ev::ServerBack(false));
+                    return;
+                }
+                for _ in 0..20 {
+                    if c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        let w = Waiting { cut, cancel, started: Instant::now() };
+        self.wait_status(&w);
+        Step::ContinueWait(w)
+    }
+
+    fn wait_status(&self, w: &Waiting) {
+        if !self.tty || holding() {
+            return;
+        }
+        let stop = if w.cancel.load(Ordering::Relaxed) { "stopping…" } else { "Ctrl+C stops" };
+        out(&format!("\r\x1b[2K{}· waiting for the server to answer again · {}s · {}{}", DIM, w.started.elapsed().as_secs(), stop, RESET));
+    }
+
+    // the server answers again: the same request goes with what was written, and the answer goes on from there
+    fn server_back(&mut self, w: Waiting, up: bool, tx: &Sender<Ev>) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        if self.tty {
+            out("\r\x1b[2K");
+        }
+        if !up {
+            let why = if w.cancel.load(Ordering::Relaxed) { "stopped waiting" } else { "the server did not come back" };
+            out(&format!("{}· {}{}\n", dim, why, r));
+            return self.give_up(w.cut, tx);
+        }
+        self.go_on(w.cut, tx)
+    }
+
+    fn go_on(&mut self, cut: Box<Cut>, tx: &Sender<Ev>) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        let cut = *cut;
+        let mut req = cut.req.clone();
+        let written = !(cut.think.is_empty() && cut.content.is_empty());
+        // BadPolyStrata goes on from its checkpoint (or from the text alone); any other server answers from the
+        // start, and what matches the screen is still not drawn again
+        if written && self.strata() {
+            api::resume_fields(&mut req, cut.resume_id.as_deref(), &cut.think, &cut.content);
+        }
+        out(&format!("{}· {}{}\n", dim, if written { "going on from where it stopped" } else { "asking again" }, r));
+        let sent_tools = req.get("tools").and_then(|t| t.as_arr()).map(|t| !t.is_empty()).unwrap_or(false);
+        let mut a = self.send(tx.clone(), req, sent_tools);
+        if written {
+            a.echo = Some(Echo::new(&cut.think, &cut.content));
+        }
+        self.started();
+        Step::Answering(a)
+    }
+
+    // the answer is over, and it was not cut (or it does not go on)
+    fn finish_rest(&mut self, mut a: Answer, res: Result<(), StreamError>, tx: &Sender<Ev>) -> Step {
+        let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
         // the model wrote its call in the thinking and nothing in the answer: the call is still a call
         if a.content.trim().is_empty() && a.calls.is_empty() && tools::has_raw_markup(&a.think) {
             for (k, (name, args)) in tools::raw_calls_in(&a.think).into_iter().enumerate() {
@@ -3726,7 +4104,11 @@ impl Repl {
                     self.repeats.add_answer(&text);
                     self.backs = 0;
                     self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
-                    self.last_req = Some(std::mem::replace(&mut a.req, Json::Null));
+                    let mut sent = std::mem::replace(&mut a.req, Json::Null);
+                    if let Json::Obj(kv) = &mut sent {
+                        kv.retain(|(k, _)| k != "strata_resume");
+                    }
+                    self.last_req = Some(sent);
                     self.save();
                     if self.capped || self.turn_calls >= self.sw.calls {
                         // the answer the limit asked for (no tools were offered): the turn was cut, not the work done
@@ -3821,15 +4203,7 @@ impl Repl {
                 self.queue.clear();
                 let ck = self.clock(&a);
                 self.sum.add(&api::Stats::default(), &ck);
-                if !a.content.is_empty() {
-                    self.messages.push(msg("assistant", &a.content));
-                } else if self.messages.last().map(|m| m.get("role").and_then(|x| x.as_str()) == Some("user")).unwrap_or(false) {
-                    // the question had no answer: drop it so turns stay paired
-                    self.messages.pop();
-                } else {
-                    // tool results came before: an answer closes them
-                    self.messages.push(msg("assistant", "(stopped)"));
-                }
+                self.close_cut_turn(&a.content);
                 // a worker's chat is set right above; then the main chat comes back with the step's report
                 let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed(format!("the server failed: {}", cut(failure.trim(), 200))) };
                 let back = self.worker_back(None, Some(why));
@@ -5374,8 +5748,32 @@ enum Step {
     TopicRemove(Box<crate::research::topic::Topic>), // /learn remove T1: sure? [y/N]
     AdviseAsk(Box<AdvisePending>),    // /advisor: a question waiting for its option, or for the typed answer
     AdviseReview(Box<AdvisePending>), // /advisor: the new prompt, waiting for yes or no
+    ContinueAsk(Box<Cut>),            // /continue: the server stopped while answering: go on? [Enter: yes · n: no]
+    ContinueWait(Waiting),            // /continue: waiting for the server to answer again, then the answer goes on
     Quit,
 }
+
+// An answer the server stopped in (it went away, its stream ended early, or it went silent): what it had, so it
+// can go on from there. `live` is the answer itself when it was cut in this run (a chat opened with /resume has
+// only what was saved); `res` is how its stream ended, for when it does not go on.
+struct Cut {
+    think: String,
+    content: String,
+    resume_id: Option<String>,
+    req: Json,
+    why: String,
+    live: Option<(Box<Answer>, Result<(), StreamError>)>,
+}
+
+// waiting for the server to answer again (/health), on its own thread; Ctrl+C stops
+struct Waiting {
+    cut: Box<Cut>,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+}
+
+// the longest wait for a server to come back before the answer is given up (a model can take minutes to load)
+const WAIT_MAX: Duration = Duration::from_secs(15 * 60);
 
 fn spawn_input(tx: Sender<Ev>, tty: bool) {
     thread::spawn(move || {

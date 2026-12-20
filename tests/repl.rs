@@ -737,3 +737,36 @@ fn save_changes_keeps_another_run_s_switch() {
     assert!(got.fission && !got.tests, "{:?}", got);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn echo_takes_in_what_is_on_screen() {
+    use hurairah::repl::{Echo, Take};
+    // the thinking comes again in other pieces, then goes past what was shown
+    let mut e = Echo::new("Thinking about it", "");
+    assert_eq!(e.take(true, "Think"), Take::Seen);
+    assert_eq!(e.take(true, "ing about"), Take::Seen);
+    assert_eq!(e.take(true, " it and more"), Take::New(" and more".into()));
+    // the text went on past the screen, after the thinking came again whole
+    let mut e = Echo::new("plan", "Hello, wor");
+    assert_eq!(e.take(true, "\nplan"), Take::Seen); // leading space aside: the server trims it
+    assert_eq!(e.take(false, "Hello, wor"), Take::Seen);
+    assert_eq!(e.take(false, "ld!"), Take::New("ld!".into()));
+    assert_eq!(e.got(), ("\nplan", "Hello, world!"));
+    // the thinking ended where it was cut: the text starts new
+    let mut e = Echo::new("done thinking", "");
+    assert_eq!(e.take(true, "done thinking"), Take::Seen);
+    assert_eq!(e.take(false, "Answer"), Take::New("Answer".into()));
+    // another answer: other words, text before the thinking caught up, or more thinking where text was shown
+    assert_eq!(Echo::new("abc", "").take(true, "abd"), Take::Differs);
+    assert_eq!(Echo::new("abc", "x").take(false, "x"), Take::Differs);
+    let mut e = Echo::new("abc", "x");
+    assert_eq!(e.take(true, "abc"), Take::Seen);
+    assert_eq!(e.take(true, " more"), Take::Differs);
+}
+
+#[test]
+fn the_live_line_while_an_answer_goes_on() {
+    use hurairah::repl::echo_live_line;
+    assert_eq!(echo_live_line(2.0, None), "· going on from where it stopped · 2.0s");
+    assert_eq!(echo_live_line(1.5, Some((600, 1100, 500))), "· going on from where it stopped · reading 100/600 tokens · 1.5s");
+}
