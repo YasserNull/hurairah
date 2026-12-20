@@ -3531,6 +3531,9 @@ impl Repl {
             }
         }
         let calls = std::mem::take(&mut a.calls).done(&mut self.call_n);
+        // the stream ended on its own before the stop reached it (a fast server sends the whole answer at once):
+        // a piece written again and again is still a repeat caught, not an answer
+        let res = if res.is_ok() && a.looped.is_some() { Err(StreamError::Cancelled) } else { res };
         match res {
             Ok(()) => {
                 let (finish, stats) = match &a.done {
