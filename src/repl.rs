@@ -1003,6 +1003,7 @@ pub struct Repl {
     drive: Option<Drive>,     // /steps: the step given to the model
     fission: Option<crate::fission::Run>, // /fission: this request's workers (while one runs, the main chat waits in it)
     request_line: Option<String>, // the prompt this request started with, as sent (the advisor's, if it rewrote it)
+    pinned: Option<(String, u64)>, // /fission on BadPolyStrata: the worker prefix pinned in this run (its hash, its tokens)
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
@@ -1431,6 +1432,7 @@ impl Repl {
             plan_only: false,
             fission: None,
             request_line: None,
+            pinned: None,
             drive: None,
             prompt_used: 0,
             last_req: None,
@@ -3231,6 +3233,11 @@ impl Repl {
         };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
         let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
+        if self.side_request() {
+            if let Json::Obj(kv) = &mut req {
+                kv.push(("strata_side".to_string(), Json::Bool(true)));
+            }
+        }
         let ids = self.note_ids();
         if !ids.is_empty() {
             // the saved note records of this model go into the thinking where their step comes up
@@ -3791,6 +3798,7 @@ impl Repl {
         if self.fission.is_none() {
             let prefix = self.worker_prefix();
             self.fission = Some(crate::fission::Run::new(prefix));
+            self.pin_prefix();
         }
         let request = self.request_line.clone().unwrap_or_default();
         let run = self.fission.as_mut().expect("made above");
@@ -3807,6 +3815,52 @@ impl Repl {
         // another worker's calls are not this one's: a call it repeats is new to it
         self.repeats.clear();
         self.submit_now(&task, tx)
+    }
+
+    // the server is BadPolyStrata (its /props build says so): strata_pin and strata_side are there
+    fn strata(&self) -> bool {
+        self.build.as_deref().map(|b| b.starts_with("PolyStrata")).unwrap_or(false)
+    }
+
+    // BadPolyStrata: the workers' prefix is read once and pinned, so no worker reads it again; once per prefix in
+    // this run (a pin stays when a chat starts again). The pin's own read takes the engine for a moment, so the
+    // main chat may be read again once after it. A pin that fails costs only time: each worker reads the prefix.
+    fn pin_prefix(&mut self) {
+        if !self.strata() {
+            return;
+        }
+        let Some(run) = self.fission.as_ref() else { return };
+        let hash = run.prefix.hash.clone();
+        if let Some((h, n)) = &self.pinned {
+            if *h == hash {
+                let n = *n;
+                if let Some(run) = self.fission.as_mut() {
+                    run.pin_tokens = Some(n);
+                }
+                return;
+            }
+        }
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        out(&format!("{}· fission: pinning the workers' prefix on the server{}\n", dim, r));
+        let messages = vec![msg("system", &run.prefix.system), msg("user", ".")];
+        let req = api::pin_request(&self.model.id, &messages, &run.prefix.defs, &crate::fission::pin_name(self.project_root().as_deref()));
+        let t = Instant::now();
+        match api::pin(&self.ep, &req) {
+            Ok(n) => {
+                out(&format!("{}· fission: workers' prefix pinned ({} tokens, {:.1}s){}\n", dim, n, t.elapsed().as_secs_f64(), r));
+                self.pinned = Some((hash, n));
+                if let Some(run) = self.fission.as_mut() {
+                    run.pin_tokens = Some(n);
+                }
+            }
+            Err(e) => out(&format!("{}· fission: the workers' prefix was not pinned ({}); each worker reads it{}\n", dim, cut(&e, 120), r)),
+        }
+    }
+
+    // a request of a /fission worker on BadPolyStrata goes as a side request: the engine holds the main chat for it,
+    // and the main agent's next turn goes on from there instead of reading the chat again
+    fn side_request(&self) -> bool {
+        self.strata() && self.fission.as_ref().map(|f| f.working()).unwrap_or(false)
     }
 
     // the prefix every worker of this request shares, made from the chat's system parts as they are now

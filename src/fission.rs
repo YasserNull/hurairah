@@ -70,11 +70,12 @@ pub struct Run {
     pub since_check: usize,   // steps completed since the main agent last checked that the parts fit
     pub tries: Vec<(String, usize)>, // per step text: the workers it had
     pub deciding: Option<String>,    // the step the main agent is deciding about now (it may mark that one done)
+    pub pin_tokens: Option<u64>,     // BadPolyStrata: the tokens of the prefix it keeps pinned (None: not pinned)
 }
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None }
+        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, pin_tokens: None }
     }
 
     pub fn working(&self) -> bool {
@@ -288,6 +289,13 @@ pub fn log(path: &std::path::Path, heading: Option<&str>, r: &Report) -> std::io
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     f.write_all(add.as_bytes())?;
     Ok(n)
+}
+
+// BadPolyStrata keeps the workers' prefix under one name per project, so a new prefix takes the old one's place
+// (the name's characters are the server's: letters, digits, . _ -)
+pub fn pin_name(project_root: Option<&std::path::Path>) -> String {
+    let key = project_root.map(|r| r.display().to_string()).unwrap_or_default();
+    format!("hurairah-fission-{:012x}", crate::research::clean::fnv(key.as_bytes()) & 0xffff_ffff_ffff)
 }
 
 // The main agent gets a turn of its own only now and then, not after every step (each turn of its own reads the
@@ -514,6 +522,14 @@ mod tests {
         assert_eq!((r.tried("a"), r.tried("a"), r.tried("b")), (1, 2, 1));
         assert!(failed_prompt(2).ends_with("2 of 3 tries.") && failed_prompt(2).contains("Do not write or change code yourself"));
         assert!(review_prompt().contains("run the build"));
+    }
+
+    #[test]
+    fn the_pin_is_named_by_the_project() {
+        let a = pin_name(Some(std::path::Path::new("/x/a")));
+        assert_eq!(a, pin_name(Some(std::path::Path::new("/x/a"))));
+        assert_ne!(a, pin_name(Some(std::path::Path::new("/x/b"))));
+        assert!(a.len() <= 64 && a.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "{}", a);
     }
 
     #[test]

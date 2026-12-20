@@ -323,3 +323,18 @@ fn erase_answer_like_llama_server() {
     assert!(parse_erase(r#"{"error":{"message":"no"}}"#).is_err());
     assert!(parse_erase("not json").is_err());
 }
+
+#[test]
+fn a_pin_answer_says_how_many_tokens_were_pinned() {
+    use hurairah::api::{parse_pin, pin_request};
+    use hurairah::json::Json;
+    assert_eq!(parse_pin(r#"{"strata_pin":{"tokens":900},"usage":{"prompt_tokens":901}}"#), Ok(900));
+    assert_eq!(parse_pin(r#"{"usage":{"prompt_tokens":901}}"#), Ok(901));
+    assert!(parse_pin(r#"{"usage":{"prompt_tokens":0}}"#).is_err());
+    assert!(parse_pin("not json").is_err());
+    let r = pin_request("m", &[], &Json::Arr(vec![]), "p");
+    assert_eq!(r.get("stream"), Some(&Json::Bool(false)));
+    assert_eq!(r.get("max_tokens").and_then(|n| n.as_f64()), Some(0.0));
+    assert!(r.get("return_progress").is_none());
+    assert_eq!(r.get("strata_pin").and_then(|p| p.get("name")).and_then(|n| n.as_str()), Some("p"));
+}

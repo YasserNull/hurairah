@@ -317,3 +317,43 @@ fn after_some_steps_the_main_agent_checks_that_the_parts_fit() {
     assert!(got[9].contains("Your step, 4 of 4: s4") && got[9].contains("Step 3/4 Completed: s3"), "{}", got[9]);
     assert!(out.contains("the main agent checks that the parts fit"), "{}", out);
 }
+
+#[test]
+fn on_badpolystrata_the_prefix_is_pinned_once_and_workers_go_as_side_requests() {
+    let (port, got) = server(Box::new(|path, body, n| {
+        if path.starts_with("/props") {
+            return http("application/json", &format!(r#"{{"build_info":"PolyStrata 0.1.70","chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump()));
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("\"strata_pin\"") {
+            return http("application/json", r#"{"choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":1234},"strata_pin":{"name":"x","tokens":1234}}"#);
+        }
+        match n {
+            1 | 6 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 | 7 => sse(&[content("Planned."), done("stop")]),
+            4 | 8 => sse(&[call("c1", "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            _ => sse(&[content("ok"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nagain\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 9, "{}", out);
+    let pins: Vec<&String> = got.iter().filter(|b| b.contains("\"strata_pin\"")).collect();
+    assert_eq!(pins.len(), 1, "{}", out);
+    let pin = hurairah::json::parse(pins[0]).unwrap();
+    assert_eq!(pin.get("strata_pin").and_then(|p| p.get("prefill_only")), Some(&hurairah::json::Json::Bool(true)));
+    assert_eq!(pin.get("stream"), Some(&hurairah::json::Json::Bool(false)));
+    // the pin reads the same system message and tools the workers start with
+    assert_eq!(system_of(pins[0]), system_of(&got[3]));
+    assert_eq!(tools_of(pins[0]), tools_of(&got[3]));
+    assert!(out.contains("workers' prefix pinned (1234 tokens"), "{}", out);
+    // workers go as side requests, the main chat's requests do not
+    for i in [3, 4, 7, 8] {
+        assert!(got[i].contains("\"strata_side\":true"), "{}: {}", i, got[i]);
+    }
+    for i in [0, 1, 5, 6] {
+        assert!(!got[i].contains("strata_side"), "{}: {}", i, got[i]);
+    }
+}

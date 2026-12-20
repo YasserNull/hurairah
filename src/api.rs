@@ -132,6 +132,43 @@ pub fn erase_cache(ep: &Endpoint) -> Result<u64, String> {
     parse_erase(&body)
 }
 
+/// BadPolyStrata's strata_pin with prefill_only: the server reads the system message and the tools of `messages`
+/// once and keeps them under `name`, so a later request that starts with the same tokens goes on from there and
+/// does not read them again. Nothing is written. (A name used again is pinned again.)
+pub fn pin_request(model: &str, messages: &[Json], tools: &Json, name: &str) -> Json {
+    let mut req = chat_request_tools(model, messages, None, Some(tools));
+    if let Json::Obj(kv) = &mut req {
+        for (k, v) in kv.iter_mut() {
+            if k == "stream" {
+                *v = Json::Bool(false);
+            }
+        }
+        kv.retain(|(k, _)| k != "return_progress");
+        kv.push(("max_tokens".into(), Json::Num(0.0)));
+        kv.push(("strata_pin".into(), Json::obj(vec![("name", Json::str(name)), ("prefill_only", Json::Bool(true)), ("resident", Json::str("ram"))])));
+    }
+    req
+}
+
+/// sends a pin_request -> the tokens pinned
+pub fn pin(ep: &Endpoint, req: &Json) -> Result<u64, String> {
+    let r = http::request(ep, "POST", "/v1/chat/completions", Some(&req.dump()), Arc::new(AtomicBool::new(false)))
+        .map_err(|e| format!("cannot reach {}: {}", ep.host(), e))?;
+    let status = r.status;
+    let body = r.text().map_err(|e| format!("reading the pin answer: {}", e))?;
+    if status != 200 {
+        return Err(error_text(status, &body));
+    }
+    parse_pin(&body)
+}
+
+// the tokens pinned: strata_pin.tokens, else the prompt the pin read (usage.prompt_tokens)
+pub fn parse_pin(body: &str) -> Result<u64, String> {
+    let v = json::parse(body).map_err(|e| format!("pin: {}", e))?;
+    let n = v.get("strata_pin").and_then(|p| p.get("tokens")).or_else(|| v.get("usage").and_then(|u| u.get("prompt_tokens"))).and_then(|n| n.as_f64());
+    n.filter(|n| *n > 0.0).map(|n| n as u64).ok_or_else(|| "pin: the answer says nothing was pinned".to_string())
+}
+
 pub fn parse_erase(body: &str) -> Result<u64, String> {
     let v = json::parse(body).map_err(|e| format!("erase: {}", e))?;
     v.get("n_erased").and_then(|n| n.as_f64()).map(|n| n.max(0.0) as u64).ok_or_else(|| "erase: no n_erased".to_string())
