@@ -986,6 +986,9 @@ pub struct Repl {
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
     planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
     plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
+    fix_known: Vec<(tools::errors::Error, String)>, // build and test errors made fix steps in this request, with the command that gave them
+    fix_planning: Option<(String, Vec<tools::errors::Group>)>, // the planner's turn for them is running: the command and the groups
+    fix_rounds: usize,        // failures made fix steps in this request (at most errors::MAX_ROUNDS)
     plan_only: bool,          // /steps: the to-do list was written outside a step: the rest of this turn only plans (no command runs) until the steps start
     drive: Option<Drive>,     // /steps: the step given to the model
     prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
@@ -1409,6 +1412,9 @@ impl Repl {
             todo_new: false,
             planner_used: false,
             plan_asked: false,
+            fix_known: vec![],
+            fix_planning: None,
+            fix_rounds: 0,
             plan_only: false,
             drive: None,
             prompt_used: 0,
@@ -2194,6 +2200,9 @@ impl Repl {
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.written.clear();
         self.touched.clear();
+        self.fix_known.clear();
+        self.fix_planning = None;
+        self.fix_rounds = 0;
         self.sum = Summary::default();
         self.sum_from = Some(Instant::now());
         self.tested = false;
@@ -3477,6 +3486,7 @@ impl Repl {
                             return s;
                         }
                     }
+                    self.fix_fallback();
                     if let Some(s) = self.plan_turn(tx) {
                         return s;
                     }
@@ -3638,6 +3648,23 @@ impl Repl {
         self.touched.clear();
         self.plan_only = false;
         self.part_start(&text);
+        // a fix step: its errors and only the lines around them, as they are now
+        let known: Vec<tools::errors::Error> = self.fix_known.iter().map(|(e, _)| e.clone()).collect();
+        let errs = tools::errors::in_step(&text, &known);
+        if !errs.is_empty() {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let cmd = self.fix_known.iter().find(|(e, _)| e == errs[0]).map(|(_, c)| c.clone()).unwrap_or_default();
+            let mut snips = Vec::new();
+            let mut shown: Vec<&tools::errors::Error> = Vec::new();
+            for e in &errs {
+                // an error close to one already shown is in its lines
+                if !shown.iter().any(|x| x.file == e.file && x.line.abs_diff(e.line) <= tools::errors::AROUND) {
+                    snips.push(tools::errors::snippet(&cwd, e));
+                    shown.push(e);
+                }
+            }
+            return Some(self.submit_now(&tools::errors::fix_prompt(i, total, &text, &errs, &snips, &cmd), tx));
+        }
         Some(self.submit_now(&todo::step_prompt(i, total, &text), tx))
     }
 
@@ -3672,6 +3699,8 @@ impl Repl {
         // the steps of this request are over: the testing turn is not one of them
         self.drive = None;
         self.todo_new = false;
+        // /code-reviewer: what the testing turn changes (its fixes) is reviewed too, once it is over
+        self.part_start("test the files this request changed and fix what fails");
         Some(self.submit_now(&todo::test_prompt(&changed), tx))
     }
 
@@ -4385,8 +4414,71 @@ impl Repl {
             out("\r\x1b[2K");
         }
         self.tool_line(line);
+        // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn
+        if call.name == "command" && self.fix_on() {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let errs = tools::errors::failed(text, &cwd);
+            if !errs.is_empty() {
+                self.add_result(call, &format!("{}\n\n{}", text, tools::errors::stop_note(errs.len())));
+                return self.errors_to_steps(call.arg("cmd").unwrap_or_default(), errs, tx);
+            }
+        }
         self.add_result(call, text);
         self.next_call(tx)
+    }
+
+    // errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
+    // turn); inside a step, the step fixes its own check (with the edit tool)
+    fn fix_on(&self) -> bool {
+        self.sw.steps && self.sw.todo && self.drive.is_none() && !self.plan_only && self.fix_planning.is_none() && self.fix_rounds < tools::errors::MAX_ROUNDS
+    }
+
+    // the turn ends here (the calls left are not run) and the planner gets the errors, to make the fix steps
+    fn errors_to_steps(&mut self, cmd: String, errs: Vec<tools::errors::Error>, tx: &Sender<Ev>) -> Step {
+        for c in std::mem::take(&mut self.queue) {
+            self.add_result(&c, "not run: the command failed, and its errors become fix steps first");
+        }
+        self.messages.push(msg("assistant", "The command failed; its errors become fix steps."));
+        self.save();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let groups = tools::errors::group(&errs, &cwd);
+        let places: Vec<String> = errs.iter().map(|e| e.place()).collect();
+        out(&format!(
+            "{}· {} failed with {} error{} ({}): the planner makes them fix steps{}\n",
+            self.c(DIM),
+            cut(&cmd, 60),
+            errs.len(),
+            if errs.len() == 1 { "" } else { "s" },
+            cut(&places.join(", "), 100),
+            self.c(RESET)
+        ));
+        self.fix_rounds += 1;
+        self.fix_known.extend(errs.into_iter().map(|e| (e, cmd.clone())));
+        // the planner's instructions come with the errors when this request has not had them yet
+        let planner = if self.planner_used { None } else { Some(crate::experts::PLANNER) };
+        self.planner_used = true;
+        self.plan_asked = true;
+        self.drive = None;
+        let prompt = tools::errors::plan_prompt(&cmd, &groups, planner);
+        self.fix_planning = Some((cmd, groups));
+        self.submit_now(&prompt, tx)
+    }
+
+    // the planner's turn for the errors is over: a group it left without a step gets one, made from the errors
+    fn fix_fallback(&mut self) {
+        let Some((cmd, groups)) = self.fix_planning.take() else { return };
+        let open: Vec<&str> = self.todo.iter().filter(|t| !t.done).map(|t| t.text.as_str()).collect();
+        let items: Vec<todo::Item> = tools::errors::missing(&groups, &open).iter().map(|g| todo::Item { text: tools::errors::step_text(g, &cmd), done: false }).collect();
+        if items.is_empty() {
+            return;
+        }
+        out(&format!("{}· {} error group{} had no fix step in the to-do list: added{}\n", self.c(DIM), items.len(), if items.len() == 1 { "" } else { "s" }, self.c(RESET)));
+        let at = todo::next_open(&self.todo).unwrap_or(self.todo.len());
+        self.todo.splice(at..at, items);
+        for l in todo::lines(&self.todo) {
+            out(&format!("{}\n", todo_line(&l, self.tty)));
+        }
+        self.todo_new = true;
     }
 
     // a key while the command waits for a yes: Enter runs it, n declines, a runs this and the rest of
