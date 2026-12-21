@@ -4621,6 +4621,18 @@ impl Repl {
             if dr.cut {
                 let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
                 let total = self.todo.len();
+                // a /fission worker cut short twice (repeats, the call limit): the main agent decides about its step,
+                // as for any step that did not end well, so the request does not stop there (a real run's step 1
+                // worker repeated itself and the whole request stopped)
+                if dr.resumed && n < todo::MAX_STEPS && self.fission.as_ref().map(|f| f.working()).unwrap_or(false) {
+                    out(&format!("{}· step {}/{}: its worker was cut short twice: the main agent decides about it{}\n", dim, i + 1, total, r));
+                    self.part = None;
+                    let why = crate::fission::Status::Failed("its worker's turns were cut short twice (repeats or the call limit)".into());
+                    if let Some(status) = self.worker_back(Some(&dr), Some(why)) {
+                        return self.after_worker(dr, status, tx);
+                    }
+                    return None;
+                }
                 if dr.resumed || n >= todo::MAX_STEPS {
                     out(&format!("{}· step {}/{} stopped again before it was done: the steps stop here{}\n\n", dim, i + 1, total, r));
                     self.part = None;

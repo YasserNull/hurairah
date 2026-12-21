@@ -599,3 +599,29 @@ fn a_worker_near_the_end_of_the_context_is_compacted_and_goes_on() {
     // the worker's file keeps its whole chat: the part before the compaction too
     assert!(files[0].contains("\"c1\"") && files[0].contains("WORKER FINISHED"), "{}", files[0]);
 }
+
+#[test]
+fn a_worker_cut_short_twice_by_repeats_goes_to_the_main_agent() {
+    // a real run: step 1's worker repeated itself, and the whole request stopped. A worker whose turns are cut short
+    // twice now goes to the main agent like any step that did not end well
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            // the main agent's turn: skip the step
+            _ if body.contains("Decide what to do with it") && !body.contains("Skipped") => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+            _ if body.contains("Decide what to do with it") => sse(&[content("Skipped: it loops."), done("stop")]),
+            n if n < 40 => sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "echo stuck"}"#), done("tool_calls")]),
+            _ => sse(&[content("runaway"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    assert!(out.contains("· step 1/1: its worker was cut short twice: the main agent decides about it"), "{}", out);
+    assert!(out.contains("Failed (its worker's turns were cut short twice"), "{}", out);
+    assert!(out.contains("· fission: the main agent decides about the step (try 1 of 3)"), "{}", out);
+    assert!(!out.contains("runaway"), "{}", out);
+    let _ = got;
+}
