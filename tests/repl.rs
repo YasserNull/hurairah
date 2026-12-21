@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/edit-only", "/experts", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/experts", "/exit"]);
@@ -46,6 +46,11 @@ fn commands() {
     assert_eq!(command("/calls"), Some(Command::Calls(None)));
     assert_eq!(command("/calls 40"), Some(Command::Calls(Some(40))));
     assert_eq!(command("/calls 0"), Some(Command::Unknown("/calls 0".into())));
+    assert_eq!(command("/auto-compact"), Some(Command::AutoCompact(None)));
+    assert_eq!(command("/auto-compact off"), Some(Command::AutoCompact(Some(0))));
+    assert_eq!(command("/auto-compact on"), Some(Command::AutoCompact(Some(75))));
+    assert_eq!(command("/auto-compact 85"), Some(Command::AutoCompact(Some(85))));
+    assert_eq!(command("/auto-compact 5"), Some(Command::Unknown("/auto-compact 5".into())));
     assert_eq!(command("/code-reviewer"), Some(Command::Review(None)));
     assert_eq!(command("/fission"), Some(Command::Fission(None)));
     assert_eq!(command("/fission on"), Some(Command::Fission(Some(true))));
@@ -114,7 +119,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 27);
+    assert_eq!(ed.sel, 28);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -188,12 +193,12 @@ fn switches_file() {
     let d = Switches::parse("");
     assert_eq!(
         d,
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\nproject off\napproval on\njasosa off\nadvisor on\nskills off\n");
     assert_eq!(
         s,
-        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     // the calls for one turn: 1 to 200, anything else keeps the default
     assert_eq!(Switches::parse("calls 50\n").calls, 50);
@@ -207,6 +212,15 @@ fn switches_file() {
     assert_eq!(Switches::parse("continue off\n").cont, CommandMode::Off);
     assert_eq!(Switches::parse("continue maybe\n").cont, CommandMode::Ask);
     assert_eq!(Switches::parse(&Switches { cont: CommandMode::Auto, ..d.clone() }.text()).cont, CommandMode::Auto);
+    // /auto-compact: 75% by default, off, or 30 to 95, kept between runs
+    assert_eq!(d.compact, 75);
+    assert_eq!(Switches::parse("auto-compact off\n").compact, 0);
+    assert_eq!(Switches::parse("auto-compact 60\n").compact, 60);
+    assert_eq!(Switches::parse("auto-compact 99\n").compact, 75);
+    for p in [0u8, 80] {
+        let ac = Switches { compact: p, ..d.clone() };
+        assert_eq!(Switches::parse(&ac.text()), ac);
+    }
     // /stall: seconds a silent server may take, 0 (never) or 5 to 3600, kept between runs
     assert_eq!(Switches::parse("stall 0\n").stall, 0);
     assert_eq!(Switches::parse("stall 3\n").stall, 180);
@@ -344,7 +358,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(27));
+    assert_eq!(selected(&m, ed.sel), Some(28));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels

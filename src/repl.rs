@@ -260,6 +260,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
     all.push(item("/continue", "the server stopped while answering: ask to go on from where it stopped, auto, or off", true));
+    all.push(item("/auto-compact", "compact the chat by itself near the end of the context (on, off, or a percent)", true));
     all.push(item("/stall", "seconds a silent server may take before an answer is stopped (/stall N, 0: never)", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
@@ -275,6 +276,15 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/new", "clear the screen and start a new chat", true));
     all.push(item("/exit", "quit", true));
     all.into_iter().filter(|i| i.text.starts_with(buf)).collect()
+}
+
+// what /auto-compact does now
+pub fn auto_compact_desc(percent: u8) -> String {
+    if percent == 0 {
+        "off: the chat is never compacted by itself (/compact does it now; near the end of the context older tool results are cut)".into()
+    } else {
+        format!("{}%: once the next prompt would be {}% of the context, the model writes a summary and the chat goes on from it (/auto-compact on, off or {} to {})", percent, percent, crate::compact::MIN_PERCENT, crate::compact::MAX_PERCENT)
+    }
 }
 
 // the /notes line of the menu, with whether notes are on
@@ -293,6 +303,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/tests" => (sw.tests, "testing at the end of a request that changed files"),
         "/code-reviewer" => (sw.review, "the code reviewer (each part written is reviewed, then fixed)"),
         "/edit-only" => (sw.edit_only, "edits only for files that exist (no whole rewrites)"),
+        "/auto-compact" => return Some(auto_compact_desc(sw.compact)),
         "/calls" => return Some(format!("{} tool calls for one turn; /calls N sets it (1 to {})", sw.calls, crate::settings::MAX_CALLS)),
         "/raw" => (sw.raw, "the answer as written, no colours or styles"),
         "/experts" => (sw.experts, "the experts (the model calls them, or @experts/<name>)"),
@@ -365,6 +376,7 @@ pub enum Command {
     EditOnly(Option<bool>),   // /edit-only; None: toggle
     Calls(Option<usize>),     // None: say how many
     Stall(Option<u64>),       // None: say how long
+    AutoCompact(Option<u8>),  // a percent, 0: off; None: say what it does now
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -469,6 +481,13 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::Calls(None),
             Some(a) => match crate::settings::calls_named(a) {
                 Some(n) => Command::Calls(Some(n)),
+                None => Command::Unknown(line.to_string()),
+            },
+        },
+        "/auto-compact" => match arg.as_deref() {
+            None => Command::AutoCompact(None),
+            Some(a) => match crate::compact::percent_named(a) {
+                Some(p) => Command::AutoCompact(Some(p)),
                 None => Command::Unknown(line.to_string()),
             },
         },
@@ -2692,6 +2711,13 @@ impl Repl {
                     self.save_switches();
                 }
                 out(&format!("{}calls {}: tool calls for one turn; past them the turn ends and the work goes on in a new turn{}\n", d, self.sw.calls, r));
+            }
+            Command::AutoCompact(p) => {
+                if let Some(p) = p {
+                    self.sw.compact = p;
+                    self.save_switches();
+                }
+                out(&format!("{}auto-compact {}{}\n", d, auto_compact_desc(self.sw.compact), r));
             }
             Command::Stall(n) => {
                 if let Some(n) = n {

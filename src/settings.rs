@@ -20,6 +20,8 @@
 //   approval on|off          (/approval: nothing asks for a yes; on by default)
 //   continue ask|auto|off   (/continue: the server stopped while answering: ask to go on from where it stopped, go on
 //                            without asking, or only say it failed; ask by default)
+//   auto-compact N|off      (/auto-compact: the chat is compacted once the next prompt would be N% of the context;
+//                            75 by default)
 //   calls N, stall N, thinking on|off, auto-scroll on|off, notes on|off, effort <level>|default
 // A missing file, line or value keeps the default: every switch on (raw, a way of showing, off), commands asked.
 
@@ -79,6 +81,7 @@ pub struct Switches {
     pub edit_only: bool, // /edit-only on: a file that exists and has text is changed with the edit tool, never written again whole
     pub calls: usize,   // /calls N: tool calls for one turn; past them the turn ends and the work goes on in a new turn
     pub cont: CommandMode, // /continue: an answer the server stopped in goes on from where it stopped (ask, auto) or fails (off)
+    pub compact: u8,    // /auto-compact: compacted at this percent of the context; 0: off
     pub stall: u64,     // /stall N: seconds the server may send nothing during an answer before it is stopped; 0: never
     pub thinking: bool, // /thinking: the thinking text shown (off: a line counts it)
     pub auto_scroll: bool, // /auto-scroll: new text shows as it comes
@@ -111,7 +114,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, cont: CommandMode::Ask, stall: DEFAULT_STALL, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, cont: CommandMode::Ask, compact: crate::compact::DEFAULT_PERCENT, stall: DEFAULT_STALL, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     }
 }
 
@@ -163,6 +166,7 @@ impl Switches {
                 "jasosa" => s.jasosa = on_off(v).unwrap_or(s.jasosa),
                 "calls" => s.calls = calls_named(v).unwrap_or(s.calls),
                 "stall" => s.stall = stall_named(v).unwrap_or(s.stall),
+                "auto-compact" => s.compact = crate::compact::percent_named(v).unwrap_or(s.compact),
                 "continue" => s.cont = CommandMode::named(v).unwrap_or(s.cont),
                 "thinking" => s.thinking = on_off(v).unwrap_or(s.thinking),
                 "auto-scroll" => s.auto_scroll = on_off(v).unwrap_or(s.auto_scroll),
@@ -178,7 +182,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\ncontinue {}\nstall {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\ncontinue {}\nauto-compact {}\nstall {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -200,6 +204,7 @@ impl Switches {
             w(self.edit_only),
             self.calls,
             self.cont.name(),
+            if self.compact == 0 { "off".to_string() } else { self.compact.to_string() },
             self.stall,
             w(self.thinking),
             w(self.auto_scroll),
