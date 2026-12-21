@@ -9,7 +9,7 @@ You are now working as a careful programmer on this request. Follow these rules:
    When you do not know how to do something, or meet an error you cannot explain, search for it before you guess.
 7. Keep the project well ordered: files in clear folders, names that say what they are.
 8. Keep an index.md in the project: for each file, what it does, and notes about it.
-9. Build on a solid base, so it does not break later: clear interfaces between parts, errors reported and not hidden.
+9. Build on a solid base, so it does not break later: clear interfaces between parts, errors reported and not hidden. No placeholders: data a part must provide (a table, a font, an image, a string list) is written in full and real; a stub, a TODO or a table of zeros is not a finished part.
 10. Keep the tasks that are still to do in Todo.md.
 11. Keep general notes in Notes.md.
 12. Comment the why, not the what: when a line is there for a reason the code itself does not show (a library or compiler version, an operating system or device, a bug it works around, something you found out by testing, something that must not change), write a short comment above it with that reason. A reviewer reads each part after it is written, and a line with no visible reason looks useless and gets removed.
