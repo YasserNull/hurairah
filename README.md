@@ -57,6 +57,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/effort <level>|auto`: the thinking level (`/think` still works). `auto` (where the model has levels): each
   `effort: <level>` line the planner writes in its answer sets the level for the requests after it, in this turn;
   without such a line the server's default is used. Grey when the server lists no levels for the model; until you pick one, the server's default is used.
+  A step's turn of `/steps` (a `/fission` worker's too) thinks at the level you picked when it is not `auto`, else
+  at its to-do item's own `effort` (the planner gives each step one), else at `medium`, each only when the model
+  has it.
 - `/thinking`: show or hide the thinking (`/thinking on|off` sets it). Hidden, a line counts it while it runs (`· thinking · ~120 tokens · 4.1s`) and `· thought for 4.1s (~120 tokens)` stays above the answer.
 - `/auto-scroll`: on by default. Off (`/auto-scroll off`), what an answer or a research prints is held until it
   ends, so a terminal that jumps to the bottom on new text (Termux does) lets you read what is above. Any key shows
@@ -115,7 +118,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
-  already is checked, tested and reviewed. What the planning turn marks done before any code is written (its
+  already is checked, tested and reviewed. A step's turn writes at most 150 lines at a time: a write, an edit's new
+  text or a command that writes a code file over that is refused before anything is written
+  (`write big.py · not run: 200 lines at once (at most 150 in a step)`), and the model writes a part, checks it and
+  adds the next. What the planning turn marks done before any code is written (its
   research) stays done: research is part of planning, never a step (this holds for a new plan only: on the list
   there is, a step is done only in its own turn). A new plan (one that shares no step with the list there is) is
   checked before it is saved: a step that lists 6 parts or more, or runs 300 characters or more, is refused
