@@ -239,7 +239,7 @@ pub fn run(inp: &Input, mut say: impl FnMut(&str)) -> Result<Draft, String> {
         Outcome::Skipped("/learn text is off".into())
     } else {
         say("checking the text lesson");
-        let l = Lesson { id: "L0".into(), created: 0, note: d.note.clone(), keywords: d.keywords.clone(), prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true };
+        let l = Lesson { id: "L0".into(), created: 0, note: d.note.clone(), keywords: d.keywords.clone(), prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true, fact: false };
         match check::text(&ctx, &inp.req, &text_block(&[(&l, vec![])]), &inp.question, &inp.feedback) {
             Ok(l) => Outcome::Done(l),
             Err(e) if e == "stopped" => return Err(e),
@@ -344,6 +344,7 @@ pub fn keep(ep: &Endpoint, d: &Draft, question: &str, feedback: &str, model: &st
         model: model.to_string(),
         record: record.clone(),
         text_ok,
+        fact: false,
     });
     super::save(&dir, &lessons).map_err(|e| format!("could not write {}: {}", dir.join("lessons.json").display(), e))?;
     let layers = match (record.is_some(), text_ok) {

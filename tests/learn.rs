@@ -12,6 +12,7 @@ fn lesson(id: &str, note: &str, kw: &[&str], created: u64) -> Lesson {
         model: "spark".into(),
         record: None,
         text_ok: true,
+        fact: false,
     }
 }
 
@@ -229,7 +230,7 @@ fn project_lessons_have_their_own_names() {
     assert_eq!(record_name(Some("a1b2c3d4"), "L3"), "L3"); // a general lesson keeps its name
     assert_eq!(record_name(None, "P3"), "P3");
     assert!(learn::check_id(&record_name(Some("a1b2c3d4"), "P999")).is_ok()); // the server's names: at most 32
-    let mut l = learn::Lesson { id: "P1".into(), created: 0, note: "n".into(), keywords: vec![], prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true };
+    let mut l = learn::Lesson { id: "P1".into(), created: 0, note: "n".into(), keywords: vec![], prompt: String::new(), feedback: String::new(), model: String::new(), record: None, text_ok: true, fact: false };
     assert_eq!(next_id_with(&[l.clone()], 'P'), "P2");
     assert_eq!(next_id_with(&[l.clone()], 'L'), "L1");
     l.record = Some(Record { id: "a1b2c3d4-P1".into(), model: "ab".into(), step: 1, action: "note".into() });
@@ -276,4 +277,35 @@ fn correction_or_topic_rules() {
     let u = m[1].get("content").and_then(hurairah::json::Json::as_str).unwrap();
     assert!(u.chars().count() < 2600, "{}", u.chars().count());
     assert!(u.contains("The @learn text:\nlearn tokio"));
+}
+
+#[test]
+fn facts_are_kept_beside_lessons() {
+    let mut f = lesson("F1", "Zorvex Quill makes lamps in Oran.", &[], 7);
+    f.fact = true;
+    f.keywords = learn::clean_phrases(&["Zorvex  Quill".into(), "زورفكس كويل".into(), "zorvex quill".into(), "".into()]);
+    assert_eq!(f.keywords, vec!["zorvex quill".to_string(), "زورفكس كويل".to_string()]);
+    f.record = Some(Record { id: "F1".into(), model: "00ab".into(), step: 0, action: "fact".into() });
+    let back = Lesson::from_json(&f.to_json()).unwrap();
+    assert_eq!(back, f);
+    // an old file has no kind: a lesson, as before
+    let mut l = lesson("L1", "Ask the GTK version first.", &["gtk"], 3);
+    let mut v = l.to_json();
+    if let Json::Obj(kv) = &mut v {
+        kv.retain(|(k, _)| k != "kind");
+    }
+    assert_eq!(Lesson::from_json(&v).unwrap(), l);
+    assert_eq!(learn::next_id_with(&[l.clone(), f.clone()], 'F'), "F2");
+    // the subject's whole name, in any script, picks the fact; one of its words alone does not
+    let all = vec![l.clone(), f.clone()];
+    assert_eq!(learn::pick(&all, "who is Zorvex Quill?").len(), 1);
+    assert_eq!(learn::pick(&all, "هل تعرف زورفكس كويل؟").len(), 1);
+    assert!(learn::pick(&all, "who is Zorvex?").is_empty());
+    l.keywords = vec!["window".into()];
+    let all = vec![l.clone(), f.clone()];
+    let p = learn::pick(&all, "a GTK window for Zorvex Quill");
+    let block = learn::text_block(&p);
+    let (a, b) = (block.find("Lessons from").unwrap(), block.find("Facts you learned earlier").unwrap());
+    assert!(a < b && block.contains("- Zorvex Quill makes lamps in Oran.\n") && block.contains("- Ask the GTK version first.\n"));
+    assert!(!learn::text_block(&learn::pick(&[f.clone()], "Zorvex Quill")).contains("Lessons from"));
 }

@@ -156,7 +156,7 @@ pub fn list_lines(lessons: &[Lesson]) -> Vec<String> {
         .map(|l| {
             let mut layers = vec![];
             if l.record.is_some() {
-                layers.push("note record");
+                layers.push(if l.fact { "fact record" } else { "note record" });
             }
             if l.text_ok {
                 layers.push("text");

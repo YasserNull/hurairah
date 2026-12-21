@@ -3,6 +3,9 @@
 //   $HURAIRAH_HOME/lessons/log.jsonl      one line per event: made, checked, saved, removed, used
 //   <project>/.hurairah/lessons/           the same two files for lessons true only in one project:
 //                                          their ids are P1, P2... and they are used only there
+// Facts (F1, F2..., fact.rs) are kept in the general file beside the lessons: the note is a fact a search
+// taught the model, its keywords are the subject's names (whole phrases), and its record is a fact record
+// that listens to the prompt.
 //
 // A lesson has two layers, each switchable in the settings file:
 // - text: the note goes before the user's message when one of its keywords is in it
@@ -47,7 +50,7 @@ pub struct Record {
     pub id: String,    // the lesson's name on the server (the record file's name)
     pub model: String, // the server's model id the record was made for (jasosa_model, hex)
     pub step: u64,     // the token step of the reply it was keyed at
-    pub action: String, // "note", or "both" with @learn +penalty
+    pub action: String, // "note", "both" with @learn +penalty, "fact" for a fact record
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +64,7 @@ pub struct Lesson {
     pub model: String,    // the model's name as the server lists it
     pub record: Option<Record>,
     pub text_ok: bool, // the text layer passed its check
+    pub fact: bool,    // a fact learned from a search (F1...): keywords are the subject's names
 }
 
 pub fn dir() -> PathBuf {
@@ -129,6 +133,7 @@ impl Lesson {
             ("model", Json::str(&self.model)),
             ("record", rec),
             ("text_ok", Json::Bool(self.text_ok)),
+            ("kind", Json::str(if self.fact { "fact" } else { "lesson" })),
         ])
     }
 
@@ -146,20 +151,26 @@ impl Lesson {
                 id,
                 model: s(r, "model"),
                 step: r.get("step").and_then(Json::as_f64).unwrap_or(0.0) as u64,
-                action: if s(r, "action") == "both" { "both".into() } else { "note".into() },
+                action: match s(r, "action").as_str() {
+                    "both" => "both".into(),
+                    "fact" => "fact".into(),
+                    _ => "note".into(),
+                },
             })
         });
+        let fact = s(v, "kind") == "fact";
         let words: Vec<String> = v.get("keywords").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(|k| k.as_str().map(|x| x.to_string())).collect();
         Some(Lesson {
             id,
             created: v.get("created").and_then(Json::as_f64).unwrap_or(0.0) as u64,
             note,
-            keywords: clean_keywords(&words),
+            keywords: if fact { clean_phrases(&words) } else { clean_keywords(&words) },
             prompt: cut(&s(v, "prompt"), MAX_PROMPT),
             feedback: cut(&s(v, "feedback"), MAX_FEEDBACK),
             model: s(v, "model"),
             record,
             text_ok: v.get("text_ok") == Some(&Json::Bool(true)),
+            fact,
         })
     }
 }
@@ -268,6 +279,26 @@ pub fn log(dir: &Path, event: &str, fields: Vec<(&str, Json)>) {
     }
 }
 
+// A fact's keywords: the subject's names as whole phrases (a name is often two words, and in any script),
+// lower case, spaces folded, each at most fact::MAX_SUBJECT characters, no repeats, at most 5.
+pub fn clean_phrases(words: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in words {
+        let k = w.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let k = k.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        if k.is_empty() || k.chars().count() > fact::MAX_SUBJECT || k.chars().any(|c| c.is_control()) || k.contains("<|") {
+            continue;
+        }
+        if !out.contains(&k) {
+            out.push(k);
+        }
+        if out.len() == 5 {
+            break;
+        }
+    }
+    out
+}
+
 // ---- the text layer ----
 
 // a keyword is found as a whole word: what is next to it is not a letter or digit
@@ -310,11 +341,22 @@ pub fn pick<'a>(lessons: &'a [Lesson], message: &str) -> Vec<(&'a Lesson, Vec<St
     out
 }
 
-// what goes before the user's message
+// what goes before the user's message: lessons, then facts, each under its own line
 pub fn text_block(picked: &[(&Lesson, Vec<String>)]) -> String {
-    let mut s = String::from("Lessons from this user's earlier corrections (follow them where they apply):\n");
-    for (l, _) in picked {
-        s.push_str(&format!("- {}\n", l.note));
+    let mut s = String::new();
+    let lessons: Vec<&Lesson> = picked.iter().map(|(l, _)| *l).filter(|l| !l.fact).collect();
+    let facts: Vec<&Lesson> = picked.iter().map(|(l, _)| *l).filter(|l| l.fact).collect();
+    if !lessons.is_empty() {
+        s.push_str("Lessons from this user's earlier corrections (follow them where they apply):\n");
+        for l in lessons {
+            s.push_str(&format!("- {}\n", l.note));
+        }
+    }
+    if !facts.is_empty() {
+        s.push_str("Facts you learned earlier from a search (use them where they apply):\n");
+        for l in facts {
+            s.push_str(&format!("- {}\n", l.note));
+        }
     }
     s
 }
