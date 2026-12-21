@@ -4281,6 +4281,15 @@ impl Repl {
                 self.save();
                 self.next_call(tx)
             }
+            // the server refused the request as longer than its context: compacted (with no room, from what is
+            // kept word for word) and sent once more
+            Err(StreamError::Failed(e)) if a.content.is_empty() && !self.compact_retry && self.model.ctx.is_some() && compact_ui::too_long(&e) => {
+                self.compact_retry = true;
+                out(&format!("{}· the server says the request is longer than the context ({}): compacting{}\n", dim, cut(&e, 120), r));
+                self.prompt_used = self.prompt_used.max(self.model.ctx.unwrap_or(0));
+                self.used_len = self.messages.len();
+                self.compact_start(true, tx)
+            }
             Err(StreamError::Failed(e)) if a.sent_tools && a.content.is_empty() && self.mode == Mode::Native && refuses_tools(&e) => {
                 // llama-server without --jinja takes no tools in the request: the model writes calls as text
                 self.mode = Mode::Text;

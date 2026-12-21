@@ -239,3 +239,26 @@ fn compact_command_compacts_between_turns() {
     assert!(sum.contains("Goal: greetings.") && sum.contains("The user's last message (answered):\nsay hello"), "{}", sum);
     assert!(text_of(&last[3]).starts_with("after compact"));
 }
+
+#[test]
+fn a_request_the_server_refuses_as_too_long_is_compacted_and_sent_again() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models(path) {
+            return r;
+        }
+        if n == 1 {
+            return http("400 Bad Request", "application/json", r#"{"error":{"message":"request exceeds the context window: prompt (12000 tokens) + max tokens (0) exceeds the context (10000)","type":"invalid_request_error","code":"context_length_exceeded"}}"#);
+        }
+        answer("Short now.", 200, 5)
+    }));
+    let (out, _home) = run_in(port, "a very long message\n", "over");
+    if std::env::var("SHOW").is_ok() { eprintln!("-----\n{}\n-----", out); }
+    assert!(out.contains("longer than the context"), "{}", out);
+    assert!(out.contains("no room left for a summary"), "{}", out);
+    assert!(out.contains("Short now."), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 2, "{:?}", got);
+    let last = messages(&got[1]);
+    assert!(text_of(&last[1]).contains("none could be written"), "{:?}", last);
+    assert!(text_of(last.last().unwrap()).starts_with("a very long message"));
+}
