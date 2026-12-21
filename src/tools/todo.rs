@@ -175,6 +175,11 @@ pub fn result(items: &[Item]) -> String {
 pub const PLAN_ONLY: &str = "Not run now: the plan is saved, so this planning answer only finishes in text, and each step comes to you as a turn of its own. Do this in its step.";
 
 // what a change to the project's code gets back when no plan was made for this request yet
+// what a code write gets back while the request's named experts or skills have not been brought in yet
+pub fn named_first_note(first: &[String]) -> String {
+    format!("Not done: this request named what comes before any code, and it has not been done yet: {}. Call the expert tool for each named expert (and for a missing skill, the expert tool with name skills, then save and load the skill), follow them, and then write the code in the steps.", first.join("; "))
+}
+
 pub const PLAN_FIRST: &str = "Not done: work that changes the project's code starts with a plan. Call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.";
 
 // the note at the end of the planning answer's last request (no tools are offered there)

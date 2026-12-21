@@ -1044,3 +1044,31 @@ fn the_planner_brings_the_programmer() {
     let got = got.lock().unwrap();
     assert!(got[1].contains("planner on this request") && got[1].contains("its units are the plan's steps") && got[1].contains("careful programmer"), "the programmer's text is in the result");
 }
+
+fn named_call(id: &str, name: &str, args: &str) -> String {
+    let a = hurairah::json::Json::str(args).dump();
+    format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{}","type":"function","function":{{"name":"{}","arguments":{}}}}}]}}}}]}}"#, id, name, a)
+}
+
+// A real run named @experts/planner, @experts/programmer and a skill not saved yet; the model loaded the skill, got
+// "no skill", called no expert and wrote the code. What the request names comes first: the missing skill's load says
+// to make it, and code waits for the named experts and the skill (naming the planner is not calling it)
+#[test]
+fn named_experts_and_a_missing_skill_come_before_any_code() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[named_call("s1", "skill", r#"{"action": "load", "name": "area-craft"}"#), done("tool_calls")]),
+            2 => sse(&[named_call("w1", "write", r#"{"path": "main.c", "content": "int main(void){return 0;}\n"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Stopped at turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it @experts/planner @experts/programmer @skill/area-craft\n");
+    assert!(out.contains("Skill area-craft · not saved yet: it is made first"), "{}", out);
+    assert!(out.contains("write · not run: first the planner expert, the programmer expert, the skill area-craft"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("This request asks for it, so make it before the work"), "{}", &got[1][got[1].len().saturating_sub(600)..]);
+    assert!(got[2].contains("Not done: this request named what comes before any code"), "{}", &got[2][got[2].len().saturating_sub(600)..]);
+}

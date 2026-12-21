@@ -1055,7 +1055,9 @@ pub struct Repl {
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
     fact_asked: bool,         // the request ended with @learn: its answer's fact is learned (learn/fact.rs)
-    planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
+    planner_used: bool,       // this request had the planner's instructions (the expert tool gave them)
+    planner_named: bool,      // the request named @experts/planner (the model was asked to call it; that is not a call)
+    experts_called: Vec<String>, // the experts whose instructions this request had, by name
     plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
     listed: bool,             // a to-do list was written in this request (stays true after its steps and the testing turn)
     fix_known: Vec<(tools::errors::Error, String)>, // build and test errors made fix steps in this request, with the command that gave them
@@ -1606,6 +1608,8 @@ impl Repl {
             todo_new: false,
             fact_asked: false,
             planner_used: false,
+            planner_named: false,
+            experts_called: vec![],
             plan_asked: false,
             listed: false,
             fix_known: vec![],
@@ -2517,6 +2521,8 @@ impl Repl {
         self.todo_new = false;
         self.fact_asked = false;
         self.planner_used = false;
+        self.planner_named = false;
+        self.experts_called.clear();
         self.plan_asked = false;
         self.listed = false;
         self.plan_only = false;
@@ -2572,8 +2578,10 @@ impl Repl {
         // @search, @command, @research are hints: the message stays as written, with a note after it
         // @skill/<name> (the advisor's): load the saved ones, make the missing ones first
         let skill_note = if self.sw.skills { crate::skills::mention_note(line, self.project_root().as_deref(), &self.skills_project) } else { None };
+        // a named planner is a request to call it, not a call: the plan-first gate stays until its instructions are in
+        // (a real run named it, never called it, and wrote the whole program as text)
         if self.sw.experts && crate::experts::mentioned(line).iter().any(|n| n == "planner") {
-            self.planner_used = true;
+            self.planner_named = true;
         }
         // the first prompt of a request is the user's (or the advisor's rewrite of it): /fission's workers get it
         if self.request_line.is_none() {
@@ -4648,6 +4656,30 @@ impl Repl {
     // /steps with the experts: no plan was made for this request yet (no planner, no to-do list, no step), so a
     // change to the code waits for it: the plan comes first for every work request, whether or not the advisor
     // named the planner (a prompt it passed as clear went straight to the code)
+    // what the request named that has to come before code: experts not called yet, and named skills not saved yet
+    // (with the skills expert not called). Steps' turns and /fission workers are past it.
+    fn named_first(&self) -> Vec<String> {
+        if self.drive.is_some() || self.fission.as_ref().map(|f| f.working()).unwrap_or(false) {
+            return vec![];
+        }
+        let Some(line) = self.request_line.as_deref() else { return vec![] };
+        let mut v: Vec<String> = Vec::new();
+        if self.sw.experts {
+            for n in crate::experts::mentioned(line) {
+                if !self.experts_called.contains(&n) {
+                    v.push(format!("the {} expert", n));
+                }
+            }
+        }
+        if self.sw.skills && !self.experts_called.iter().any(|n| n == "skills") {
+            let miss = crate::skills::missing(self.project_root().as_deref(), &crate::skills::mentioned(line));
+            if !miss.is_empty() {
+                v.push(format!("the skill{} {} (the skills expert makes {})", if miss.len() == 1 { "" } else { "s" }, miss.join(", "), if miss.len() == 1 { "it" } else { "them" }));
+            }
+        }
+        v
+    }
+
     fn plan_first(&self) -> bool {
         self.sw.steps && self.sw.todo && self.sw.experts && self.drive.is_none() && !self.planner_used && !self.todo_new && !self.listed && !self.plan_only && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
     }
@@ -4662,7 +4694,7 @@ impl Repl {
     // goes one step, one unit of code, at a time. Once per request.
     fn plan_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
         // `listed`, not todo_new: the testing turn sets todo_new back, and a list made and gone through is a list
-        if !self.sw.steps || !self.sw.todo || !self.planner_used || self.plan_asked || self.listed || self.todo_new || self.drive.is_some() {
+        if !self.sw.steps || !self.sw.todo || !(self.planner_used || self.planner_named) || self.plan_asked || self.listed || self.todo_new || self.drive.is_some() {
             return None;
         }
         self.plan_asked = true;
@@ -5163,6 +5195,15 @@ impl Repl {
                         self.add_result(&call, "the skills expert designs a skill only when the user asks for one by name (@experts/skills) or an advisor says to. Do not call it on your own; answer without it.");
                         continue;
                     }
+                    if crate::experts::text(&name).is_some() && !self.experts_called.contains(&name) {
+                        self.experts_called.push(name.clone());
+                        if name == "programmer" && self.sw.steps && self.sw.todo {
+                            self.experts_called.push("planner".into());
+                        }
+                        if name == "planner" && self.sw.steps && self.sw.todo {
+                            self.experts_called.push("programmer".into());
+                        }
+                    }
                     match crate::experts::text(&name) {
                         // code work is work to plan: the programmer comes with the planner when this request has
                         // not had the planner yet (a model or an advisor can name the programmer alone)
@@ -5242,8 +5283,15 @@ impl Repl {
                                     self.add_result(&call, &format!("The skill {}. Follow it for this request:\n\n{}", n.trim(), t));
                                 }
                                 Err(e) => {
-                                    self.tool_line(&format!("Skill · {}", cut(&e, 60)));
-                                    self.add_result(&call, &e);
+                                    // a skill the request named that is not saved yet is made first, not skipped
+                                    let named = self.request_line.as_deref().map(crate::skills::mentioned).unwrap_or_default();
+                                    if named.iter().any(|x| x == n.trim()) {
+                                        self.tool_line(&format!("Skill {} · not saved yet: it is made first", n.trim()));
+                                        self.add_result(&call, &format!("{}. This request asks for it, so make it before the work: call the expert tool with name skills, research the area, write the skill and save it with the skill tool, then load it.", e));
+                                    } else {
+                                        self.tool_line(&format!("Skill · {}", cut(&e, 60)));
+                                        self.add_result(&call, &e);
+                                    }
                                 }
                             }
                             continue;
@@ -5341,6 +5389,11 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
+                "edit" | "write" if !self.named_first().is_empty() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
+                    let first = self.named_first();
+                    self.tool_line(&format!("{} · not run: first {}", name, first.join(", ")));
+                    self.add_result(&call, &todo::named_first_note(&first));
+                }
                 "edit" | "write" if self.plan_first() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
                     self.tool_line(&format!("{} · not run: plan first (the planner, then the steps)", name));
                     self.add_result(&call, todo::PLAN_FIRST);
@@ -5397,6 +5450,16 @@ impl Repl {
                             continue;
                         }
                     };
+                    // the request's named experts or skills not brought in yet: a command that writes code waits too
+                    if !self.named_first().is_empty() {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if let Some(f) = tools::write::writes_code(&cmd, &cwd) {
+                            let first = self.named_first();
+                            self.tool_line(&format!("Did not run {} · it writes {}: first {}", cut(&cmd, 60), f, first.join(", ")));
+                            self.add_result(&call, &todo::named_first_note(&first));
+                            continue;
+                        }
+                    }
                     // no plan yet for this request: a command that writes a code file waits for the plan
                     if self.plan_first() {
                         let cwd = std::env::current_dir().unwrap_or_default();
