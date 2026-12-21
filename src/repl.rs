@@ -5423,6 +5423,13 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
+                // a step's turn writes a part at a time: a write or an edit's new text over PART_LINES is refused
+                // before anything is written
+                "edit" | "write" if self.drive.is_some() && call.arg(if name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0) > tools::command::PART_LINES => {
+                    let n = call.arg(if name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0);
+                    self.tool_line(&format!("{} {} · not run: {} lines at once (at most {} in a step)", name, cut(call.arg("path").unwrap_or_default().trim(), 60), n, tools::command::PART_LINES));
+                    self.add_result(&call, &tools::command::part_refusal(if name == "write" { "write" } else { "edit" }, n));
+                }
                 "edit" | "write" if !self.named_first().is_empty() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
                     let first = self.named_first();
                     self.tool_line(&format!("{} · not run: first {}", name, first.join(", ")));
@@ -5500,6 +5507,17 @@ impl Repl {
                         if let Some(f) = tools::write::writes_code(&cmd, &cwd) {
                             self.tool_line(&format!("Did not run {} · it writes {}: plan first (the planner, then the steps)", cut(&cmd, 60), f));
                             self.add_result(&call, todo::PLAN_FIRST);
+                            continue;
+                        }
+                    }
+                    // /steps: a command that writes a code file of more than PART_LINES lines at once (a
+                    // here-document) is refused in a step's turn, as a write of that size is
+                    if self.drive.is_some() && cmd.lines().count() > tools::command::PART_LINES && (cmd.contains("<<") || cmd.contains('>')) {
+                        let cwd = std::env::current_dir().unwrap_or_default();
+                        if tools::write::writes_code(&cmd, &cwd).is_some() {
+                            let n = cmd.lines().count();
+                            self.tool_line(&format!("Did not run {} · {} lines at once (at most {} in a step)", cut(&cmd, 60), n, tools::command::PART_LINES));
+                            self.add_result(&call, &tools::command::part_refusal("command", n));
                             continue;
                         }
                     }

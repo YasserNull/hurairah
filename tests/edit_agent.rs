@@ -364,3 +364,33 @@ fn a_fission_worker_does_not_create_a_later_steps_file() {
     assert!(out.contains("it creates main.c: a later step's file"), "{}", out);
     assert!(got.lock().unwrap().iter().any(|b| b.contains("Files that later steps create")));
 }
+
+#[test]
+fn a_step_writes_at_most_150_lines_at_a_time() {
+    // a real run's workers still wrote large parts: the note came after the write. In a step's turn a write over
+    // 150 lines is refused before anything is written; parts of up to 150 lines go
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let lines = |k: usize, from: usize| (from..from + k).map(|i| format!("x{} = {}", i, i)).collect::<Vec<_>>().join("\n") + "\n";
+        let w = |id: &str, content: String, append: bool| {
+            let a = hurairah::json::Json::obj(vec![("path", hurairah::json::Json::str("big.py")), ("content", hurairah::json::Json::str(&content)), ("append", hurairah::json::Json::Bool(append))]).dump();
+            call(id, "write", &a)
+        };
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "write big.py"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[w("w1", lines(200, 0), false), done("tool_calls")]),
+            4 => sse(&[w("w2", lines(120, 0), false), done("tool_calls")]),
+            5 => sse(&[w("w3", lines(80, 120), true), done("tool_calls")]),
+            6 => sse(&[call("c1", "command", r#"{"cmd": "python3 -c 1"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission off\nmake it\n", &["big.py"]);
+    assert!(out.contains("write big.py · not run: 200 lines at once (at most 150 in a step)"), "{}", out);
+    assert_eq!(files[0].lines().count(), 200, "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[3].contains("not done: that write holds 200 lines") && got[3].contains("Nothing was written"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
+}

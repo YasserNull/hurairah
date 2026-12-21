@@ -70,6 +70,18 @@ pub fn parts_text(lines: usize) -> String {
     )
 }
 
+// In a step's turn, the most lines one write, one edit's new text or one command that writes a file may hold: more is
+// refused before anything is written (a note after the write left the worker writing large parts all the same)
+pub const PART_LINES: usize = 150;
+
+// what a write, an edit or a command over PART_LINES gets back in a step's turn (nothing was written)
+pub fn part_refusal(what: &str, lines: usize) -> String {
+    format!(
+        "not done: that {} holds {} lines, and a step writes at most {} lines at a time. Nothing was written. Write the first part of at most {} lines (a new file with the write tool, the rest added with append true; a file that exists with the edit tool), run its check, then write the next part.",
+        what, lines, PART_LINES, PART_LINES
+    )
+}
+
 // kill(2) on the whole process group, straight from the C library std already links: the `kill` program
 // differs between systems (Termux's toybox), and a kill that silently failed left a command running forever
 extern "C" {
