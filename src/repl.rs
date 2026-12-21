@@ -27,7 +27,7 @@ use init_ui::{InitDone, InitPending, ProbeDone};
 use topic_ui::{TopicDone, TopicRun};
 use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
-use crate::learn::{self, flow, kind::{self as learn_kind, Kind}, ui::{self as learn_ui, LearnArg}};
+use crate::learn::{self, fact as learn_fact, factflow, flow, kind::{self as learn_kind, Kind}, ui::{self as learn_ui, LearnArg}};
 use std::path::PathBuf;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
@@ -314,7 +314,7 @@ pub fn switch_desc(name: &str, sw: &Switches) -> Option<String> {
         "/jasosa" => (sw.jasosa, "@jasosa (fixing itself with note records)"),
         "/learn" => {
             return Some(if sw.learn {
-                format!("lessons are on (text {}, notes {}); list, remove, on/off", if sw.learn_text { "on" } else { "off" }, if sw.learn_notes { "on" } else { "off" })
+                format!("lessons are on (text {}, notes {}, facts {}); list, remove, on/off", if sw.learn_text { "on" } else { "off" }, if sw.learn_notes { "on" } else { "off" }, if sw.learn_facts { "on" } else { "off" })
             } else {
                 "lessons are off; /learn on turns them on".into()
             })
@@ -806,6 +806,7 @@ enum Ev {
     ToolEnd(Call, String, String), // a tool that ran on its own thread: the call, what the model gets, the line shown
     LearnSay(String),              // @learn: what it is doing now
     LearnEnd(Box<flow::Input>, Result<flow::Draft, String>),
+    FactEnd(Box<factflow::Input>, Result<factflow::Run, String>), // a fact learned from a search: its draft, or why none
     LearnKind(Box<KindPending>, Result<Option<(Kind, bool)>, String>), // the model's reading: correction or topic, and if it is sure
     InitSay(String),        // /init: what it is doing now
     InitEnd(Box<InitDone>),
@@ -834,6 +835,7 @@ struct Learning {
 struct KindPending {
     text: String,
     both: bool,
+    fact: bool, // @learn was the last word: it may be a question to learn from
 }
 
 // a tool running on its own thread (search, command)
@@ -1052,6 +1054,7 @@ pub struct Repl {
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
     todo: Vec<todo::Item>,    // the model's to-do list for this chat
     todo_new: bool,           // the to-do list was written during this request (so /steps may go through it)
+    fact_asked: bool,         // the request ended with @learn: its answer's fact is learned (learn/fact.rs)
     planner_used: bool,       // this request brought in the planner (the expert tool, or @experts/planner)
     plan_asked: bool,         // the turn that asks for the to-do list (the planner was used, no list) has run
     listed: bool,             // a to-do list was written in this request (stays true after its steps and the testing turn)
@@ -1601,6 +1604,7 @@ impl Repl {
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
             todo: vec![],
             todo_new: false,
+            fact_asked: false,
             planner_used: false,
             plan_asked: false,
             listed: false,
@@ -1971,7 +1975,7 @@ impl Repl {
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
             let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
-            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_) | Step::ContinueAsk(_))) {
+            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::FactReview(_) | Step::FactEdit(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_) | Step::ContinueAsk(_))) {
                 if let Some(line) = pending.pop_front() {
                     // /continue: y, yes or an empty line go on, n or no end the answer; any other line is not an
                     // answer to it (the answer ends, and the line goes as the next message)
@@ -2007,6 +2011,7 @@ impl Repl {
                     // nobody left to answer: nothing is saved (answers already given are kept)
                     match std::mem::replace(&mut busy, Step::Idle) {
                         Step::Review(b) | Step::EditNote(b) => self.learn_discard(&b.0, "no answer came"),
+                        Step::FactReview(b) | Step::FactEdit(b) => self.fact_discard(&b.0, "no answer came"),
                         Step::InitAsk(p) => {
                             self.init_answers(*p);
                         }
@@ -2116,7 +2121,7 @@ impl Repl {
                                 }
                                 _ => {}
                             }
-                            if let Step::Review(_) | Step::InitReview(_) = &busy {
+                            if let Step::Review(_) | Step::InitReview(_) | Step::FactReview(_) = &busy {
                                 let ans = match k {
                                     Key::Cr | Key::Lf => "",
                                     Key::Char('y') | Key::Char('Y') => "y",
@@ -2133,6 +2138,12 @@ impl Repl {
                                         screen = Screen::default();
                                         screen.draw(&ed, &[]);
                                         busy = Step::EditNote(b);
+                                    }
+                                    Step::FactEdit(b) => {
+                                        ed = Editor { buf: b.0.ex.fact.clone(), ..ed.fresh() };
+                                        screen = Screen::default();
+                                        screen.draw(&ed, &[]);
+                                        busy = Step::FactEdit(b);
                                     }
                                     Step::InitAsk(p) => {
                                         ed = ed.fresh();
@@ -2285,7 +2296,7 @@ impl Repl {
                                     tmp.sel = 0;
                                     screen.clear_menu(&tmp);
                                     out("\n");
-                                    if let Step::EditNote(_) | Step::InitAsk(_) | Step::ProbeReview(_) | Step::AdviseAsk(_) = &busy {
+                                    if let Step::EditNote(_) | Step::FactEdit(_) | Step::InitAsk(_) | Step::ProbeReview(_) | Step::AdviseAsk(_) = &busy {
                                         let b = std::mem::replace(&mut busy, Step::Idle);
                                         match self.on_line(b, &line, &tx) {
                                             Step::Idle => next = Some(Step::Idle),
@@ -2452,6 +2463,11 @@ impl Repl {
                         next = Some(self.learn_done(l, *inp, res));
                     }
                 }
+                Ev::FactEnd(inp, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.fact_done(l, *inp, res));
+                    }
+                }
                 Ev::ToolEnd(call, text, line) => {
                     if let Step::Tool(t) = std::mem::replace(&mut busy, Step::Idle) {
                         if t.call.id == call.id {
@@ -2499,6 +2515,7 @@ impl Repl {
         }
         // a message of the user's own: a new request, so the steps of the last one are not gone through again
         self.todo_new = false;
+        self.fact_asked = false;
         self.planner_used = false;
         self.plan_asked = false;
         self.listed = false;
@@ -2539,7 +2556,7 @@ impl Repl {
         self.repeats.clear();
         self.backs = 0;
         if let Some((feedback, both)) = learn_ui::learn_mention(line) {
-            return self.learn_start(feedback, both, tx);
+            return self.learn_start(feedback, both, learn_fact::fact_question(line).is_some(), tx);
         }
         // /code-reviewer: the files as they are now, to review what this request changes (a step of /steps
         // takes its own snapshot when it starts)
@@ -2944,8 +2961,9 @@ impl Repl {
         }
     }
 
-    // @learn: a correction or a topic (learn_kind: +fix/+topic, no answer yet, else the model reads it)
-    fn learn_start(&mut self, feedback: String, both: bool, tx: &Sender<Ev>) -> Step {
+    // @learn: a correction, a topic, or (@learn last) a question to learn from (learn_kind: +fix/+topic/+fact,
+    // no answer yet, else the model reads it)
+    fn learn_start(&mut self, feedback: String, both: bool, fact: bool, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         if !self.sw.learn {
             out(&format!("{}@learn is off: /learn on turns it on{}\n", d, r));
@@ -2957,20 +2975,25 @@ impl Repl {
             return Step::Idle;
         }
         if let Some(k) = flag {
-            let why = if k == Kind::Fix { "+fix" } else { "+topic" };
+            let why = match k {
+                Kind::Fix => "+fix",
+                Kind::Topic => "+topic",
+                Kind::Fact => "+fact",
+            };
             return self.learn_as(k, text, both, why, tx);
         }
         let idx = match self.last_answer() {
             Some(i) => i,
+            None if fact => return self.learn_as(Kind::Fact, text, both, "@learn at the end, no answer in this chat yet", tx),
             None => return self.learn_as(Kind::Topic, text, both, "no answer in this chat yet", tx),
         };
         let content = |m: &Json, k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let answer = content(&self.messages[idx], "content");
         let question = self.messages[..idx].iter().rev().find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user")).map(|m| content(m, "content")).unwrap_or_default();
-        let req = api::chat_request(&self.model.id, &learn_kind::request(&question, &answer, &text), self.judge_effort().as_deref());
+        let req = api::chat_request(&self.model.id, &learn_kind::request_with(&question, &answer, &text, fact), self.judge_effort().as_deref());
         let cancel = Arc::new(AtomicBool::new(false));
         let (ep, c2, tx) = (self.ep.clone(), cancel.clone(), tx.clone());
-        let p = KindPending { text, both };
+        let p = KindPending { text, both, fact };
         thread::spawn(move || {
             let res = learn::server::ask(&ep, &req, None, c2).map(|v| learn_kind::parse(if v.content.trim().is_empty() { &v.reasoning } else { &v.content }));
             let _ = tx.send(Ev::LearnKind(Box::new(p), res));
@@ -2989,9 +3012,9 @@ impl Repl {
                 out(&format!("{}@learn stopped{}\n\n", d, r));
                 Step::Idle
             }
-            Ok(Some((k, true))) => self.learn_as(k, p.text, p.both, "the model read it so", tx),
+            Ok(Some((k, true))) if k != Kind::Fact || p.fact => self.learn_as(k, p.text, p.both, "the model read it so", tx),
             _ => {
-                out(&format!("{}{}{} ", b, learn_kind::ASK, r));
+                out(&format!("{}{}{} ", b, if p.fact { learn_kind::ASK3 } else { learn_kind::ASK }, r));
                 if !self.tty {
                     out("\n");
                 }
@@ -3002,8 +3025,8 @@ impl Repl {
 
     fn kind_line(&mut self, p: KindPending, line: &str, tx: &Sender<Ev>) -> Step {
         match learn_kind::key(line) {
-            Some(k) => self.learn_as(k, p.text, p.both, "you said", tx),
-            None => {
+            Some(k) if k != Kind::Fact || p.fact => self.learn_as(k, p.text, p.both, "you said", tx),
+            _ => {
                 out(&format!("{}nothing started{}\n\n", self.c(DIM), self.c(RESET)));
                 Step::Idle
             }
@@ -3016,6 +3039,7 @@ impl Repl {
         match k {
             Kind::Fix => self.learn_fix(text, both, tx),
             Kind::Topic => self.topic_start(text, tx),
+            Kind::Fact => self.fact_ask(text, tx),
         }
     }
 
@@ -3166,8 +3190,198 @@ impl Repl {
                 Step::Topic(t)
             }
             Step::InitReview(_) | Step::InitAsk(_) => self.init_line(s, line, tx),
+            s @ (Step::FactReview(_) | Step::FactEdit(_)) => self.fact_line(s, line, tx),
             other => self.learn_line(other, line, tx),
         }
+    }
+
+    // ---- facts (learn/fact.rs, learn/factflow.rs) ----
+
+    // @learn at the end of a question: it is asked as any question, and its answer's fact is learned after
+    fn fact_ask(&mut self, question: String, tx: &Sender<Ev>) -> Step {
+        self.fact_asked = true;
+        self.part_start(&question);
+        self.submit_now(&question, tx)
+    }
+
+    // After an answer: with /learn and /learn facts on, a turn that searched (or a question that ended with
+    // @learn) goes through factflow on its own thread. Not for a request that ran steps: that is work, not a
+    // question.
+    fn fact_after(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        let asked = std::mem::take(&mut self.fact_asked);
+        if !self.sw.learn || !self.sw.learn_facts || self.drive.is_some() || self.fission.is_some() {
+            return None;
+        }
+        let turn = learn_fact::last_turn(&self.messages);
+        if turn.is_empty() || (!asked && !learn_fact::used_search(turn)) {
+            return None;
+        }
+        let text = |m: &Json| m.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let question = text(&turn[0]);
+        let answer = turn.iter().rev().find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant")).map(text).unwrap_or_default();
+        if question.trim().is_empty() || answer.trim().is_empty() {
+            return None;
+        }
+        let results = learn_fact::search_results(turn);
+        out(&format!("{}· learning the fact this answer found (/learn facts off stops this){}\n", self.c(DIM), self.c(RESET)));
+        let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
+        let inp = factflow::Input {
+            ep: self.ep.clone(),
+            model: self.model.id.clone(),
+            judge_effort: self.judge_effort(),
+            effort: self.effort_now(),
+            system: self.messages.first().filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("system")).map(text).unwrap_or_default(),
+            tools: defs,
+            question: question.chars().take(learn::MAX_PROMPT).collect(),
+            answer,
+            results,
+            asked,
+            jasosa: self.jasosa.clone(),
+            notes_on: self.sw.learn_notes,
+            text_on: self.sw.learn_text,
+            saved: self.lessons_all(),
+            again: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        Some(self.fact_spawn(inp, tx))
+    }
+
+    fn fact_spawn(&mut self, inp: factflow::Input, tx: &Sender<Ev>) -> Step {
+        let cancel = inp.cancel.clone();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let t2 = tx.clone();
+            let res = factflow::run(&inp, |s| {
+                let _ = t2.send(Ev::LearnSay(s.to_string()));
+            });
+            let _ = tx.send(Ev::FactEnd(Box::new(inp), res));
+        });
+        Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
+    }
+
+    fn fact_done(&mut self, l: Learning, inp: factflow::Input, res: Result<factflow::Run, String>) -> Step {
+        let (d, b, red, r) = (self.c(DIM), self.c(BOLD), self.c(RED), self.c(RESET));
+        if self.tty && !l.phase.is_empty() {
+            out("\n");
+        }
+        let draft = match res {
+            Err(e) if e == "stopped" => {
+                out(&format!("{}fact learning stopped, nothing saved{}\n\n", d, r));
+                return Step::Idle;
+            }
+            Err(e) => {
+                out(&format!("{}learning the fact: {}{}\n\n", red, e, r));
+                learn::log(&learn::dir(), "failed", vec![("error", Json::str(&e)), ("kind", Json::str("fact"))]);
+                return Step::Idle;
+            }
+            Ok(factflow::Run::Nothing(why)) => {
+                out(&format!("{}· no fact to learn: {}{}\n\n", d, why, r));
+                return Step::Idle;
+            }
+            Ok(factflow::Run::Knew(_)) => {
+                out(&format!("{}· asked again with no tools, the model already said it: nothing to learn{}\n\n", d, r));
+                return Step::Idle;
+            }
+            Ok(factflow::Run::Draft(dr)) => *dr,
+        };
+        for (i, line) in learn_ui::fact_review_lines(&draft).iter().enumerate() {
+            if i == 0 {
+                out(&format!("{}{}{}\n", b, line, r));
+            } else {
+                out(&format!("{}\n", line));
+            }
+        }
+        match learn_ui::fact_save_question(&draft) {
+            None => {
+                self.fact_discard(&draft, "no check passed");
+                out("\n");
+                Step::Idle
+            }
+            Some((q, _)) => {
+                out(&format!("{}{}{} ", b, q, r));
+                if !self.tty {
+                    out("\n");
+                }
+                Step::FactReview(Box::new((draft, inp)))
+            }
+        }
+    }
+
+    fn fact_discard(&self, d: &factflow::Draft, why: &str) {
+        out(&format!("{}nothing saved ({}){}\n", self.c(DIM), why, self.c(RESET)));
+        learn::log(&learn::dir(), "declined", vec![("note", Json::str(&d.ex.fact)), ("why", Json::str(why)), ("kind", Json::str("fact"))]);
+    }
+
+    fn fact_ask_again(&self, d: &factflow::Draft) {
+        if let Some((q, _)) = learn_ui::fact_save_question(d) {
+            out(&format!("{}{}{} ", self.c(BOLD), q, self.c(RESET)));
+            if !self.tty {
+                out("\n");
+            }
+        }
+    }
+
+    // an answer to the fact's review (y, n, e, or Enter for the default), or the edited fact
+    fn fact_line(&mut self, s: Step, line: &str, tx: &Sender<Ev>) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        match s {
+            Step::FactReview(bx) => {
+                let yes = learn_ui::fact_save_question(&bx.0).map(|(_, y)| y).unwrap_or(false);
+                match line.trim().to_lowercase().as_str() {
+                    "y" | "yes" => self.fact_save(&bx.0, &bx.1),
+                    "" if yes => self.fact_save(&bx.0, &bx.1),
+                    "" | "n" | "no" => {
+                        self.fact_discard(&bx.0, "you said no");
+                        out("\n");
+                        Step::Idle
+                    }
+                    "e" | "edit" => {
+                        out(&format!("{}type the fact in one plain English sentence and press Enter (an empty line goes back){}\n", d, r));
+                        Step::FactEdit(bx)
+                    }
+                    _ => {
+                        self.fact_ask_again(&bx.0);
+                        Step::FactReview(bx)
+                    }
+                }
+            }
+            Step::FactEdit(bx) => {
+                let fact = line.trim();
+                if fact.is_empty() {
+                    self.fact_ask_again(&bx.0);
+                    return Step::FactReview(bx);
+                }
+                let (mut draft, mut inp) = *bx;
+                match learn::clean_note(fact) {
+                    Ok(f) => draft.ex.fact = f,
+                    Err(e) => {
+                        out(&format!("{}{}{}\n", red, e, r));
+                        self.fact_ask_again(&draft);
+                        return Step::FactReview(Box::new((draft, inp)));
+                    }
+                }
+                inp.again = Some(draft);
+                inp.cancel = Arc::new(AtomicBool::new(false));
+                out(&format!("{}checking the new fact{}\n", d, r));
+                self.fact_spawn(inp, tx)
+            }
+            other => other,
+        }
+    }
+
+    fn fact_save(&mut self, draft: &factflow::Draft, inp: &factflow::Input) -> Step {
+        let (d, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        match factflow::keep(&inp.ep, draft, &inp.question, &inp.model) {
+            Ok(k) => {
+                if let Some(w) = &k.warning {
+                    out(&format!("{}{}{}\n", red, w, r));
+                }
+                out(&format!("{}Saved {} ({}): {}{}\n", d, k.id, k.layers, draft.ex.fact, r));
+            }
+            Err(e) => out(&format!("{}{}{}\n", red, e, r)),
+        }
+        out("\n");
+        Step::Idle
     }
 
     fn learn_discard(&self, d: &flow::Draft, why: &str) {
@@ -3269,11 +3483,12 @@ impl Repl {
                 if a == LearnArg::Status {
                     let server = if self.jasosa.is_some() { "this server takes note records" } else { "this server takes no note records, so lessons are text only" };
                     out(&format!(
-                        "{}learn {} · text lessons {} · note records {} · {}{}\n",
+                        "{}learn {} · text lessons {} · note records {} · facts {} · {}{}\n",
                         d,
                         onoff(self.sw.learn),
                         onoff(self.sw.learn_text),
                         onoff(self.sw.learn_notes),
+                        onoff(self.sw.learn_facts),
                         server,
                         r
                     ));
@@ -3297,6 +3512,16 @@ impl Repl {
                 self.sw.learn_text = on;
                 let what = if on { "on: a saved lesson whose keywords are in your message goes before it" } else { "off: lessons are not added to messages as text" };
                 out(&format!("{}text lessons {}{}\n", d, what, r));
+                self.save_switches();
+            }
+            LearnArg::Facts(on) => {
+                self.sw.learn_facts = on;
+                let what = if on {
+                    "on: when an answer used a search (or the question ends with @learn), the fact it found is checked and offered to keep"
+                } else {
+                    "off: answers that used a search are not learned from"
+                };
+                out(&format!("{}facts {}{}\n", d, what, r));
                 self.save_switches();
             }
             LearnArg::Notes(on) => {
@@ -4261,6 +4486,9 @@ impl Repl {
                         return s;
                     }
                     self.end_jobs();
+                    if let Some(s) = self.fact_after(tx) {
+                        return s;
+                    }
                     return Step::Idle;
                 }
                 if self.plan_closing() {
@@ -5876,6 +6104,8 @@ enum Step {
     Learning(Learning),
     Review(Box<(flow::Draft, flow::Input)>),   // a lesson draft, waiting for y, e or n
     EditNote(Box<(flow::Draft, flow::Input)>), // the line being typed is the new note
+    FactReview(Box<(factflow::Draft, factflow::Input)>), // a fact draft, waiting for y, e or n
+    FactEdit(Box<(factflow::Draft, factflow::Input)>),   // the line being typed is the new fact
     LearnKind(Box<KindPending>),               // waiting for c (correction) or t (topic)
     Initing(Learning),             // /init running on its own thread
     InitReview(Box<InitPending>),  // AGENTS.md and notes, waiting for y, e or n

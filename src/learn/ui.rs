@@ -2,6 +2,7 @@
 // @learn, the review of a draft lesson, and the list of saved ones.
 
 use super::check::Layer;
+use super::factflow;
 use super::flow::{Draft, Outcome};
 use super::locate::How;
 use super::Lesson;
@@ -13,6 +14,7 @@ pub enum LearnArg {
     Set(bool),          // /learn on|off
     Text(bool),         // /learn text on|off
     Notes(bool),        // /learn notes on|off
+    Facts(bool),        // /learn facts on|off
     List,               // /learn list
     Remove(String),     // /learn remove L3
     Bad(String),        // anything else: what to say
@@ -31,9 +33,10 @@ pub fn learn_arg(rest: &str) -> LearnArg {
         [o] if onoff(o).is_some() => LearnArg::Set(onoff(o).unwrap_or(true)),
         ["text", o] if onoff(o).is_some() => LearnArg::Text(onoff(o).unwrap_or(true)),
         ["notes", o] if onoff(o).is_some() => LearnArg::Notes(onoff(o).unwrap_or(true)),
+        ["facts", o] if onoff(o).is_some() => LearnArg::Facts(onoff(o).unwrap_or(true)),
         ["remove", id] | ["rm", id] => LearnArg::Remove(id.to_string()),
         ["remove"] => LearnArg::Bad("which lesson? /learn remove L3 (/learn list shows them)".into()),
-        _ => LearnArg::Bad("/learn takes on, off, list, remove ID, text on|off, notes on|off; to teach, write @learn and what was wrong".into()),
+        _ => LearnArg::Bad("/learn takes on, off, list, remove ID, text on|off, notes on|off, facts on|off; to teach, write @learn and what was wrong".into()),
     }
 }
 
@@ -164,4 +167,57 @@ pub fn list_lines(lessons: &[Lesson]) -> Vec<String> {
             format!("{} · {} · {} · {} · {}", l.id, stamp(l.created), l.keywords.join(", "), layers.join(" + "), l.note)
         })
         .collect()
+}
+
+// ---- facts (factflow.rs) ----
+
+pub fn fact_review_lines(d: &factflow::Draft) -> Vec<String> {
+    let mut v = vec!["Fact learned from a search".to_string()];
+    v.push(format!("  fact: {}", d.ex.fact));
+    let kind = if d.ex.kind.is_empty() { String::new() } else { format!(" ({})", d.ex.kind) };
+    let other = if d.ex.aliases.is_empty() { String::new() } else { format!(" · also written: {}", d.ex.aliases.join(", ")) };
+    v.push(format!("  subject: {}{}{}", d.ex.subject, kind, other));
+    v.push(format!("  with no tools it said: {}", cut(&one_line(&d.probe), 140)));
+    if let Some(p) = &d.plan {
+        let q = if p.quiet.is_empty() { String::new() } else { format!(", {}", p.quiet.join(", ")) };
+        v.push(format!("  tested against: {}{}", p.template, q));
+    }
+    match &d.record {
+        Outcome::Done(r) => {
+            let at = match (d.layer, d.threshold) {
+                (Some(l), Some(t)) => format!(" (layer {}, threshold {:.2})", l, t),
+                _ => String::new(),
+            };
+            v.push(format!("  fact record: {}{} · {}", if r.pass { "PASS" } else { "FAIL" }, at, one_line(&r.reason)));
+            if !r.answer.trim().is_empty() {
+                v.push(format!("    new answer: {}", cut(&one_line(&r.answer), 140)));
+            }
+            for q in &r.fired_quiet {
+                v.push(format!("    fired on: {}", cut(&one_line(q), 100)));
+            }
+        }
+        Outcome::Skipped(why) => v.push(format!("  fact record: not tried · {}", why)),
+        Outcome::Failed(e) => v.push(format!("  fact record: could not check · {}", e)),
+    }
+    match &d.regress {
+        Outcome::Done(r) if r.changed.is_empty() => v.push(format!("  regression: {}/{} answers the same", r.total, r.total)),
+        Outcome::Done(r) => v.push(format!("  regression: {} of {} answers changed ({})", r.changed.len(), r.total, r.changed.join(", "))),
+        Outcome::Skipped(why) => v.push(format!("  regression: not run · {}", why)),
+        Outcome::Failed(e) => v.push(format!("  regression: could not run · {}", e)),
+    }
+    v.extend(layer_line("as text", &d.text));
+    v
+}
+
+// None: nothing passed. Enter is yes only when something passed and the regression set did not change.
+pub fn fact_save_question(d: &factflow::Draft) -> Option<(String, bool)> {
+    let what = match (d.record_ok(), d.text_ok()) {
+        (true, true) => "the fact record and the fact as text",
+        (true, false) => "the fact record",
+        (false, true) => "the fact as text",
+        (false, false) => return None,
+    };
+    let yes = d.default_yes();
+    let keys = if yes { "[Y yes · e edit the fact · n no]" } else { "[y yes · e edit the fact · N no]" };
+    Some((format!("Save {}? {}", what, keys), yes))
 }

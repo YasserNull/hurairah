@@ -195,12 +195,12 @@ fn switches_file() {
     let d = Switches::parse("");
     assert_eq!(
         d,
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, learn_facts: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     let s = Switches::parse("search off\ncommand auto\nresearch off\ntodo off\nlearn off\nlearn text off\nlearn notes off\nproject off\napproval on\njasosa off\nadvisor on\nskills off\n");
     assert_eq!(
         s,
-        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: false, command: CommandMode::Auto, research: false, todo: false, learn: false, learn_text: false, learn_notes: false, learn_facts: true, project: false, approval: true, jasosa: false, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: false, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: 24, cont: CommandMode::Ask, compact: 75, stall: 180, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     );
     // the calls for one turn: 1 to 200, anything else keeps the default
     assert_eq!(Switches::parse("calls 50\n").calls, 50);
@@ -245,7 +245,10 @@ fn switches_file() {
     assert_eq!(Switches::parse(&f.text()), f);
     // the two learn layers are apart from the main switch
     let l = Switches::parse("learn notes off\n");
-    assert!(l.learn && l.learn_text && !l.learn_notes);
+    assert!(l.learn && l.learn_text && !l.learn_notes && l.learn_facts);
+    let lf = Switches::parse("learn facts off\n");
+    assert!(lf.learn && lf.learn_notes && !lf.learn_facts);
+    assert_eq!(Switches::parse(&lf.text()), lf);
     assert_eq!(Switches::parse("learn text maybe\nlearn\n"), d);
     assert_eq!(Switches::parse(&s.text()), s);
     // a bad line or value keeps the default

@@ -67,6 +67,7 @@ pub struct Switches {
     pub learn: bool,
     pub learn_text: bool,
     pub learn_notes: bool,
+    pub learn_facts: bool, // /learn facts on: a fact a search taught the model is learned (learn/fact.rs)
     pub project: bool, // /init on|off: the project's AGENTS.md and notes go into the chat
     pub approval: bool, // /approval on: everything that would ask for a yes is approved without asking
     pub raw: bool,      // /raw on: the answer as the model wrote it (no colours or styles)
@@ -114,7 +115,7 @@ pub fn calls_named(v: &str) -> Option<usize> {
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, cont: CommandMode::Ask, compact: crate::compact::DEFAULT_PERCENT, stall: DEFAULT_STALL, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
+        Switches { search: true, command: CommandMode::Ask, research: true, todo: true, learn: true, learn_text: true, learn_notes: true, learn_facts: true, project: true, approval: true, jasosa: true, jasosa_here: false, map_here: false, advisor: true, experts: true, skills: true, raw: false, steps: true, fission: true, tests: true, review: true, edit_only: true, calls: DEFAULT_CALLS, cont: CommandMode::Ask, compact: crate::compact::DEFAULT_PERCENT, stall: DEFAULT_STALL, thinking: true, auto_scroll: true, notes: true, effort: String::new() }
     }
 }
 
@@ -135,13 +136,13 @@ impl Switches {
                 (Some(k), Some(v)) => (k, v),
                 _ => continue,
             };
-            // "learn text on" and "learn notes on" have a second word
-            if k == "learn" && (v == "text" || v == "notes") {
+            // "learn text on", "learn notes on" and "learn facts on" have a second word
+            if k == "learn" && (v == "text" || v == "notes" || v == "facts") {
                 if let Some(b) = it.next().and_then(on_off) {
-                    if v == "text" {
-                        s.learn_text = b;
-                    } else {
-                        s.learn_notes = b;
+                    match v {
+                        "text" => s.learn_text = b,
+                        "notes" => s.learn_notes = b,
+                        _ => s.learn_facts = b,
                     }
                 }
                 continue;
@@ -182,7 +183,7 @@ impl Switches {
     pub fn text(&self) -> String {
         let w = |b: bool| if b { "on" } else { "off" };
         format!(
-            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\ncontinue {}\nauto-compact {}\nstall {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
+            "search {}\ncommand {}\nresearch {}\ntodo {}\nlearn {}\nlearn text {}\nlearn notes {}\nlearn facts {}\nproject {}\napproval {}\njasosa {}\nadvisor {}\nexperts {}\nskills {}\nraw {}\nsteps {}\nfission {}\ntests {}\ncode-reviewer {}\nedit-only {}\ncalls {}\ncontinue {}\nauto-compact {}\nstall {}\nthinking {}\nauto-scroll {}\nnotes {}\neffort {}\n",
             w(self.search),
             self.command.name(),
             w(self.research),
@@ -190,6 +191,7 @@ impl Switches {
             w(self.learn),
             w(self.learn_text),
             w(self.learn_notes),
+            w(self.learn_facts),
             w(self.project),
             w(self.approval),
             w(self.jasosa),
