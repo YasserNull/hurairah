@@ -180,6 +180,25 @@ pub fn named_first_note(first: &[String]) -> String {
     format!("Not done: this request named what comes before any code, and it has not been done yet: {}. Call the expert tool for each named expert (and for a missing skill, the expert tool with name skills, then save and load the skill), follow them, and then write the code in the steps.", first.join("; "))
 }
 
+// lines inside fenced code blocks (``` ... ```) in an answer's text
+pub fn code_lines(text: &str) -> usize {
+    let (mut inside, mut n) = (false, 0);
+    for l in text.lines() {
+        if l.trim_start().starts_with("```") {
+            inside = !inside;
+        } else if inside && !l.trim().is_empty() {
+            n += 1;
+        }
+    }
+    n
+}
+
+// this many lines of code written as text, before any plan, is the program written in the answer
+pub const TEXT_CODE_LINES: usize = 15;
+
+// the note for an answer that wrote the program as text before any plan
+pub const TEXT_CODE_NOTE: &str = "Your last answer wrote the program as code in the text, before any plan, so it was dropped: code in an answer's text is not written to any file and skips the plan and the steps. Bring in the experts the request named with the expert tool, save the plan with the to-do tool, and the steps then write the code with the write and edit tools, one part per step.";
+
 pub const PLAN_FIRST: &str = "Not done: work that changes the project's code starts with a plan. Call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.";
 
 // the note at the end of the planning answer's last request (no tools are offered there)
@@ -314,6 +333,17 @@ pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod text_code_tests {
+    use super::*;
+
+    #[test]
+    fn lines_of_code_in_fences() {
+        assert_eq!(code_lines("text\n```cpp\nint a;\n\nint b;\n```\nmore\n```\nx\n```"), 3);
+        assert_eq!(code_lines("no code here"), 0);
+    }
 }
 
 #[cfg(test)]

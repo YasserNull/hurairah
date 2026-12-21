@@ -1048,6 +1048,7 @@ pub struct Repl {
     run_check: Option<bool>,   // in the testing turn: whether a command ran the program (not only looked at or built it)
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     split_asked: bool,         // the request's first plan was asked once to be split into smaller steps
+    text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1600,6 +1601,7 @@ impl Repl {
             run_check: None,
             run_asked: false,
             split_asked: false,
+            text_code_asked: false,
             part: None,
             empty_calls: 0,
             spy_calls: 0,
@@ -2555,6 +2557,7 @@ impl Repl {
         self.run_check = None;
         self.run_asked = false;
         self.split_asked = false;
+        self.text_code_asked = false;
         self.drive = None;
         self.fission = None;
         self.request_line = None;
@@ -4457,6 +4460,14 @@ impl Repl {
                 if calls.is_empty() && self.repeats.answer_repeats(&text) {
                     self.log_loop("answer", &text, "an earlier answer in this request", if self.backs >= crate::repeat::MAX_BACKS { "the turn ended (the second repeat in a row)" } else { "dropped; asked again with a note that it was about to repeat itself" });
                     return self.go_back("repeat caught · answer: the same answer word for word as earlier in this request", &crate::repeat::answer_note(), tx);
+                }
+                // a work request that named its experts, still with no plan: an answer that writes the program as text
+                // (code blocks, no write tool) skips the plan and the steps. Dropped once, asked again with a note
+                if calls.is_empty() && !self.text_code_asked && self.plan_first() && (self.planner_named || !self.named_first().is_empty()) && todo::code_lines(&text) >= todo::TEXT_CODE_LINES {
+                    self.text_code_asked = true;
+                    out(&format!("{}· the answer wrote {} lines of code as text before any plan: dropped, asked for the plan first{}\n", dim, todo::code_lines(&text), r));
+                    tools::tail_note(&mut self.messages, todo::TEXT_CODE_NOTE);
+                    return Step::Answering(self.ask(tx.clone()));
                 }
                 if calls.is_empty() {
                     self.repeats.add_answer(&text);

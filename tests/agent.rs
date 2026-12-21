@@ -1072,3 +1072,25 @@ fn named_experts_and_a_missing_skill_come_before_any_code() {
     assert!(got[1].contains("This request asks for it, so make it before the work"), "{}", &got[1][got[1].len().saturating_sub(600)..]);
     assert!(got[2].contains("Not done: this request named what comes before any code"), "{}", &got[2][got[2].len().saturating_sub(600)..]);
 }
+
+// A real run named the planner and wrote the whole program as code blocks in its answer, with no plan and no write
+// tool: that answer is dropped once and asked again for the plan
+#[test]
+fn an_answer_that_writes_the_program_as_text_before_a_plan_is_asked_again() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => {
+                let code: String = (0..20).map(|i| format!("int v{} = {};\n", i, i)).collect();
+                sse(&[content(&format!("First, the main file:\n\n```cpp\n{}```\n", code)), done("stop")])
+            }
+            n => sse(&[content(&format!("Plain answer {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it @experts/planner\n");
+    assert!(out.contains("· the answer wrote 20 lines of code as text before any plan: dropped, asked for the plan first"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("Your last answer wrote the program as code in the text") && !got[1].contains("int v19"), "{}", &got[1][got[1].len().saturating_sub(600)..]);
+}
