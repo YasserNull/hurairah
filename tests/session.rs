@@ -14,10 +14,10 @@ fn chats_are_saved_listed_and_loaded() {
     let msgs = vec![m("system", "be brief"), m("user", "How do\n lifetimes   work?"), m("assistant", "They name how long a borrow lasts.")];
     assert!(session::worth_keeping(&msgs) && !session::worth_keeping(&msgs[..1]));
     assert_eq!(session::title_of(&msgs), "How do lifetimes work?");
-    let a = Session { file: session::new_file(&root), title: session::title_of(&msgs), model: "spark".into(), created: 100, updated: 200, messages: msgs.clone(), pending: None };
+    let a = Session { file: session::new_file(&root), title: session::title_of(&msgs), model: "spark".into(), created: 100, updated: 200, messages: msgs.clone(), pending: None, archive: vec![] };
     a.save().unwrap();
     // a second chat in the same minute gets its own file
-    let b = Session { file: session::new_file(&root), title: "later".into(), model: "spark".into(), created: 300, updated: 400, messages: vec![m("user", "later")], pending: None };
+    let b = Session { file: session::new_file(&root), title: "later".into(), model: "spark".into(), created: 300, updated: 400, messages: vec![m("user", "later")], pending: None, archive: vec![] };
     assert_ne!(a.file, b.file);
     b.save().unwrap();
     let list = session::list(&root);
@@ -75,7 +75,7 @@ fn an_answer_being_written_is_kept_with_the_chat() {
     let req = Json::obj(vec![("model", Json::str("m")), ("messages", Json::Arr(vec![m("user", "q")]))]);
     let p = session::Pending { think: "so far".into(), content: "half an".into(), resume_id: Some("ab12".into()), req: req.clone() };
     assert_eq!(p.chars(), 13);
-    let s = Session { file: session::new_file(&root), title: "q".into(), model: "m".into(), created: 1, updated: 2, messages: vec![m("user", "q")], pending: Some(p.clone()) };
+    let s = Session { file: session::new_file(&root), title: "q".into(), model: "m".into(), created: 1, updated: 2, messages: vec![m("user", "q")], pending: Some(p.clone()), archive: vec![] };
     s.save().unwrap();
     assert_eq!(Session::load(&s.file).unwrap().pending, Some(p));
     // a chat with no answer being written has no "pending" at all
@@ -87,5 +87,24 @@ fn an_answer_being_written_is_kept_with_the_chat() {
     assert_eq!(session::Pending::from_json(&Json::obj(vec![("think", Json::str("x"))])), None);
     let odd = Json::obj(vec![("resume_id", Json::str("../x")), ("req", req)]);
     assert_eq!(session::Pending::from_json(&odd).unwrap().resume_id, None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_compacted_chat_keeps_its_archive_and_its_first_question_as_title() {
+    let root = std::env::temp_dir().join(format!("hurairah-sessions-archive-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let old = vec![m("system", "s"), m("user", "first question here"), m("assistant", "an answer")];
+    let new = hurairah::compact::rebuild(&old, "Goal: x", &[], false);
+    assert_eq!(session::title_of(&new), "first question here");
+    let s = Session { file: session::new_file(&root), title: session::title_of(&new), model: "m".into(), created: 1, updated: 2, messages: new.clone(), pending: None, archive: vec![Json::Arr(old.clone())] };
+    s.save().unwrap();
+    let back = Session::load(&s.file).unwrap();
+    assert_eq!(back.archive, vec![Json::Arr(old)]);
+    assert_eq!(back.messages, new);
+    assert!(back.messages[1].get(hurairah::compact::KEY).is_some()); // the local key is kept on disk
+    // a chat with no compaction writes no archive
+    let plain = Session { archive: vec![], ..s.clone() };
+    assert!(plain.to_json().get("archive").is_none());
     let _ = fs::remove_dir_all(&root);
 }

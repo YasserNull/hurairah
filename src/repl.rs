@@ -1069,6 +1069,8 @@ pub struct Repl {
     used_len: usize,          // the chat's length when prompt_used was counted: what came after it is guessed
     compacted_at: Option<usize>, // the chat's length right after the last compaction (not compacted again with nothing new)
     compact_retry: bool,      // the request the server refused as too long was compacted and sent again once
+    archive: Vec<Json>,       // the main chat before each compaction (saved with it, drawn by /resume)
+    worker_archive: Vec<Json>, // the same for the /fission worker running now (saved in its own file)
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
     project: Option<Project>, // the project hurairah runs in: AGENTS.md and notes go into the system message
@@ -1616,6 +1618,8 @@ impl Repl {
             used_len: 0,
             compacted_at: None,
             compact_retry: false,
+            archive: Vec::new(),
+            worker_archive: Vec::new(),
             last_req: None,
             jasosa: None,
             project: None,
@@ -1675,6 +1679,8 @@ impl Repl {
         self.used_len = 0;
         self.compacted_at = None;
         self.compact_retry = false;
+        self.archive.clear();
+        self.worker_archive.clear();
         self.last_req = None;
         self.chat = None;
         self.pending = None;
@@ -1708,7 +1714,10 @@ impl Repl {
         let Some(run) = self.fission.as_ref() else { return };
         let (Some(cur), true) = (run.current.as_ref(), run.working()) else { return };
         let path = crate::fission::worker_path(self.project_root().as_deref(), cur.i, run.tries_of(&cur.text) + 1);
-        if let Err(e) = crate::fission::save_worker(&path, cur.i, cur.total, &cur.text, status, &self.messages) {
+        // a worker compacted: its file has the whole of its chat, the parts before each compaction first
+        let mut all: Vec<Json> = self.worker_archive.iter().filter_map(|p| p.as_arr()).flatten().cloned().collect();
+        all.extend(self.messages.iter().cloned());
+        if let Err(e) = crate::fission::save_worker(&path, cur.i, cur.total, &cur.text, status, &all) {
             crate::debuglog::log("fission_save", vec![("error", Json::str(&e.to_string()))]);
         }
     }
@@ -1735,6 +1744,7 @@ impl Repl {
             updated: now_secs(),
             messages,
             pending,
+            archive: self.archive.clone(),
         };
         if let Err(e) = s.save() {
             out(&format!("{}could not save this chat ({}): {}{}\n", self.c(DIM), s.file.display(), e, self.c(RESET)));
@@ -1837,6 +1847,7 @@ impl Repl {
         self.messages.extend(c.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) != Some("system")).cloned());
         self.chat = Some(c.file.clone());
         self.created = c.created;
+        self.archive = c.archive.clone();
         // the whole chat drawn again on a clear screen, as if it had never stopped
         if self.tty {
             out("\x1b[H\x1b[2J\x1b[3J");
@@ -1847,6 +1858,10 @@ impl Repl {
             out(&format!("{}it was with {}; the model now is {}{}\n", d, c.model, self.model.id, r));
         }
         out("\n");
+        // a compacted chat: the parts before each compaction first, then the chat as it goes on now
+        for part in self.archive.iter().filter_map(|p| p.as_arr()) {
+            out(&replay(part, !self.sw.raw, self.tty, self.show_thinking, cols));
+        }
         out(&replay(&self.messages, !self.sw.raw, self.tty, self.show_thinking, cols));
         out("\n");
         // the chat's last answer was cut off (the server or hurairah stopped while it was written): what it had is
@@ -4549,6 +4564,7 @@ impl Repl {
         self.messages = vec![msg("system", &run.prefix.system)];
         self.prompt_used = 0;
         self.used_len = 0;
+        self.worker_archive.clear();
         self.compacted_at = None;
         // another worker's calls are not this one's: a call it repeats is new to it
         self.repeats.clear();

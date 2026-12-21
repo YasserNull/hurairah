@@ -796,3 +796,16 @@ fn the_live_line_while_an_answer_goes_on() {
     assert_eq!(echo_live_line(2.0, None), "· going on from where it stopped · 2.0s");
     assert_eq!(echo_live_line(1.5, Some((600, 1100, 500))), "· going on from where it stopped · reading 100/600 tokens · 1.5s");
 }
+
+#[test]
+fn replay_draws_a_compaction_as_one_line() {
+    use hurairah::json::Json;
+    use hurairah::repl::replay;
+    let m = |role: &str, c: &str| Json::obj(vec![("role", Json::str(role)), ("content", Json::str(c))]);
+    let old = vec![m("system", "s"), m("user", "first question"), m("assistant", "first answer"), m("user", "go on")];
+    let new = hurairah::compact::rebuild(&old, "SUMMARY TEXT", &[], true);
+    let t = replay(&new, false, false, false, 80);
+    assert!(t.contains("· the chat was compacted here"), "{}", t);
+    assert!(!t.contains("SUMMARY TEXT") && !t.contains(hurairah::compact::ACK), "{}", t);
+    assert!(t.contains("› go on"), "{}", t);
+}

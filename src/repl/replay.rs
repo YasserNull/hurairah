@@ -15,7 +15,20 @@ pub fn replay(messages: &[Json], md: bool, color: bool, thinking: bool, cols: us
         if l.chars().count() > n { l.chars().take(n - 1).collect::<String>() + "…" } else { l }
     };
     let mut out = String::new();
+    let mut after_summary = false;
     for m in messages {
+        // a compaction: one line where it happened, not the summary (the turns before it are drawn from the archive)
+        if crate::compact::is_summary(m) {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push('\n');
+            }
+            out.push_str(&format!("{}· the chat was compacted here: the model went on from a summary{}\n\n", dim, reset));
+            after_summary = true;
+            continue;
+        }
+        if std::mem::take(&mut after_summary) && text(m, "role") == "assistant" && text(m, "content") == crate::compact::ACK {
+            continue;
+        }
         match text(m, "role").as_str() {
             "user" => {
                 let mut t = text(m, "content");

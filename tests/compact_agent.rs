@@ -262,3 +262,32 @@ fn a_request_the_server_refuses_as_too_long_is_compacted_and_sent_again() {
     assert!(text_of(&last[1]).contains("none could be written"), "{:?}", last);
     assert!(text_of(last.last().unwrap()).starts_with("a very long message"));
 }
+
+#[test]
+fn the_chat_before_a_compaction_is_kept_for_resume() {
+    let (port, _got) = server(Box::new(|path, body, _| {
+        if let Some(r) = models(path) {
+            return r;
+        }
+        if is_summary_request(body) {
+            return summary_reply("Goal: greetings.");
+        }
+        if body.contains("after compact") {
+            return answer("Fine.", 100, 5);
+        }
+        answer("FIRST-ANSWER Hello.", 100, 20)
+    }));
+    let (_out, home) = run_in(port, "say hello\n/compact\nafter compact\n", "keep");
+    let chats = hurairah::session::list(&home.join("sessions"));
+    assert_eq!(chats.len(), 1);
+    let c = &chats[0];
+    assert_eq!(c.title, "say hello");
+    assert_eq!(c.archive.len(), 1);
+    let old = c.archive[0].as_arr().unwrap();
+    assert!(old.iter().any(|m| text_of(m).contains("FIRST-ANSWER")));
+    assert!(hurairah::compact::is_summary(&c.messages[1]));
+    // /resume draws the whole chat: the part before the compaction, the line, then what came after
+    let (out, _) = run_with(port, "/resume 1\n", "keep2", &[("sessions/chat.json", c.to_json().dump())]);
+    let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("{:?} not in {}", s, out));
+    assert!(at("FIRST-ANSWER") < at("the chat was compacted here") && at("the chat was compacted here") < at("› after compact"), "{}", out);
+}

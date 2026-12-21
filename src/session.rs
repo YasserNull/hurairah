@@ -3,7 +3,8 @@
 //   $HURAIRAH_HOME/sessions, else ~/.hurairah/sessions
 //   one file per chat: {"title", "model", "created", "updated", "messages": [...]}, and "pending" while an answer is
 //   being written: what it has so far and its request, so an answer cut off (the server or hurairah stopped) can go
-//   on from where it stopped (/continue, /resume)
+//   on from where it stopped (/continue, /resume); "archive" once the chat was compacted (/compact): each part
+//   of the chat before a compaction, as it was, so /resume draws the whole chat
 
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
@@ -35,6 +36,7 @@ pub struct Session {
     pub updated: u64,
     pub messages: Vec<Json>,
     pub pending: Option<Pending>,
+    pub archive: Vec<Json>, // the chat before each compaction, oldest first (each a list of messages)
 }
 
 // An answer not finished yet: its thinking and text so far, the server's id for its request (BadPolyStrata's resume
@@ -75,7 +77,9 @@ impl Pending {
 // the first question, on one line, for the list
 pub fn title_of(messages: &[Json]) -> String {
     let first = messages.iter().find(|m| m.get("role").and_then(Json::as_str) == Some("user"));
-    let text = first.and_then(|m| m.get("content")).and_then(Json::as_str).unwrap_or("");
+    // a compacted chat: its first request is kept in the summary message
+    let kept = first.and_then(|m| m.get(crate::compact::KEY)).and_then(|c| c.get("first")).and_then(Json::as_str);
+    let text = kept.or_else(|| first.and_then(|m| m.get("content")).and_then(Json::as_str)).unwrap_or("");
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 70 {
         line.chars().take(69).collect::<String>() + "…"
@@ -113,6 +117,9 @@ impl Session {
         if let Some(p) = &self.pending {
             kv.push(("pending", p.to_json()));
         }
+        if !self.archive.is_empty() {
+            kv.push(("archive", Json::Arr(self.archive.clone())));
+        }
         Json::obj(kv)
     }
 
@@ -133,7 +140,8 @@ impl Session {
         let n = |k: &str| v.get(k).and_then(Json::as_f64).unwrap_or(0.0) as u64;
         let messages = v.get("messages").and_then(Json::as_arr).map(|a| a.to_vec()).unwrap_or_default();
         let pending = v.get("pending").and_then(Pending::from_json);
-        Ok(Session { file: file.to_path_buf(), title: s("title"), model: s("model"), created: n("created"), updated: n("updated"), messages, pending })
+        let archive = v.get("archive").and_then(Json::as_arr).map(|a| a.iter().filter(|p| p.as_arr().is_some()).cloned().collect()).unwrap_or_default();
+        Ok(Session { file: file.to_path_buf(), title: s("title"), model: s("model"), created: n("created"), updated: n("updated"), messages, pending, archive })
     }
 }
 

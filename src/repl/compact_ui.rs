@@ -115,6 +115,13 @@ impl Repl {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let before = self.next_prompt();
         let todo = if self.todo.is_empty() { vec![] } else { todo::lines(&self.todo) };
+        // the chat as it was, kept: the main chat's in its session file (/resume), a worker's in its own file
+        let old = Json::Arr(self.messages.clone());
+        if self.fission.as_ref().map(|f| f.working()).unwrap_or(false) {
+            self.worker_archive.push(old);
+        } else {
+            self.archive.push(old);
+        }
         self.messages = compact::rebuild(&self.messages, &summary, &todo, open);
         self.prompt_used = 0;
         self.used_len = 0;
