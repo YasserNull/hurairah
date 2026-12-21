@@ -64,6 +64,22 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/search`, `/command`, `/research`, `/todo`: turn a tool on or off (`/search on|off`, `/command on|off|auto`).
 - `/calls N`: tool calls for one turn, 24 by default (1 to 200); `/calls` alone says how many. Past them the turn
   ends and the work goes on in one new turn.
+- `/compact`: the model writes a summary of the chat, and the chat goes on from it, to free the context. It takes
+  no argument. The summary request goes at the end of the chat as it is (the same start as the last request, so the
+  server reads only that request), with no thinking. The new chat is the system prompt, one message with the summary
+  and what is kept word for word (your first request, the to-do list with what is done, the files written or edited,
+  the last two tool results), and the model's short answer to it; your next message comes after them.
+  `· compacted: ~24000 tokens → ~2400` says how much it freed.
+- `/auto-compact on|off|N`: on by default at 75%: before every request (a message of yours, a step, the answer after
+  tool results), once the next prompt would be that much of the model's context, the chat is compacted first, as
+  `/compact` does, and the request goes on from it. In the middle of a turn your last message follows the summary as
+  it is, with a note that work on it had started, so it is not started again. The next prompt's size is the server's
+  count for the last prompt and its answer, and a guess for what came after. With too little room left for a summary,
+  or when it fails, the chat goes on from what is kept word for word. A request the server refuses as longer than its
+  context is compacted that way and sent once more. A `/fission` worker is compacted the same way, inside its own
+  chat. `N` is 30 to 95; `off` goes back to cutting older tool results near the end of the context (that changes the
+  chat's start, so the server reads it all again). The chat before each compaction is kept with it: `/resume` draws
+  the whole chat, with a line where it was compacted.
 - `/stall N`: seconds the server may send nothing during an answer (no text, thinking or prompt progress), 180 by
   default (3 times that before the answer's first sign); past them the answer is stopped as the server failing
   (`the server sent nothing for 180 s`). `/stall 0` never stops; `/stall` alone says how long.
@@ -605,7 +621,9 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/api.rs`: the engine's API.
 - `src/term.rs`: terminal raw mode and keys.
 - `src/repl.rs`: the REPL, the `/` menu and the line editor.
-- `src/session.rs`: saved chats for `/resume`.
+- `src/session.rs`: saved chats for `/resume` (with the chat before each compaction).
+- `src/compact.rs`: `/compact` and `/auto-compact`: the summary request (`include/compact.txt`), what is kept word
+  for word, the new chat; `src/repl/compact_ui.rs` when it runs and the request to the server.
 - `src/repl/replay.rs`: the whole saved chat drawn again by `/resume`.
 - `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
 - `src/init/`: `/init`: `scan.rs` the files by code, `links.rs` which file uses which, `steps.rs` the model's steps, `probe.rs` project lessons from
