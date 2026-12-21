@@ -1047,7 +1047,7 @@ pub struct Repl {
     tested: bool,              // this request had its testing turn
     run_check: Option<bool>,   // in the testing turn: whether a command ran the program (not only looked at or built it)
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
-    split_asked: bool,         // the request's first plan was asked once to be split into smaller steps
+    split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
@@ -1600,7 +1600,7 @@ impl Repl {
             tested: false,
             run_check: None,
             run_asked: false,
-            split_asked: false,
+            split_rejected: None,
             text_code_asked: false,
             part: None,
             empty_calls: 0,
@@ -2556,7 +2556,7 @@ impl Repl {
         self.tested = false;
         self.run_check = None;
         self.run_asked = false;
-        self.split_asked = false;
+        self.split_rejected = None;
         self.text_code_asked = false;
         self.drive = None;
         self.fission = None;
@@ -5355,11 +5355,12 @@ impl Repl {
                     }
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
-                    // /steps: the request's first plan, in too few or too large steps, is asked once to be split into
-                    // units (a list sent with "keep": true is saved as it is)
-                    Ok(items) if self.sw.steps && self.sw.todo && !self.listed && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::split_note(&items).is_some() && !self.split_asked => {
-                        self.split_asked = true;
-                        let note = todo::split_note(&items).unwrap_or_default();
+                    // /steps: a new plan (not an update of the list there is) whose steps do too much, or that merges
+                    // the steps of a plan refused for that, is not saved: it is split into units first (a list sent with
+                    // "keep": true is saved as it is). Marking a step done in the list there is is never checked again.
+                    Ok(items) if self.sw.steps && self.sw.todo && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::new_plan(&self.todo, &items) && todo::plan_check(&items, self.split_rejected).is_some() => {
+                        let note = todo::plan_check(&items, self.split_rejected).unwrap_or_default();
+                        self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
                         self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
                         self.add_result(&call, &note);
                     }
@@ -5371,7 +5372,9 @@ impl Repl {
                             let step = self.drive.as_ref().map(|d| d.text.clone()).or_else(|| self.fission.as_ref().and_then(|f| f.deciding.clone()));
                             let driving = step.map(|t| (self.todo.iter().position(|x| x.text == t).unwrap_or(usize::MAX), t));
                             // no code written yet in this request: what the plan marks done (its research) has nothing to check
-                            let no_code = self.written.is_empty() && self.touched.is_empty();
+                            // only for a new plan: on the list there is, a step is done only in its own turn (a
+                            // real run's next request marked a stopped step done with no check)
+                            let no_code = self.written.is_empty() && self.touched.is_empty() && todo::new_plan(&self.todo, &items);
                             todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code)
                         } else {
                             (items, vec![])

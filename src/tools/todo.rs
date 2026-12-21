@@ -119,6 +119,26 @@ pub fn split_note(items: &[Item]) -> Option<String> {
     Some(format!("not saved: this plan does too much in one step ({}). A large step is written in one go, and long code written at once comes out wrong in many places (or the model goes silent). Split it into the programmer's units: each function, type or small part with what it takes and gives back is one step, in the order they depend on each other, each with its own check. Research is not a step. If a step truly is one unit, send the list again with \"keep\": true next to \"items\" and it is saved as it is.", why))
 }
 
+// Is this list a new plan, not the list there is given again (to mark a step done, add or change a step)? It is
+// new when no step of it is a step of the list there is.
+pub fn new_plan(old: &[Item], new: &[Item]) -> bool {
+    !new.iter().any(|n| old.iter().any(|o| o.text == n.text))
+}
+
+// A new plan's check before it is saved: a step that does too much (split_note), or, after a plan was refused for
+// that, a plan with fewer open steps than the refused one (steps put back together are not split: a real run sent
+// its one large step again with the others merged into it, and it was saved)
+pub fn plan_check(items: &[Item], rejected_open: Option<usize>) -> Option<String> {
+    if let Some(n) = split_note(items) {
+        return Some(n);
+    }
+    let open = items.iter().filter(|i| !i.done).count();
+    match rejected_open {
+        Some(k) if open < k => Some(format!("not saved: the plan refused before had {} open steps and this one has {}: steps put together are not split. Split the step that did too much into the programmer's units instead, each with its own check. If a step truly is one unit, send the list again with \"keep\": true next to \"items\".", k, open)),
+        _ => None,
+    }
+}
+
 // A list given again without a step's context (to mark one done, say) keeps the context the step had: the same
 // text, and none given now.
 pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
@@ -343,6 +363,28 @@ mod text_code_tests {
     fn lines_of_code_in_fences() {
         assert_eq!(code_lines("text\n```cpp\nint a;\n\nint b;\n```\nmore\n```\nx\n```"), 3);
         assert_eq!(code_lines("no code here"), 0);
+    }
+}
+
+#[cfg(test)]
+mod plan_check_tests {
+    use super::*;
+
+    fn it(t: &str, d: bool) -> Item {
+        Item { text: t.into(), done: d, context: String::new() }
+    }
+
+    #[test]
+    fn an_update_is_not_a_new_plan_and_merged_steps_are_refused() {
+        let old = vec![it("a", false), it("b", false)];
+        assert!(!new_plan(&old, &[it("a", true), it("b", false)]));
+        assert!(new_plan(&old, &[it("c", false)]));
+        assert!(new_plan(&[], &[it("a", false)]));
+        // refused with 14 open steps; 10 now: merged
+        let ten: Vec<Item> = (0..10).map(|i| it(&format!("s{}", i), false)).collect();
+        assert!(plan_check(&ten, Some(14)).unwrap().contains("had 14 open steps and this one has 10"));
+        assert!(plan_check(&ten, None).is_none());
+        assert!(plan_check(&ten, Some(9)).is_none());
     }
 }
 

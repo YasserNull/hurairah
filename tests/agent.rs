@@ -1094,3 +1094,31 @@ fn an_answer_that_writes_the_program_as_text_before_a_plan_is_asked_again() {
     let got = got.lock().unwrap();
     assert!(got[1].contains("Your last answer wrote the program as code in the text") && !got[1].contains("int v19"), "{}", &got[1][got[1].len().saturating_sub(600)..]);
 }
+
+// A real run: a plan refused for a large step came back with the steps merged into one and was saved; a later
+// request marking step 1 done had to send the whole list, which was checked again and refused. Merged steps are
+// refused, and the list there is given again (a step marked done) is not checked again.
+#[test]
+fn merged_steps_are_refused_and_marking_a_step_done_is_not_checked_again() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let big = "rendering, physics, spawning, collisions, scoring, menus, storage";
+        match n {
+            1 => sse(&[todo_call("t1", &format!(r#"[{{"text": "build file"}}, {{"text": "header"}}, {{"text": "everything else", "context": "{}"}}]"#, big)), done("tool_calls")]),
+            2 => sse(&[todo_call("t2", r#"[{"text": "build file and header and everything else"}]"#), done("tool_calls")]),
+            3 => sse(&[todo_call("t3", &format!(r#"[{{"text": "unit a", "context": "{}"}}, {{"text": "unit b"}}, {{"text": "unit c"}}, {{"text": "unit d"}}]"#, "x, y")), done("tool_calls")]),
+            4 => sse(&[content("Planned."), done("stop")]),
+            // step 1's turn marks it done by sending the list again: not a new plan, not checked
+            5 => sse(&[todo_call("t4", r#"[{"text": "unit a", "done": true}, {"text": "unit b"}, {"text": "unit c"}, {"text": "unit d"}]"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command off\n/code-reviewer off\n/tests off\n/experts off\nmake it\n");
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("step 3 lists 7 parts"), "{}", &got[1][got[1].len().saturating_sub(600)..]);
+    assert!(got[2].contains("had 3 open steps and this one has 1: steps put together are not split"), "{}", &got[2][got[2].len().saturating_sub(600)..]);
+    assert!(out.contains("· step 1/4: unit a"), "{}", out);
+    assert_eq!(out.matches("todo · not saved").count(), 2, "{}", out);
+}
