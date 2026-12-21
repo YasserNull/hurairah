@@ -11,7 +11,7 @@
 //   2. the question again with no tools and no results: a judge says whether that answer already holds the
 //      fact. If it does, the model knew, and nothing is learned (this file)
 //   3. a well-known subject of the same kind, other wordings of the question, names of the same kind that
-//      do not exist (the next part)
+//      do not exist (this file; the question about it is the same question with that name where the subject is)
 //   4. captures, the record, its checks, the review (flow and REPL)
 // Nothing about any subject is written here: the model names all of it each time.
 // Pure, tested; the requests are made by the caller.
@@ -217,6 +217,94 @@ pub fn parse_judge(text: &str) -> Option<bool> {
     }
 }
 
+// ---- 3. the template, other wordings, names that must stay quiet ----
+
+pub const MAX_WORDINGS: usize = 4;
+pub const MAX_QUIET: usize = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub template: String,      // a well-known subject of the same kind: the question asked about it must not change
+    pub wordings: Vec<String>, // the question in other words, each with the subject written as in the question
+    pub quiet: Vec<String>,    // names of the same kind that do not exist, and one close to the subject's
+}
+
+const PLAN: &str = "A fact about a subject is to be kept so that you recall it later without searching. To test it, \
+reply with only this JSON:\n\
+{\"template\": \"one very well-known subject of the same kind that you surely know\", \
+\"wordings\": [\"the same question asked in other words, 3 or 4 of them, each writing the subject exactly as below\"], \
+\"quiet\": [\"3 or 4 names of the same kind that you are sure do not exist, and one name that looks close to the subject's but is a different one\"]}\n\
+Write the wordings in the language of the question. The names in quiet must not be other ways to write the subject.";
+
+pub fn plan_request(question: &str, ex: &Extract) -> Vec<Json> {
+    let u = format!(
+        "Question:\n{}\n\nSubject (as the question writes it): {}\nKind: {}\nOther spellings: {}\nFact: {}\n\n{}",
+        cut(question, Q_CHARS),
+        ex.subject,
+        if ex.kind.is_empty() { "-" } else { &ex.kind },
+        if ex.aliases.is_empty() { "-".to_string() } else { ex.aliases.join(", ") },
+        ex.fact,
+        PLAN
+    );
+    vec![msg("system", "You plan a test and answer only with JSON."), msg("user", &u)]
+}
+
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase().trim_end_matches(['?', '.', '!', '\u{061f}']).to_string()
+}
+
+fn strings(v: &Json, k: &str) -> Vec<String> {
+    v.get(k).and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(|x| x.as_str()).map(one_line).filter(|s| !s.is_empty()).collect()
+}
+
+// The plan as kept: wordings that write the subject as the question does, none the same as the question
+// or each other; quiet names that are not the subject, an alias or the template, none that is a whole-word
+// part of the subject or holds it (a close name, one letter off, is kept: it is the test for namesakes). A plan with no template is not usable; no wordings or no quiet names is (the
+// record is then calibrated on fewer).
+pub fn parse_plan(text: &str, question: &str, ex: &Extract) -> Result<Plan, String> {
+    let v = crate::research::steps::find_json(text).ok_or("no JSON in the answer")?;
+    let template = str_field(&v, "template").trim_matches(|c: char| c == '"' || c == '\'' || c == '`').to_string();
+    let low = |s: &str| s.to_lowercase();
+    let same_as_subject = |n: &str| low(n) == low(&ex.subject) || ex.aliases.iter().any(|a| low(a) == low(n));
+    if template.is_empty() || template.chars().count() > MAX_SUBJECT || same_as_subject(&template) || low(&template).contains(&low(&ex.subject)) {
+        return Err("no template subject".into());
+    }
+    let mut seen = vec![norm(question)];
+    let mut wordings = Vec::new();
+    for w in strings(&v, "wordings") {
+        if !w.contains(&ex.subject) || w.chars().count() > Q_CHARS || seen.contains(&norm(&w)) {
+            continue;
+        }
+        seen.push(norm(&w));
+        wordings.push(w);
+        if wordings.len() == MAX_WORDINGS {
+            break;
+        }
+    }
+    let mut quiet: Vec<String> = Vec::new();
+    for n in strings(&v, "quiet") {
+        let n = n.trim_matches(|c: char| c == '"' || c == '\'' || c == '`').to_string();
+        let (ln, ls) = (low(&n), low(&ex.subject));
+        if n.is_empty() || n.chars().count() > MAX_SUBJECT || same_as_subject(&n) || ln == low(&template) || super::has_word(&ln, &ls) || super::has_word(&ls, &ln) || quiet.iter().any(|q| low(q) == ln) {
+            continue;
+        }
+        quiet.push(n);
+        if quiet.len() == MAX_QUIET {
+            break;
+        }
+    }
+    Ok(Plan { template, wordings, quiet })
+}
+
+// The question with another name where the subject is (its last place in it): the same question about
+// the template subject, an alias or a quiet name.
+pub fn swap(question: &str, subject: &str, name: &str) -> String {
+    match question.rfind(subject) {
+        Some(i) => format!("{}{}{}", &question[..i], name, &question[i + subject.len()..]),
+        None => question.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +388,35 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[1].get("content").and_then(Json::as_str), Some("who is Zorvex?"));
         assert!(judge_request("F", "A").last().unwrap().get("content").and_then(Json::as_str).unwrap().contains("Fact:\nF"));
+    }
+
+    fn ex() -> Extract {
+        Extract { subject: "Zorvex Quill".into(), kind: "person".into(), aliases: vec!["Z. Quill".into()], fact: "Zorvex Quill makes lamps.".into(), from_search: true }
+    }
+
+    #[test]
+    fn the_plan_keeps_what_it_can_use() {
+        let q = "do you know Zorvex Quill?";
+        let t = r#"{"template": "Ada Lovelace",
+            "wordings": ["Who is Zorvex Quill?", "do you know zorvex quill", "Do you know Zorvex Quill", "Tell me about Zorvex Quill.", "Who is Zorvex Quill?"],
+            "quiet": ["Mirel Hask", "Z. Quill", "Zorvex Quill", "Ada Lovelace", "Zorvex", "Tavin Orrel", "Zorvex Quil", "mirel hask"]}"#;
+        let p = parse_plan(t, q, &ex()).unwrap();
+        assert_eq!(p.template, "Ada Lovelace");
+        assert_eq!(p.wordings, vec!["Who is Zorvex Quill?".to_string(), "Tell me about Zorvex Quill.".to_string()]);
+        assert_eq!(p.quiet, vec!["Mirel Hask".to_string(), "Tavin Orrel".to_string(), "Zorvex Quil".to_string()]);
+        assert!(parse_plan(r#"{"template": "Zorvex Quill"}"#, q, &ex()).is_err());
+        assert!(parse_plan(r#"{"template": "Z. Quill"}"#, q, &ex()).is_err());
+        assert!(parse_plan(r#"{"wordings": []}"#, q, &ex()).is_err());
+        let bare = parse_plan(r#"{"template": "Ada Lovelace"}"#, q, &ex()).unwrap();
+        assert!(bare.wordings.is_empty() && bare.quiet.is_empty());
+        assert!(plan_request(q, &ex())[1].get("content").and_then(Json::as_str).unwrap().contains("Subject (as the question writes it): Zorvex Quill"));
+    }
+
+    #[test]
+    fn swap_puts_a_name_where_the_subject_is() {
+        assert_eq!(swap("do you know Zorvex Quill?", "Zorvex Quill", "Ada Lovelace"), "do you know Ada Lovelace?");
+        assert_eq!(swap("Zorvex and Zorvex", "Zorvex", "Ada"), "Zorvex and Ada");
+        assert_eq!(swap("هل تعرف Zorvex", "Zorvex", "Ada"), "هل تعرف Ada");
+        assert_eq!(swap("no subject", "Zorvex", "Ada"), "no subject");
     }
 }
