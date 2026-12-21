@@ -161,7 +161,19 @@ impl Project {
             }
         }
         if !self.notes.is_empty() {
-            s.push_str(&format!("\n## Notes (your own notes on this project, from /init)\n{}\n", self.notes));
+            // the notes describe the project as it was when /init wrote them: a later request in the same folder can
+            // be about something else (a real run's notes still said a goal from an earlier request), so the
+            // request comes first where they differ
+            let when = fs::metadata(dir(&self.root).join("notes.md"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| format!(" on {} UTC", stamp_day(d.as_secs())))
+                .unwrap_or_default();
+            s.push_str(&format!(
+                "\n## Notes (your own notes on this project, written by /init{}: they say what the project was then; where they differ from the user's request now, the request is right)\n{}\n",
+                when, self.notes
+            ));
         }
         s
     }
@@ -178,4 +190,10 @@ impl Project {
     pub fn has_context(&self) -> bool {
         self.agents.is_some() || !self.notes.is_empty()
     }
+}
+
+// a day and time as YYYY-MM-DD HH:MM, from seconds since 1970 (UTC)
+fn stamp_day(secs: u64) -> String {
+    let t = crate::research::store::stamp(secs); // YYYYMMDD-HHMM
+    format!("{}-{}-{} {}:{}", &t[0..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13])
 }

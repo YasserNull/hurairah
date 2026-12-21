@@ -70,6 +70,9 @@ fn long_files_are_cut() {
     let p = load(&d);
     assert!(p.notes.chars().count() <= NOTES_MAX);
     assert!(p.block().contains("## Notes"));
+    // notes from an earlier request say when they were written, and the request now comes first where they differ
+    let b = p.block();
+    assert!(b.contains("written by /init on 20") && b.contains(" UTC") && b.contains("where they differ from the user's request now, the request is right"), "{}", &b[..300]);
     assert!(p.notes_block().starts_with("Project notes"));
 }
 
