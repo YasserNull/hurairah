@@ -178,7 +178,7 @@ fn a_step_keeps_its_context() {
     // shown under an open step, not under a done one
     let l = lines(&v);
     assert!(l.iter().any(|x| x.contains("needs: src/a.rs: fn a() -> u8")), "{:?}", l);
-    let done = vec![Item { text: "a".into(), done: true, context: "x".into() }];
+    let done = vec![Item { text: "a".into(), done: true, context: "x".into(), effort: String::new() }];
     assert!(!lines(&done).iter().any(|x| x.contains("needs:")));
     // the list given again without it keeps the context the step had; a new context wins
     let again = parse(&json::parse(r#"{"items": [{"text": "a", "done": true}, {"text": "b", "context": "new"}]}"#).unwrap()).unwrap();

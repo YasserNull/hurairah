@@ -648,3 +648,27 @@ fn a_step_that_leaves_a_table_of_zeros_is_told_and_not_completed() {
     assert!(got[3].contains("64 zero values in a row") && got[3].contains("it is a placeholder"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
     assert!(out.contains("Failed (font.h holds 64 zero values in a row: placeholder data"), "{}", out);
 }
+
+#[test]
+fn each_worker_thinks_at_its_steps_level_with_medium_by_default() {
+    // a worker got no thinking level at all (the plan's effort lines were in the main chat) and thought at the
+    // server's default; now each step's turn sends the level its list item has, medium when it has none
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if path.starts_with("/v1/models") {
+            return http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model","supported_reasoning_efforts":["none","low","medium","high"]}]}"#);
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "first", "effort": "low"}, {"text": "second"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 | 5 => sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("done {}", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains(r#""reasoning_effort":"low""#), "{}", out);
+    assert!(got[4].contains(r#""reasoning_effort":"medium""#), "{}", &got[4][..300.min(got[4].len())]);
+}

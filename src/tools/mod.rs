@@ -246,6 +246,7 @@ pub fn defs(sw: &Switches) -> Json {
                         ("text", Json::obj(vec![("type", Json::str("string"))])),
                         ("done", Json::obj(vec![("type", Json::str("boolean"))])),
                         ("context", Json::obj(vec![("type", Json::str("string")), ("description", Json::str("optional: what this step needs from the steps before it (file paths, function names and signatures, data formats)"))])),
+                        ("effort", Json::obj(vec![("type", Json::str("string")), ("description", Json::str("optional: how much thinking this step needs: low for a lookup or a small edit, medium by default, high for a design or a hard bug"))])),
                     ])),
                     ("required", Json::Arr(vec![Json::str("text")])),
                 ]);

@@ -10,6 +10,8 @@ pub struct Item {
     // what the step needs from the steps before it (file paths, names and signatures, data formats); "" when none.
     // /fission gives it to the worker that does the step, which sees nothing of the earlier steps' turns.
     pub context: String,
+    // the thinking level for the step's turn ("low", "medium", ...), from the planner; "" when it gave none
+    pub effort: String,
 }
 
 // the list from the call's arguments: {"items": [{"text": ..., "done": ..., "context": ...}]}; plain strings count
@@ -18,16 +20,17 @@ pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
     let list = args.get("items").and_then(|v| v.as_arr()).ok_or("todo needs \"items\": a list of {\"text\", \"done\"}")?;
     let mut v = Vec::new();
     for it in list {
-        let (text, done, context) = match it {
-            Json::Str(s) => (s.clone(), false, String::new()),
+        let (text, done, context, effort) = match it {
+            Json::Str(s) => (s.clone(), false, String::new(), String::new()),
             _ => (
                 it.get("text").or_else(|| it.get("step")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
                 matches!(it.get("done"), Some(Json::Bool(true))),
                 it.get("context").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
+                it.get("effort").and_then(|t| t.as_str()).unwrap_or("").trim().to_lowercase(),
             ),
         };
         if !text.trim().is_empty() {
-            v.push(Item { text: text.trim().to_string(), done, context });
+            v.push(Item { text: text.trim().to_string(), done, context, effort });
         }
     }
     if v.is_empty() {
@@ -143,9 +146,15 @@ pub fn plan_check(items: &[Item], rejected_open: Option<usize>) -> Option<String
 // text, and none given now.
 pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
     let mut v = new;
-    for it in v.iter_mut().filter(|i| i.context.is_empty()) {
-        if let Some(o) = old.iter().find(|o| o.text == it.text && !o.context.is_empty()) {
-            it.context = o.context.clone();
+    for it in v.iter_mut() {
+        if let Some(o) = old.iter().find(|o| o.text == it.text) {
+            if it.context.is_empty() {
+                it.context = o.context.clone();
+            }
+            // and its thinking level
+            if it.effort.is_empty() {
+                it.effort = o.effort.clone();
+            }
         }
     }
     v
@@ -340,6 +349,22 @@ pub fn git_note(what: &str) -> String {
     format!("not run: {} throws work away, moves off it or sends it out, and the user did not ask for it. Write and check the step's part only. A commit is not a check; the check runs or builds the code (a test, a build, a run).", what)
 }
 
+// The thinking level for a step's turn: the user's own level when they set one (not auto), else the step's level
+// from the plan, else DEFAULT_EFFORT; each only when the model has it. A worker had no level at all (the plan's
+// effort lines were in the main chat), so it thought at the server's default, often far too long.
+pub const DEFAULT_EFFORT: &str = "medium";
+
+pub fn step_effort(user: Option<&str>, step: &str, model_has: &[String]) -> Option<String> {
+    let has = |l: &str| model_has.iter().any(|e| e == l);
+    if let Some(u) = user.filter(|u| !u.is_empty() && *u != "auto") {
+        return Some(u.to_string());
+    }
+    if !step.is_empty() && has(step) {
+        return Some(step.to_string());
+    }
+    has(DEFAULT_EFFORT).then(|| DEFAULT_EFFORT.to_string())
+}
+
 // the files later steps create, for a step's message: leave them to those steps
 pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
     let Some(at) = items.iter().position(|i| i.text == current) else { return vec![] };
@@ -371,7 +396,7 @@ mod plan_check_tests {
     use super::*;
 
     fn it(t: &str, d: bool) -> Item {
-        Item { text: t.into(), done: d, context: String::new() }
+        Item { text: t.into(), done: d, context: String::new(), effort: String::new() }
     }
 
     #[test]
@@ -389,11 +414,33 @@ mod plan_check_tests {
 }
 
 #[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn a_steps_level_comes_from_the_plan_with_medium_by_default() {
+        let has: Vec<String> = ["none", "low", "medium", "high"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(step_effort(None, "low", &has).as_deref(), Some("low"));
+        assert_eq!(step_effort(Some("auto"), "", &has).as_deref(), Some("medium"));
+        assert_eq!(step_effort(None, "xhigh", &has).as_deref(), Some("medium"));
+        // the user's own level wins
+        assert_eq!(step_effort(Some("high"), "low", &has).as_deref(), Some("high"));
+        // a model that lists no levels gets none
+        assert_eq!(step_effort(None, "low", &[]), None);
+        let it = parse(&crate::json::parse(r#"{"items": [{"text": "a", "effort": "Low"}]}"#).unwrap()).unwrap();
+        assert_eq!(it[0].effort, "low");
+        // given again without its level, the step keeps it
+        let again = keep_context(&it, vec![Item { text: "a".into(), done: true, ..Item::default() }]);
+        assert_eq!(again[0].effort, "low");
+    }
+}
+
+#[cfg(test)]
 mod split_tests {
     use super::*;
 
     fn it(t: &str, c: &str, d: bool) -> Item {
-        Item { text: t.into(), done: d, context: c.into() }
+        Item { text: t.into(), done: d, context: c.into(), effort: String::new() }
     }
 
     #[test]
@@ -417,7 +464,7 @@ mod plan_saved_tests {
 
     #[test]
     fn the_step_that_comes_next_is_the_first_open_one() {
-        let it = |t: &str, d: bool| Item { text: t.into(), done: d, context: String::new() };
+        let it = |t: &str, d: bool| Item { text: t.into(), done: d, context: String::new(), effort: String::new() };
         assert!(plan_saved(&[it("a", false), it("b", false)]).contains("step 1 of 2 (a) comes next"));
         // a list saved again after step 1 was done (the main agent's retry): step 2 comes next
         assert!(plan_saved(&[it("a", true), it("b", false)]).contains("step 2 of 2 (b) comes next"));
@@ -430,7 +477,7 @@ mod scope_tests {
     use super::*;
 
     fn it(t: &str, c: &str) -> Item {
-        Item { text: t.into(), done: false, context: c.into() }
+        Item { text: t.into(), done: false, context: c.into(), effort: String::new() }
     }
 
     #[test]

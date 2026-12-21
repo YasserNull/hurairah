@@ -2948,6 +2948,11 @@ impl Repl {
     // The thinking level for the next request. Auto: the latest `effort:` line in this turn's answers (the
     // planner writes one under each step: "effort: low"), if it is a level the model has; else the server's.
     fn effort_now(&self) -> Option<String> {
+        // a step's turn (a /fission worker's too): the user's level, else the step's own, else medium
+        if let Some(dr) = self.drive.as_ref() {
+            let step = self.todo.iter().find(|i| i.text == dr.text).map(|i| i.effort.clone()).unwrap_or_default();
+            return todo::step_effort(self.effort.as_deref(), &step, &self.model.efforts);
+        }
         if self.effort.as_deref() != Some("auto") {
             return self.effort.clone();
         }
