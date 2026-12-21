@@ -333,3 +333,41 @@ pub fn overwrites(cmd: &str, cwd: &Path) -> Option<Overwrite> {
     }
     None
 }
+
+// The longest run of zero values in a row in a file's text (0, 0x00, 0.0, 0b0, between separators), when it is long
+// enough to be data left as a placeholder: a real run's step wrote a font table that was all zeros and called it done
+pub const ZERO_RUN: usize = 48;
+
+pub fn zero_run(text: &str) -> Option<usize> {
+    let (mut run, mut best) = (0usize, 0usize);
+    for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).filter(|w| !w.is_empty()) {
+        let w = w.trim_end_matches(['u', 'U', 'l', 'L', 'f', 'F']);
+        let zero = matches!(w, "0" | "00" | "0.0" | "0.") || ((w.starts_with("0x") || w.starts_with("0X") || w.starts_with("0b")) && w.len() > 2 && w[2..].chars().all(|c| c == '0'));
+        if zero {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    (best >= ZERO_RUN).then_some(best)
+}
+
+// what the model gets with a write or edit that leaves such a run
+pub fn zero_note(n: usize) -> String {
+    format!("Note: this file now holds {} zero values in a row. If that is data the step must provide (a font, an image, a table, a sound), it is a placeholder: the step is not done until the real data is there.", n)
+}
+
+#[cfg(test)]
+mod zero_tests {
+    use super::*;
+
+    #[test]
+    fn a_table_of_zeros_is_found_and_real_data_is_not() {
+        let zeros = format!("static const unsigned char font[] = {{ {} }};", vec!["0x00"; 60].join(", "));
+        assert_eq!(zero_run(&zeros), Some(60));
+        let real = format!("static const unsigned char font[] = {{ {} }};", (0..60).map(|i| format!("0x{:02x}", i * 7 % 256)).collect::<Vec<_>>().join(", "));
+        assert_eq!(zero_run(&real), None);
+        assert_eq!(zero_run("int a = 0; int b = 0;"), None);
+    }
+}

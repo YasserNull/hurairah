@@ -625,3 +625,26 @@ fn a_worker_cut_short_twice_by_repeats_goes_to_the_main_agent() {
     assert!(!out.contains("runaway"), "{}", out);
     let _ = got;
 }
+
+#[test]
+fn a_step_that_leaves_a_table_of_zeros_is_told_and_not_completed() {
+    // a real run's step wrote its font data as all zeros: the write says so at once, and the step is not completed
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let zeros = format!("const unsigned char font[] = {{ {} }};\n", vec!["0x00"; 64].join(", "));
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "write font.h"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("w1", "write", &hurairah::json::Json::obj(vec![("path", hurairah::json::Json::str("font.h")), ("content", hurairah::json::Json::str(&zeros))]).dump()), done("tool_calls")]),
+            4 => sse(&[call("c1", "command", r#"{"cmd": "cat font.h"}"#), done("tool_calls")]),
+            _ if body.contains("Decide what to do with it") && !body.contains("t9") => sse(&[call("t9", "todo", r#"{"items": [{"text": "write font.h", "done": true}]}"#), done("tool_calls")]),
+            _ => sse(&[content("ok then"), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert!(got[3].contains("64 zero values in a row") && got[3].contains("it is a placeholder"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
+    assert!(out.contains("Failed (font.h holds 64 zero values in a row: placeholder data"), "{}", out);
+}

@@ -4990,6 +4990,14 @@ impl Repl {
             (Some(before), Some(r)) => crate::review::diff::all_paths(before, &crate::review::diff::take(r)),
             _ => vec![],
         };
+        // a step that leaves placeholder data (a table of zeros) in its files is not done, whatever its check said
+        let status = match (&status, &root) {
+            (s, Some(r)) if s.ok() => match files.iter().find_map(|f| std::fs::read_to_string(r.join(f)).ok().and_then(|t| tools::write::zero_run(&t)).map(|n| (f.clone(), n))) {
+                Some((f, n)) => fission::Status::Failed(format!("{} holds {} zero values in a row: placeholder data, not the real data", f, n)),
+                None => status,
+            },
+            _ => status,
+        };
         let chat_path = fission::worker_path(root.as_deref(), cur.i, try_n);
         if let Err(e) = fission::save_worker(&chat_path, cur.i, cur.total, &cur.text, &status.text(), &worker_chat) {
             crate::debuglog::log("fission_save", vec![("error", Json::str(&e.to_string()))]);
@@ -5781,7 +5789,12 @@ impl Repl {
                         self.written.insert(w.path.clone());
                     }
                     self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
-                    self.add_result(call, &w.text);
+                    // placeholder data (a table of zeros) is said at once, while the step can still fill it in
+                    let zeros = std::fs::read_to_string(&w.path).ok().and_then(|t| tools::write::zero_run(&t));
+                    match zeros {
+                        Some(n) => self.add_result(call, &format!("{}\n\n{}", w.text, tools::write::zero_note(n))),
+                        None => self.add_result(call, &w.text),
+                    }
                 }
                 Err(e) => {
                     self.tool_line(&format!("Write {} · {}", cut(path.trim(), 60), cut(&e, 100)));
