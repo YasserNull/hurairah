@@ -216,7 +216,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - `/notes`: turn notes on or off (`/notes on|off` sets it). On by default: a research writes `Notes.md` in its
   folder, what was found where and what was noticed along the way.
 - `/learn`: lessons from your corrections and topics learned in depth (`/learn on|off`, `/learn list`,
-  `/learn remove L3`, `/learn remove T1`, `/learn text on|off`, `/learn notes on|off`). See Lessons and Topics below.
+  `/learn remove L3`, `/learn remove T1`, `/learn text on|off`, `/learn notes on|off`, `/learn facts on|off`). See
+  Lessons, Facts and Topics below.
 - `/init`: learn the project hurairah runs in and write its `AGENTS.md` and notes (`/init again`, `/init status`,
   `/init apply`, `/init on|off`). See Projects below.
 - `/resume`: the saved chats, last used first; `/resume N` goes back to one (typing after `/resume ` narrows the
@@ -416,6 +417,52 @@ In a project the model also says whether a lesson is true only there; the review
 the server their records are named with the project's id (`a1b2c3d4-P1`), and each chat request names the records
 it may use (the general ones and this project's), so another project's lessons never fire.
 
+## Facts (learned from a search)
+
+When the model did not know something and found it with a search, hurairah can keep the fact so the next time the
+model answers without searching. The weights do not change: on BadPolyStrata with jasosa the engine keeps a fact
+record (`engine/src/jasosa/FACTS.md` on the jasosa branch) that listens to the prompt, at a middle layer, at the last
+token of the thing the fact is about (its subject), and writes the fact into the thinking when it fires:
+`Note to self (learned earlier from a search): ...`. On any server the fact can also go before a message that names
+the subject, as text.
+
+It starts, with `/learn on` and `/learn facts on` (both on by default), after:
+
+- an answer whose turn used the `search` or `research` tool, or
+- a question that ends with `@learn` and nothing after it: `do you know Zorvex Quill @learn`. The question is asked
+  as any question (without `@learn`), then its answer is learned from even when no search was needed. When the
+  chat already has an answer, the model reads whether the message is a correction, a topic or such a question
+  (`[c correction · t topic · q question]` when it is not sure); `+fact` names it.
+
+Then, on its own thread (Ctrl+C stops it; nothing is saved until you say yes):
+
+1. The model (thinking off) reads the question, its answer and what the tools brought back, and writes the
+   subject as the question writes it, its kind, other spellings, and the fact in one plain English sentence.
+2. The question again with no tools and no earlier turns. When that answer already says the fact, the model knew
+   it, and nothing is learned: `· asked again with no tools, the model already said it: nothing to learn`.
+3. The model names a well-known subject of the same kind (the template), writes the question in other words, and
+   gives names of the same kind that do not exist plus one close to the subject's. Nothing of this is written in
+   hurairah: the model names it each time. The question about the template is the same question with that name
+   where the subject is.
+4. The server captures the prompt's rows (the chat's system message, tools and thinking level, then the question)
+   for the question, its wordings and other spellings (must fire) and for the template and the made-up names (must
+   not), at layers spread over the middle of the model, and makes the record at the layer that tells them apart.
+5. Checks, at temperature 0: the question and its wordings with only the record loaded (it fires, and a judge says
+   whether the answer says the fact); the template and the made-up names (the record's score stays under its
+   threshold); the regression set (nothing changes); the fact as text alone.
+6. The review: the fact, the subject, what the model said with no tools, what it was tested against, each check.
+   `Save ...? [Y yes · e edit the fact · n no]` (Enter is `n` when a check other names fired it or a regression
+   answer changed). `e` takes your own sentence and makes the record again from the same captures.
+
+Facts are `F1`, `F2`... in `~/.hurairah/lessons/lessons.json` beside the lessons, kept for every project.
+`/learn list` shows them, `/learn remove F1` removes the record on the server too. Their keywords are the subject's
+names as whole phrases, so the text layer needs the whole name (in any script), not one of its words.
+
+Limits: the fact is plain ASCII English (the engine's notes are), even when the name is not. Wordings and
+spellings that were not captured are not checked; a name in another script is a different run of tokens. A
+namesake can fire the record. A fact from a wrong search result is repeated with confidence: read the review. The
+captures are requests of their own, so the engine reads the chat again on the next turn.
+
 ## Topics (@learn +topic)
 
 `@learn +topic tokio` (or a topic the model recognizes as one) learns it in depth, in rounds, with the deep research
@@ -608,6 +655,7 @@ It speaks the OpenAI chat completions API that both serve:
 | Tokens and speed | `usage` and `timings` on the last chunk | `timings` on the last chunk (`prompt_n` + `cache_n`) |
 | Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
 | Lessons (@learn) | `strata_jasosa` in `/props` and chat requests; `/v1/jasosa/trace`, `record`, `check`, `lessons` | text lessons only |
+| Facts | `/v1/jasosa/fact/capture`, `/v1/jasosa/fact/record`, `strata_jasosa.facts` on replies | the fact as text only |
 | `/fission` | `strata_pin` (prefill only) for the workers' prefix, `strata_side` on workers' requests | plain requests |
 | `/continue` | `strata_resume_dir` (`<project>/.hurairah/resume`) on each request, `strata_resume_id` on the first chunk; `strata_resume` (that id and the text written) goes on from the checkpoint | the request again; the answer starts over |
 | Server back | `GET /health` (`loaded` true) | `GET /health` |
@@ -634,7 +682,8 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/review/`: `/code-reviewer`: `mod.rs` its instructions (`include/experts/reviewer.txt`), findings, the fix turn and `review.md`; `diff.rs` what a part changed.
 - `src/learn/`: lessons: `mod.rs` the store and keyword matching, `server.rs` the engine's lesson routes,
   `rewrite.rs` the note, `locate.rs` the step, `check.rs` the checks, `flow.rs` @learn from start to review,
-  `ui.rs` what is shown, `kind.rs` correction or topic.
+  `ui.rs` what is shown, `kind.rs` correction, topic or question; `fact.rs` facts learned from a search (when, the
+  fact, the closed-book probe, the test plan), `factflow.rs` a fact from start to review.
 - `src/research/`: deep research: `run.rs` the loop, `todo.rs` the to-do list, `steps.rs` the model's steps,
   `store.rs` the folder, `topic.rs` learn mode for topics,
   `search.rs`, `fetch.rs` (curl), `html.rs`, `doc.rs` (PDF, EPUB, archives), `repo.rs`, `clean.rs` (repeated lines,

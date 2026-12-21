@@ -1,3 +1,28 @@
+# Todo: facts learned from a search (/learn facts)
+
+How it works for the user is in README.md, under Facts. The engine side is on BadPolyStrata's jasosa branch
+(`engine/src/jasosa/FACTS.md`, commits dac14ec..fc1a08d).
+
+## Done (on dev)
+
+- `27a1c9c` learn: facts, part 1: when to learn, the fact, and whether the model knew it (`src/learn/fact.rs`).
+- `a15a2d9` learn: facts, part 2: the template subject, other wordings, quiet names.
+- `92db02b` learn: facts are kept beside the lessons (F1, F2...).
+- `f079f8b` learn: facts, part 3: captures, the fact record and its checks (`src/learn/factflow.rs`).
+- `2ab9a4a` learn: facts in the REPL: @learn at the end of a question, the review, /learn facts.
+
+## Not tested yet
+
+- On a real model: fake-server tests only. The engine side was built and tested on CPU with the toy model; the
+  CUDA build and Qwen3.6 were not run.
+- Whether the subject's middle-layer row tells the subject from the template and made-up names on Qwen3.6, and at
+  which layer; whether wordings that were not captured fire.
+
+## Left
+
+- The vector (FACTS.md "later"): add the fact to the residual instead of a note, only once the note works.
+- A fact found wrong later: today `/learn remove F1`; an update in place could keep the captures.
+
 # Todo: projects, /init and topics
 
 How it works for the user is in README.md, under Projects, Lessons and Topics.
