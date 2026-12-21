@@ -13,10 +13,10 @@ fn texts(v: &[Item]) -> Vec<&str> {
 
 #[test]
 fn menu_lists_commands() {
-    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&menu("/", &levels(), None, true)), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/compact", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     // no levels: /effort is still listed, but grey and cannot be taken
     let m = menu("/", &[], None, true);
-    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
+    assert_eq!(texts(&m), vec!["/effort", "/thinking", "/auto-scroll", "/search", "/command", "/approval", "/research", "/todo", "/steps", "/fission", "/tests", "/code-reviewer", "/edit-only", "/calls", "/continue", "/compact", "/auto-compact", "/stall", "/raw", "/experts", "/skills", "/advisor", "/jasosa", "/notes", "/learn", "/init", "/resume", "/clear", "/new", "/exit"]);
     assert!(!m[0].enabled && m[1].enabled);
     assert_eq!(texts(&menu("/e", &levels(), None, true)), vec!["/effort", "/edit-only", "/experts", "/exit"]);
     assert_eq!(texts(&menu("/ex", &levels(), None, true)), vec!["/experts", "/exit"]);
@@ -46,6 +46,8 @@ fn commands() {
     assert_eq!(command("/calls"), Some(Command::Calls(None)));
     assert_eq!(command("/calls 40"), Some(Command::Calls(Some(40))));
     assert_eq!(command("/calls 0"), Some(Command::Unknown("/calls 0".into())));
+    assert_eq!(command("/compact"), Some(Command::Compact));
+    assert_eq!(command("/compact now"), Some(Command::Unknown("/compact now".into())));
     assert_eq!(command("/auto-compact"), Some(Command::AutoCompact(None)));
     assert_eq!(command("/auto-compact off"), Some(Command::AutoCompact(Some(0))));
     assert_eq!(command("/auto-compact on"), Some(Command::AutoCompact(Some(75))));
@@ -119,7 +121,7 @@ fn editor_menu_pick() {
     assert_eq!(ed.sel, 1);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed); // wraps to the last
-    assert_eq!(ed.sel, 28);
+    assert_eq!(ed.sel, 29);
     assert_eq!(ed.key(Key::Cr, &m), Edit::Submit("/exit".into()));
 
     // /effort needs a level: Enter fills the line, then the levels show
@@ -358,7 +360,7 @@ fn a_grey_item_cannot_be_chosen() {
     assert_eq!(selected(&m, ed.sel), Some(1));
     // up from there goes round to the last, passing over /effort
     assert_eq!(ed.key(Key::Up, &m), Edit::Changed);
-    assert_eq!(selected(&m, ed.sel), Some(28));
+    assert_eq!(selected(&m, ed.sel), Some(29));
     assert_eq!(ed.key(Key::Down, &m), Edit::Changed);
     assert_eq!(selected(&m, ed.sel), Some(1));
     // only /effort left: Enter runs it, and it says the model has no levels

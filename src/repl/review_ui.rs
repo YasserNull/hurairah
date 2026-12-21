@@ -20,7 +20,7 @@ impl Repl {
     pub(super) fn in_chat_thread(&self, msgs: Vec<Json>, note: &str, done: impl FnOnce(Result<String, String>) + Send + 'static) -> Step {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sys, worker_defs) = self.chat_parts();
-        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let full = self.cut_old();
         let chat = tools::wire(&self.messages, &sys, self.mode, full);
         // the tools the turn's first request will offer (its count of calls starts again at 0); a worker's are fixed
         let defs = match worker_defs {

@@ -19,6 +19,7 @@ mod topic_ui;
 mod advisor_ui;
 mod review_ui;
 mod replay;
+mod compact_ui;
 pub use replay::replay;
 use advisor_ui::AdvisePending;
 use review_ui::Part;
@@ -260,6 +261,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/edit-only", "a file that exists is changed with the edit tool, never written again whole", true));
     all.push(item("/calls", "tool calls for one turn (/calls N); past them the work goes on in a new turn", true));
     all.push(item("/continue", "the server stopped while answering: ask to go on from where it stopped, auto, or off", true));
+    all.push(item("/compact", "write a summary of this chat and go on from it, to free the context", true));
     all.push(item("/auto-compact", "compact the chat by itself near the end of the context (on, off, or a percent)", true));
     all.push(item("/stall", "seconds a silent server may take before an answer is stopped (/stall N, 0: never)", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
@@ -377,6 +379,7 @@ pub enum Command {
     Calls(Option<usize>),     // None: say how many
     Stall(Option<u64>),       // None: say how long
     AutoCompact(Option<u8>),  // a percent, 0: off; None: say what it does now
+    Compact,
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -490,6 +493,11 @@ pub fn command(line: &str) -> Option<Command> {
                 Some(p) => Command::AutoCompact(Some(p)),
                 None => Command::Unknown(line.to_string()),
             },
+        },
+        // no argument: the summary keeps what the work needs
+        "/compact" => match arg {
+            None => Command::Compact,
+            Some(_) => Command::Unknown(line.to_string()),
         },
         "/stall" => match arg.as_deref() {
             None => Command::Stall(None),
@@ -812,6 +820,7 @@ enum Ev {
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
     ReviewEnd(Result<String, String>), // /code-reviewer: the reviewer's answer on the part just written
     ServerBack(bool),                  // /continue: the server answers again (false: the wait was stopped or ran out)
+    CompactEnd(bool, Result<String, String>), // /compact, /auto-compact: the model's summary (true: a turn waits on it)
 }
 
 // @learn running on its own thread
@@ -1056,7 +1065,10 @@ pub struct Repl {
     request_line: Option<String>, // the prompt this request started with, as sent (the advisor's, if it rewrote it)
     pinned: Option<(String, u64)>, // /fission on BadPolyStrata: the worker prefix pinned in this run (its hash, its tokens)
     main_size: Option<u64>,   // /fission on BadPolyStrata: the main chat's size when a worker last gave it back (to see it was not read again)
-    prompt_used: u64,         // the last prompt's size in tokens: near the context, older tool results are cut
+    prompt_used: u64,         // the last prompt's size in tokens with its answer (the server's count): /auto-compact goes by it
+    used_len: usize,          // the chat's length when prompt_used was counted: what came after it is guessed
+    compacted_at: Option<usize>, // the chat's length right after the last compaction (not compacted again with nothing new)
+    compact_retry: bool,      // the request the server refused as too long was compacted and sent again once
     last_req: Option<Json>,   // the request of the last answer, as sent: /learn traces that answer with it
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
     project: Option<Project>, // the project hurairah runs in: AGENTS.md and notes go into the system message
@@ -1601,6 +1613,9 @@ impl Repl {
             main_size: None,
             drive: None,
             prompt_used: 0,
+            used_len: 0,
+            compacted_at: None,
+            compact_retry: false,
             last_req: None,
             jasosa: None,
             project: None,
@@ -1657,6 +1672,9 @@ impl Repl {
         self.fission = None;
         self.part = None;
         self.prompt_used = 0;
+        self.used_len = 0;
+        self.compacted_at = None;
+        self.compact_retry = false;
         self.last_req = None;
         self.chat = None;
         self.pending = None;
@@ -2404,6 +2422,11 @@ impl Repl {
                         next = Some(self.advise_text(l, *p, res, &tx));
                     }
                 }
+                Ev::CompactEnd(open, res) => {
+                    if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
+                        next = Some(self.compact_done(l, open, res, &tx));
+                    }
+                }
                 Ev::ReviewEnd(res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
                         next = Some(self.review_done(l, res, &tx));
@@ -2546,7 +2569,7 @@ impl Repl {
         self.skill_ok = (self.drive.is_some() && self.skill_ok)
             || crate::experts::mentioned(line).iter().any(|n| n == "skills")
             || (self.sw.skills && !crate::skills::missing(self.project_root().as_deref(), &crate::skills::mentioned(line)).is_empty());
-        Step::Answering(self.ask(tx.clone()))
+        self.request(tx)
     }
 
     fn run_command(&mut self, c: Command, _tx: &Sender<Ev>) -> Step {
@@ -2712,6 +2735,7 @@ impl Repl {
                 }
                 out(&format!("{}calls {}: tool calls for one turn; past them the turn ends and the work goes on in a new turn{}\n", d, self.sw.calls, r));
             }
+            Command::Compact => return self.compact_now(_tx),
             Command::AutoCompact(p) => {
                 if let Some(p) = p {
                     self.sw.compact = p;
@@ -2990,7 +3014,7 @@ impl Repl {
         // The lesson is asked inside the whole chat (the next request's start, so the cache holds). Any
         // reply may be the one it is about: the one the model's quote is in gets checked.
         let note = self.system_text();
-        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let full = self.cut_old();
         let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort_now().as_deref(), Some(&defs));
         let idxs: Vec<usize> = (0..self.messages.len()).filter(|&i| self.is_answer(i)).collect();
@@ -3519,7 +3543,7 @@ impl Repl {
     fn ask(&self, tx: Sender<Ev>) -> Answer {
         // the system prompt says which tools are on; near the end of the context older results are cut
         let (note, worker_defs) = self.chat_parts();
-        let full = self.model.ctx.map(|c| self.prompt_used * 10 > c * 8).unwrap_or(false);
+        let full = self.cut_old();
         let mut messages = tools::wire(&self.messages, &note, self.mode, full);
         if self.turn_calls >= self.sw.calls {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
@@ -4128,7 +4152,10 @@ impl Repl {
                 self.check_cache(&stats);
                 if let Some(p) = stats.prompt {
                     self.prompt_used = p + stats.tokens.unwrap_or(0);
+                    // the answer's own message comes next: it is in the count
+                    self.used_len = self.messages.len() + 1;
                 }
+                self.compact_retry = false;
                 let ck = self.clock(&a);
                 self.sum.add(&stats, &ck);
                 // what the server's repeat guards caught in this answer: named on screen, written to loop.md
@@ -4258,7 +4285,7 @@ impl Repl {
                 // llama-server without --jinja takes no tools in the request: the model writes calls as text
                 self.mode = Mode::Text;
                 out(&format!("{}· the server takes no tools in the request ({}); the model writes tool calls as text instead{}\n", dim, cut(&e, 120), r));
-                Step::Answering(self.ask(tx.clone()))
+                self.request(tx)
             }
             // hurairah stopped the answer itself: it kept writing the same piece again; dropped, asked again
             Err(StreamError::Cancelled) if a.looped.is_some() => {
@@ -4512,6 +4539,8 @@ impl Repl {
         run.current = Some(crate::fission::Current { i, total, text: item.text.clone(), context: item.context.clone(), snap, open_before });
         self.messages = vec![msg("system", &run.prefix.system)];
         self.prompt_used = 0;
+        self.used_len = 0;
+        self.compacted_at = None;
         // another worker's calls are not this one's: a call it repeats is new to it
         self.repeats.clear();
         self.submit_now(&task, tx)
@@ -4638,6 +4667,8 @@ impl Repl {
         let (main, used) = run.main.take().expect("working");
         self.messages = main;
         self.prompt_used = used;
+        self.used_len = self.messages.len();
+        self.compacted_at = None;
         self.main_size = Some(used);
         let cur = run.current.take()?;
         let open = self.sum.left.saturating_sub(cur.open_before);
@@ -4810,7 +4841,7 @@ impl Repl {
                     let last = self.repeats.last_call().map(|k| crate::looplog::key_text(&k)).unwrap_or_default();
                     return self.end_turn("tool call", &what, &last, &crate::repeat::run_note(), tx);
                 }
-                None => return Step::Answering(self.ask(tx.clone())),
+                None => return self.request(tx),
             };
             let name = call.name.clone();
             crate::debuglog::log("call", vec![("name", Json::str(&name)), ("args", crate::debuglog::text(&call.args))]);
@@ -5243,7 +5274,7 @@ impl Repl {
         out(&format!("{}· {}: went back to before it and asked again{}\n", dim, what, r));
         crate::debuglog::log("repeat", vec![("what", Json::str(what))]);
         tools::tail_note(&mut self.messages, note);
-        Step::Answering(self.ask(tx.clone()))
+        self.request(tx)
     }
 
     // A turn that cannot go on (the call limit, repeats): its last message closes the turn's messages, and the
