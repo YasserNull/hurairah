@@ -9,8 +9,13 @@
 //   POST /v1/jasosa/lessons/save    {candidate, id} -> {id}
 //   GET  /v1/jasosa/lessons         -> {model, lessons: [{id, note, step, action, created}]}
 //   DELETE /v1/jasosa/lessons/<id>  -> {removed}
+//   POST /v1/jasosa/fact/capture    {messages, subject, layers?, reasoning_effort} (layers left out: the middle)
+//                                   -> {capture, pos, token, first, rows, layers}
+//   POST /v1/jasosa/fact/record     {pos: [{capture, pos}], neg: [...], note, layers?}
+//                                   -> {candidate | null, layer, threshold, layers: [{layer, ok, lowest_fire, highest_quiet}]}
 // and on a chat request, "strata_jasosa": {lessons: "all"|[ids], candidate, notes: "MAX:WAIT", trace}, answered
-// on the reply with "strata_jasosa": {notes: [{lesson|candidate: id, step}], spy, trace}.
+// on the reply with "strata_jasosa": {notes: [{lesson|candidate: id, step}], spy, trace, facts?}; facts (fact
+// records only): {rows, missed, scores: [{lesson|candidate: id, score}]}.
 // Every call here is a plain request and answer; errors come back as the server's own message.
 
 use crate::api::{Delta, Split};
@@ -131,6 +136,61 @@ pub fn record(ep: &Endpoint, trace: &str, step: u64, note: &str, both: bool, thr
     Ok(Candidate { id, note_tokens: num(&v, "note_tokens") })
 }
 
+// ---- fact records (engine/src/jasosa/FACTS.md) ----
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Capture {
+    pub id: String,
+    pub pos: u64,      // the prompt position of the subject's last token
+    pub token: String, // that token's text
+    pub layers: Vec<u64>,
+}
+
+// The rows of a prompt whose last user message holds the subject. `messages` and `tools` as a chat request
+// sends them, `effort` the chat's thinking level: the prompt is the one the chat renders.
+pub fn capture(ep: &Endpoint, model: &str, messages: &[Json], tools: Option<&Json>, subject: &str, effort: Option<&str>, cancel: Arc<AtomicBool>) -> Result<Capture, String> {
+    let mut kv = vec![("model", Json::str(model)), ("messages", Json::Arr(messages.to_vec())), ("subject", Json::str(subject))];
+    if let Some(t) = tools {
+        kv.push(("tools", t.clone()));
+    }
+    if let Some(e) = effort {
+        kv.push(("reasoning_effort", Json::str(e)));
+    }
+    let v = call(ep, "POST", "/v1/jasosa/fact/capture", Some(&Json::obj(kv)), cancel)?;
+    let id = text(&v, "capture");
+    crate::learn::check_id(&id)?;
+    let pos = num(&v, "pos").ok_or("the capture has no position")?;
+    let layers = v.get("layers").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(|x| x.as_f64()).map(|x| x as u64).collect();
+    Ok(Capture { id, pos, token: text(&v, "token"), layers })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactPlan {
+    pub candidate: Option<String>, // None: no layer told the wordings from the quiet names
+    pub layer: Option<u64>,
+    pub threshold: Option<f64>,
+    pub layers: Vec<(u64, bool, f64, f64)>, // layer, ok, lowest score that must fire, highest that must not
+}
+
+pub fn fact_record(ep: &Endpoint, pos: &[(String, u64)], neg: &[(String, u64)], note: &str, cancel: Arc<AtomicBool>) -> Result<FactPlan, String> {
+    let list = |v: &[(String, u64)]| Json::Arr(v.iter().map(|(c, p)| Json::obj(vec![("capture", Json::str(c)), ("pos", Json::Num(*p as f64))])).collect());
+    let body = Json::obj(vec![("pos", list(pos)), ("neg", list(neg)), ("note", Json::str(note))]);
+    let v = call(ep, "POST", "/v1/jasosa/fact/record", Some(&body), cancel)?;
+    let candidate = v.get("candidate").and_then(Json::as_str).map(|s| s.to_string());
+    if let Some(c) = &candidate {
+        crate::learn::check_id(c)?;
+    }
+    let f = |o: &Json, k: &str| o.get(k).and_then(Json::as_f64).unwrap_or(f64::NAN);
+    let layers = v
+        .get("layers")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .map(|l| (num(l, "layer").unwrap_or(0), l.get("ok") == Some(&Json::Bool(true)), f(l, "lowest_fire"), f(l, "highest_quiet")))
+        .collect();
+    Ok(FactPlan { candidate, layer: num(&v, "layer"), threshold: v.get("threshold").and_then(Json::as_f64), layers })
+}
+
 pub fn save(ep: &Endpoint, candidate: &str, id: &str) -> Result<(), String> {
     let body = Json::obj(vec![("candidate", Json::str(candidate)), ("id", Json::str(id))]);
     call(ep, "POST", "/v1/jasosa/lessons/save", Some(&body), Arc::new(AtomicBool::new(false))).map(|_| ())
@@ -156,6 +216,7 @@ pub struct Reply {
     pub content: String,
     pub fired: Vec<(String, u64)>, // notes that went into the thinking: (lesson or candidate id, step)
     pub acted: bool,               // a record acted (a penalty shows no note)
+    pub fact_scores: Vec<(String, f64)>, // fact records: how close the prompt came to each (lesson or candidate id)
 }
 
 pub fn parse_reply(v: &Json) -> Result<Reply, String> {
@@ -193,6 +254,12 @@ pub fn parse_reply(v: &Json) -> Result<Reply, String> {
         for n in j.get("notes").and_then(Json::as_arr).unwrap_or(&[]) {
             let id = text(n, "lesson") + &text(n, "candidate");
             out.fired.push((id, num(n, "step").unwrap_or(0)));
+        }
+        for sc in j.get("facts").and_then(|f| f.get("scores")).and_then(Json::as_arr).unwrap_or(&[]) {
+            let id = text(sc, "lesson") + &text(sc, "candidate");
+            if let Some(x) = sc.get("score").and_then(Json::as_f64) {
+                out.fact_scores.push((id, x));
+            }
         }
         out.acted = j.get("spy").and_then(|s| s.get("acted")).map(|a| a == &Json::Bool(true) || a.as_f64().map(|n| n > 0.0).unwrap_or(false)).unwrap_or(false);
     }
