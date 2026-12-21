@@ -116,16 +116,22 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. What the planning turn marks done before any code is written (its
-  research) stays done: research is part of planning, never a step. The request's first plan is checked before it is
-  saved: a step that lists 6 parts or more, or runs 300 characters or more, is refused once
-  (`todo · not saved: a step of the plan does too much`) and the model is asked for the programmer's units; a list
-  sent with `"keep": true` is saved as it is. The planner brings the programmer's instructions and keeps the steps to
+  research) stays done: research is part of planning, never a step (this holds for a new plan only: on the list
+  there is, a step is done only in its own turn). A new plan (one that shares no step with the list there is) is
+  checked before it is saved: a step that lists 6 parts or more, or runs 300 characters or more, is refused
+  (`todo · not saved: a step of the plan does too much`) and the model is asked for the programmer's units; after
+  such a refusal, a plan with fewer open steps is refused as steps put back together; a list sent with
+  `"keep": true` is saved as it is. The list there is given again (to mark a step done) is never checked again. The planner brings the programmer's instructions and keeps the steps to
   what your answers chose. Each step's message lists the files later steps create, and a step
   (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
   belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner, and every work
   request is planned first: with no planner, list or step yet in a request, a write or edit of a code file (or a
   command that writes one) is not run (`plan first (the planner, then the steps)`), even when the advisor passed
-  the prompt as clear. A step's check builds the project when it has a way to build. An answer that writes the same
+  the prompt as clear. Naming `@experts/planner` is not calling it: the gate stays until its instructions come back.
+  What the request names comes before code: a code write waits for every named expert and every named skill that is
+  not saved yet (`write · not run: first the planner expert, ...`), and loading such a skill says to make it first.
+  In a request that named its experts, an answer that writes the program as code blocks in its text before any plan
+  (15 lines or more) is dropped once and asked for the plan. A step's check builds the project when it has a way to build. An answer that writes the same
   piece again and again while it streams, spaces aside (a copy one level deeper counts), is stopped, dropped and
   asked again (`repeat caught · text: ...`). Ctrl+C stops; at
   most 40 steps for one request. Off, the model works through the list in one go.
@@ -329,7 +335,8 @@ hurairah runs in a project: the nearest folder above the one it started in that 
 (`$HOME` and `/` are never a project). Everything it keeps about a project is in `<root>/.hurairah/`, which git
 ignores by its own `.gitignore`. A chat in a project starts with the project in its system message: the root,
 `AGENTS.md` (or `CLAUDE.md`, cut to 6000 characters) and `.hurairah/notes.md` (at most 1200), the same for the whole
-chat so the server's prompt cache keeps it. The banner says what it has:
+chat so the server's prompt cache keeps it. The notes say when /init wrote them, and that the user's request comes
+first where they differ (a folder can be used for something new). The banner says what it has:
 `project ~/code/x · AGENTS.md ~900 tokens · notes ~120 tokens`, or `/init learns it`.
 
 `/init` learns the project, on its own thread (Ctrl+C stops it and keeps what was learned):
@@ -619,8 +626,9 @@ The main chat gets a short report of each step, not the step's turns.
 - Each worker's own chat is kept in `.hurairah/fission/step-N.json` (`step-N-try-K.json` for a step's later
   workers), with the step and how it ended (`running` while it works), so a worker that failed or looped can be
   read afterwards; a step that did not end well says where its chat is.
-- The main agent gets a turn of its own when a step did not end well, a server failure or silence (`/stall`)
-  included, when it is told to split the step (it decides, with the to-do tool: try again,
+- The main agent gets a turn of its own when a step did not end well, a server failure or silence (`/stall`), a
+  worker cut short twice by repeats or the call limit, and placeholder data left in the step's files (48 or more
+  zero values in a row, which the write tool also says at once) included, when it is told to split the step (it decides, with the to-do tool: try again,
   maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, then the
   steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
   steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
