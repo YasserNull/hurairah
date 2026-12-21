@@ -4686,7 +4686,8 @@ impl Repl {
         let summary = fission::worker_summary(&self.messages);
         let root = self.project_root();
         // the worker's own chat, kept below with how it ended (the main chat takes its place now)
-        let worker_chat = self.messages.clone();
+        let mut worker_chat: Vec<Json> = self.worker_archive.drain(..).filter_map(|p| p.as_arr().map(|a| a.to_vec())).flatten().collect();
+        worker_chat.extend(self.messages.iter().cloned());
         let try_n = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) + 1)).unwrap_or(1);
         let run = self.fission.as_mut().expect("checked above");
         let (main, used) = run.main.take().expect("working");

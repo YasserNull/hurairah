@@ -543,3 +543,59 @@ fn a_worker_the_server_goes_silent_on_is_stopped_and_goes_to_the_main_agent() {
     let got = got.lock().unwrap();
     assert!(got[3].contains("the server failed or went silent"), "{}", got[3]);
 }
+
+// /auto-compact in a worker: the server says the worker's chat is past 75% of a 10000-token context, so its next
+// request is a summary of the worker's own chat, and the worker goes on from it; the main chat is not touched
+#[test]
+fn a_worker_near_the_end_of_the_context_is_compacted_and_goes_on() {
+    let (port, got) = server(Box::new(|path, body, _n| {
+        if path.starts_with("/v1/models") {
+            return http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model","context_length":10000}]}"#);
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("The context of this chat is nearly full") {
+            return http("application/json", &format!(r#"{{"choices":[{{"message":{{"content":{}}},"finish_reason":"stop"}}]}}"#, hurairah::json::Json::str("Goal: the step. Done: ran true.").dump()));
+        }
+        if hurairah::json::parse(body).ok().and_then(|v| v.get("messages").cloned()).is_none() {
+            return sse(&[content("ok"), done("stop")]);
+        }
+        let worker = system_of(body).contains("working as a worker");
+        let has_result = msgs(body).iter().any(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"));
+        let used = |p: u64| format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{}"}}],"usage":{{"prompt_tokens":{},"completion_tokens":100}}}}"#, if has_result { "stop" } else { "tool_calls" }, p);
+        if worker {
+            if !has_result && !body.contains("Goal: the step.") {
+                return sse(&[call("c1", "command", r#"{"cmd": "true"}"#), used(7700)]);
+            }
+            return sse(&[content("WORKER FINISHED"), used(2000)]);
+        }
+        if body.contains("Step 1/1") {
+            return sse(&[content("fine"), done("stop")]);
+        }
+        if has_result {
+            return sse(&[content("Planned."), done("stop")]);
+        }
+        sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")])
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\nand now?\n", &[".hurairah/fission/step-1.json"]);
+    let got = got.lock().unwrap();
+    let sums: Vec<&String> = got.iter().filter(|b| b.contains("The context of this chat is nearly full")).collect();
+    assert_eq!(sums.len(), 1, "{}", out);
+    // the summary request is the worker's chat, with its own system message
+    assert!(system_of(sums[0]).contains("working as a worker"), "{}", sums[0]);
+    // the worker's request after it: the summary, then its task with the note that work on it had started
+    let after = got.iter().find(|b| b.contains("Goal: the step.") && !b.contains("The context of this chat is nearly full")).expect("a request after the summary");
+    let m = msgs(after);
+    assert_eq!(m.len(), 4, "{}", after);
+    assert!(system_of(after).contains("working as a worker"));
+    let task = m[3].get("content").and_then(|c| c.as_str()).unwrap();
+    assert!(task.starts_with("Your step, 1 of 1: only step") && task.ends_with(hurairah::compact::CONTINUE_NOTE), "{}", task);
+    assert!(m[1].get("content").and_then(|c| c.as_str()).unwrap().contains("--- command ---"), "{}", after);
+    // the main chat gets the step's report as usual, and its own messages are whole
+    assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+    let main = got.iter().find(|b| b.contains("Step 1/1")).unwrap();
+    assert!(msgs(main).iter().all(|x| !hurairah::compact::is_summary(x)) && !main.contains("Goal: the step."), "{}", main);
+    // the worker's file keeps its whole chat: the part before the compaction too
+    assert!(files[0].contains("\"c1\"") && files[0].contains("WORKER FINISHED"), "{}", files[0]);
+}
