@@ -685,7 +685,7 @@ fn content(m: &Json) -> String {
 // It never goes back to the server, where a chat template could put it in the prompt.
 // "lessons": the text lessons picked for a user message, joined to it here so the chat keeps the message
 // as typed (and /learn sees it as typed).
-pub const LOCAL_KEYS: [&str; 2] = ["reasoning", "lessons"];
+pub const LOCAL_KEYS: [&str; 3] = ["reasoning", "lessons", "compacted"];
 
 // a user message with its text lessons before it, as the model gets it
 pub fn with_lessons(m: &Json) -> Json {

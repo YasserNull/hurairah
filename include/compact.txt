@@ -1,0 +1,13 @@
+The context of this chat is nearly full. Write a summary of the whole chat above, so the work can go on in a new chat that has only your summary, the user's first request, the to-do list, the files changed and the last tool results.
+
+Write it for yourself: the next you reads only this, so anything it needs and does not find here is lost.
+
+Put in, as short lines under these headings:
+Goal: what the user wants, in their words where they matter, and every answer or choice they gave.
+Decisions: what was decided and why, and what was tried and dropped (so it is not tried again).
+Done: what is finished, with the names of files, functions, commands and settings as they are.
+State now: where the work stands at this moment, what failed last and the exact error if one is open.
+Next: what comes next.
+Facts: anything else that is needed later: paths, versions, commands that work, values found.
+
+Leave out greetings, thinking, tool output that is no longer needed, and anything said twice. Do not invent anything that is not in the chat. Write only the summary, in plain text, and call no tool.
