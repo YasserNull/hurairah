@@ -21,6 +21,7 @@ pub mod flow;
 pub mod kind;
 pub mod ui;
 pub mod spy;
+pub mod fact;
 
 use crate::json::{self, Json};
 use crate::research::store::{now_secs, stamp};
