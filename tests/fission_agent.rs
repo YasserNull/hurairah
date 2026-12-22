@@ -749,3 +749,50 @@ fn a_step_that_never_ends_well_has_three_workers_however_it_is_said() {
     assert_eq!(workers, 3, "{}", out);
     assert!(out.contains("the step had 3 workers and still did not end well: the steps stop here"), "{}", out);
 }
+
+#[test]
+fn a_step_out_of_tries_is_passed_over_and_the_steps_go_on() {
+    // a real run spent hours on how one part looked, against a check that expected a wrong value, and the parts after
+    // it were never written
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 {
+            return http("application/json", "{}");
+        }
+        if body.contains("working as a worker on one step") {
+            let cmd = if body.contains("Your step, 1 of 2") { "exit 3" } else { "echo pass > b.py && cat b.py" };
+            return match msgs(body).len() {
+                2 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "{}"}}"#, cmd)), done("tool_calls")]),
+                _ => sse(&[content(&format!("worker answer {}", n)), done("stop")]),
+            };
+        }
+        if n == 1 {
+            return sse(&[call("t1", "todo", r#"{"items": ["how it looks", "the part that works"]}"#), done("tool_calls")]);
+        }
+        if msgs(body).last().unwrap().dump().contains("[Fission: a step had all its tries") {
+            return sse(&[call("t2", "todo", r#"{"items": [{"text": "how it looks", "done": true}, {"text": "the part that works"}]}"#), done("tool_calls")]);
+        }
+        sse(&[content(&format!("answer {}", n)), done("stop")])
+    }));
+    let (out, files) = run(port, "/command auto\n/code-reviewer off\n/fission on\nmake it\n", &[".hurairah/Fission.md"]);
+    let got = got.lock().unwrap();
+    let tasks: Vec<String> = got.iter().filter(|b| b.contains("working as a worker on one step") && msgs(b).len() == 2).map(|b| asked(b)).collect();
+    assert_eq!(tasks.len(), 4, "{}", out);
+    assert!(tasks[3].starts_with("Your step, 2 of 2: the part that works"), "{}", tasks[3]);
+    // the check is doubted from the third worker on, in its task: the prefix stays the same to the byte
+    let doubted: Vec<bool> = tasks.iter().map(|t| t.contains("The check may be what is wrong")).collect();
+    assert_eq!(doubted, vec![false, false, true, false]);
+    let systems: std::collections::HashSet<String> = got.iter().filter(|b| b.contains("working as a worker on one step")).map(|b| system_of(b)).collect();
+    assert_eq!(systems.len(), 1);
+    // the main agent is told so too, after the second one
+    let main: Vec<String> = got.iter().filter(|b| !b.contains("working as a worker on one step")).map(|b| asked(b)).collect();
+    assert!(main.iter().any(|m| m.contains("1 of 3 tries") && !m.contains("whether its check is wrong")), "{:?}", main);
+    assert!(main.iter().any(|m| m.contains("2 of 3 tries") && m.contains("whether its check is wrong")), "{:?}", main);
+    // it is never shown as completed: said when it is passed over, at the end, and to the testing turn
+    assert!(out.contains("passed over, not completed (its last worker did not end well): how it looks"), "{}", out);
+    assert!(out.contains("· not completed, passed over: how it looks"), "{}", out);
+    assert!(main.iter().any(|m| m.contains("not completed, so say plainly in your answer that they are not done: how it looks.")), "{:?}", main);
+    assert!(!files[0].contains("how it looks\n\n- Step: 1 of 2\n- Status: Completed"), "{}", files[0]);
+}

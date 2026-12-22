@@ -1,0 +1,4 @@
+[Fission: a step had all its tries; the application asks this, not the user] The step in the report above did not end as Completed and gets no more workers, whatever its text says: do not say it in other words and do not split it. Decide one thing, with the to-do tool:
+- pass over it: mark it done, when the steps after it can be done and work without it (how something looks, an extra, or a check that turned out to be wrong while the code is right). The steps go on with the next one. The application tells the user that this step's check never passed, so say in your answer what is missing; never say that it works.
+- stop: leave it open, when the steps after it need it. The steps stop here.
+Do not write or change code yourself. Then say in a line what you chose and why.

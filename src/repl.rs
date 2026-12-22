@@ -4705,7 +4705,7 @@ impl Repl {
                 self.sum.add(&api::Stats::default(), &ck);
                 self.close_cut_turn(&a.content);
                 // a worker's chat is set right above; then the main chat comes back with the step's report
-                let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed(format!("the server failed: {}", cut(failure.trim(), 200))) };
+                let why = if self.stopped_request { crate::fission::Status::Stopped } else { crate::fission::Status::Failed(format!("{}{}", crate::fission::SERVER_FAILED, cut(failure.trim(), 200))) };
                 let back = self.worker_back(None, Some(why));
                 // a worker the server failed (not one the user stopped): the main agent decides about its step
                 // (retry, revise, skip), as for any step that did not end well, and the steps go on from there
@@ -4787,8 +4787,12 @@ impl Repl {
         // after a turn of the /fission main agent's own, the steps go on where they were
         let n = match self.fission.as_mut() {
             Some(run) => {
-                run.deciding = None;
-                run.turns
+                let passed = run.decided(&self.todo);
+                let turns = run.turns;
+                if let Some(p) = passed {
+                    out(&format!("{}· fission: passed over, not completed (its last worker did not end well): {}{}\n", self.c(RED), cut(&p, 100), self.c(RESET)));
+                }
+                turns
             }
             None => 0,
         };
@@ -4863,7 +4867,7 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         let run = self.fission.as_mut()?;
         run.turns = dr.n;
-        let tries = run.tried(&dr.text, status.ok());
+        let tries = run.tried(&dr.text, &status);
         if status.ok() {
             todo::close(&mut self.todo, &dr.text);
             let run = self.fission.as_mut()?;
@@ -4876,11 +4880,12 @@ impl Repl {
             return self.start_next(dr.n, tx);
         }
         if tries >= crate::fission::MAX_TRIES {
-            self.no_more_tries(tries);
-            return None;
+            out(&format!("{}· fission: the step had {} workers and still did not end well: the main agent passes over it or stops{}\n", dim, tries, r));
+            return Some(self.main_turn(&crate::fission::last_prompt(), Some(dr.text), tx));
         }
+        let doubt = self.fission.as_ref().map(|f| f.doubt(&dr.text)).unwrap_or(false);
         out(&format!("{}· fission: the main agent decides about the step (try {} of {}){}\n", dim, tries, crate::fission::MAX_TRIES, r));
-        Some(self.main_turn(&crate::fission::failed_prompt(tries), Some(dr.text), tx))
+        Some(self.main_turn(&crate::fission::failed_prompt(tries, doubt), Some(dr.text), tx))
     }
 
     // /fission: a step had all its tries: the steps stop on it
@@ -4967,7 +4972,8 @@ impl Repl {
         }
         let request = self.request_line.clone().unwrap_or_default();
         let run = self.fission.as_mut().expect("made above");
-        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports) + &later);
+        let doubt = if run.doubt(&item.text) { crate::fission::doubt_note() } else { String::new() };
+        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports) + &later) + &doubt;
         // the main chat waits; the worker starts with the shared prefix alone
         run.main = Some((std::mem::take(&mut self.messages), self.prompt_used));
         // the files as they are now, to say what the step changed (the reviewer's snapshot when it took one)
@@ -5165,6 +5171,10 @@ impl Repl {
             out(&format!("{}· stopped the job left running: {}{}\n", self.c(DIM), cut(&c, 80), self.c(RESET)));
         }
         if let Some(t) = self.sum_from.take() {
+            // said again at the end: in a long request the line of its own is far above
+            if let Some(run) = self.fission.as_ref().filter(|r| !r.passed.is_empty()) {
+                out(&format!("{}· not completed, passed over: {}{}\n", self.c(RED), cut(&run.passed.join("; "), 300), self.c(RESET)));
+            }
             if self.sum.turns > 0 {
                 out(&format!("{}{}{}\n\n", self.c(DIM), summary_line(&self.sum, t.elapsed().as_secs_f64(), self.stopped_request), self.c(RESET)));
             }
@@ -5193,7 +5203,10 @@ impl Repl {
         // /code-reviewer: what the testing turn changes (its fixes) is reviewed too, once it is over
         self.part_start("test the files this request changed and fix what fails");
         self.run_check = Some(false);
-        Some(self.submit_now(&todo::test_prompt(&changed), tx))
+        // the steps passed over: the answer at the end of the request says them too
+        let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
+        let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
+        Some(self.submit_now(&(todo::test_prompt(&changed) + &note), tx))
     }
 
     // /tests: the testing turn is over and no command in it ran the program, only looked at the files or built

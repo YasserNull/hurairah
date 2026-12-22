@@ -64,6 +64,7 @@ pub struct Tries {
     pub text: String,
     pub workers: usize, // all of them (its chat files are numbered by it)
     pub failed: usize,  // those that did not end well since the step was last completed: MAX_TRIES is the most
+    pub own: usize,     // of those, the ones the server did not fail: from DOUBT_AFTER on, the check is doubted first
 }
 
 // One request's run of workers. Made when its first step goes out, dropped when the user's next message starts
@@ -80,13 +81,15 @@ pub struct Run {
     pub since_check: usize,   // steps completed since the main agent last checked that the parts fit
     pub tries: Vec<Tries>,    // per step: the workers it had
     pub deciding: Option<String>,    // the step the main agent is deciding about now (it may mark that one done)
+    pub passed: Vec<String>,         // the steps the main agent marked done though their last worker did not end well
+    pub passed_told: usize,          // how many of them the user was told of
     pub pin_tokens: Option<u64>,     // BadPolyStrata: the tokens of the prefix it keeps pinned (None: not pinned)
     pub misses: usize,               // workers that read the pinned prefix again in this request
 }
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, pin_tokens: None, misses: 0 }
+        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, passed: Vec::new(), passed_told: 0, pin_tokens: None, misses: 0 }
     }
 
     pub fn working(&self) -> bool {
@@ -107,20 +110,44 @@ impl Run {
         self.of(step).map(|t| t.failed).unwrap_or(0)
     }
 
-    // one more worker for this step is over (ok: the step is completed, so its count starts again); returns how many
-    // did not end well
-    pub fn tried(&mut self, step: &str, ok: bool) -> usize {
+    // Is its check to be doubted before its code? After DOUBT_AFTER workers that did not end well, whatever each one's
+    // last command gave: a worker whose turns were cut short often ran something that exited 0 last.
+    pub fn doubt(&self, step: &str) -> bool {
+        self.of(step).map(|t| t.own >= DOUBT_AFTER).unwrap_or(false)
+    }
+
+    // one more worker for this step is over (completed: its count starts again); returns how many did not end well
+    pub fn tried(&mut self, step: &str, status: &Status) -> usize {
         let k = match self.tries.iter().position(|t| t.text == step) {
             Some(k) => k,
             None => {
-                self.tries.push(Tries { text: step.to_string(), workers: 0, failed: 0 });
+                self.tries.push(Tries { text: step.to_string(), workers: 0, failed: 0, own: 0 });
                 self.tries.len() - 1
             }
         };
         let t = &mut self.tries[k];
         t.workers += 1;
-        t.failed = if ok { 0 } else { t.failed + 1 };
+        if status.ok() {
+            t.failed = 0;
+            t.own = 0;
+        } else {
+            t.failed += 1;
+            t.own += usize::from(!status.by_server());
+        }
         t.failed
+    }
+
+    // The main agent's turn about a step is over: the step it passed over (marked done, or taken off the list), None
+    // when it goes to a worker again or the steps stop on it.
+    pub fn decided(&mut self, list: &[Item]) -> Option<String> {
+        if let Some(d) = self.deciding.take() {
+            if list.iter().any(|t| t.done && t.text == d) {
+                self.passed.push(d);
+            }
+        }
+        let new = self.passed.get(self.passed_told..).and_then(|v| v.last().cloned());
+        self.passed_told = self.passed.len();
+        new
     }
 
     // The main agent gave its list again: a step's tries go with it. `same`: which step of `old` each of `new` is
@@ -138,6 +165,7 @@ impl Run {
                 Some(t) => {
                     t.workers = t.workers.max(f.workers);
                     t.failed = t.failed.max(f.failed);
+                    t.own = t.own.max(f.own);
                 }
                 None => self.tries.push(Tries { text: to.to_string(), ..f.clone() }),
             }
@@ -152,14 +180,24 @@ impl Run {
             return;
         }
         let Some(i) = old.iter().position(|o| o.text == d) else { return };
-        for k in crate::tools::todo::in_place_of(same, i) {
-            carry(&d, &new[k].text);
+        let here = crate::tools::todo::in_place_of(same, i);
+        for k in &here {
+            carry(&d, &new[*k].text);
+        }
+        // taken off the list with nothing in its place: passed over too
+        if here.is_empty() {
+            self.passed.push(d);
+            self.deciding = None;
+            return;
         }
         if let Some(k) = crate::tools::todo::place_of(same, i) {
             self.deciding = Some(new[k].text.clone());
         }
     }
 }
+
+// how the reason of a worker the server failed starts (what the server said follows)
+pub const SERVER_FAILED: &str = "the server failed: ";
 
 // How a step ended, from what hurairah saw itself, never from what the worker said.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +216,11 @@ impl Status {
             Status::Failed(why) => format!("Failed ({})", why),
             Status::Stopped => "Stopped".into(),
         }
+    }
+
+    // the server failed, not the worker
+    pub fn by_server(&self) -> bool {
+        matches!(self, Status::Failed(why) if why.starts_with(SERVER_FAILED))
     }
 
     pub fn ok(&self) -> bool {
@@ -411,20 +454,38 @@ pub const MISSES_TOLD: usize = 3;
 // reports and thinks, which is the growth fission is there to stop): when a step did not end well, and after every
 // CHECK_EVERY completed steps to check that the parts fit together. The end of the request has the testing turn.
 pub const CHECK_EVERY: usize = 3;
-// the tries a step gets (the first and two more) before the steps stop on it
+// the tries a step gets (the first and two more); then the main agent passes over it or the steps stop on it
 pub const MAX_TRIES: usize = 3;
+// After this many workers that did not end well, the next one and the main agent are told to doubt the step's check
+// before its code: a check that expects a wrong value fails right code for as long as someone tries.
+pub const DOUBT_AFTER: usize = 2;
 
 pub const REVIEW: &str = include_str!("../include/fission/review.txt");
 pub const FAILED: &str = include_str!("../include/fission/failed.txt");
+pub const LAST: &str = include_str!("../include/fission/last.txt");
+pub const DOUBT: &str = include_str!("../include/fission/doubt.txt");
+pub const DOUBT_MAIN: &str = include_str!("../include/fission/doubt_main.txt");
 
 // the main agent's turn after CHECK_EVERY completed steps
 pub fn review_prompt() -> String {
     REVIEW.trim().to_string()
 }
 
-// the main agent's turn after a step that did not end well (tries: how many it has had)
-pub fn failed_prompt(tries: usize) -> String {
-    format!("{}\nThis step has had {} of {} tries.", FAILED.trim(), tries, MAX_TRIES)
+// the main agent's turn after a step that did not end well (tries: how many it has had; doubt: Run::doubt)
+pub fn failed_prompt(tries: usize, doubt: bool) -> String {
+    let doubt = if doubt { format!("\n{}", DOUBT_MAIN.trim()) } else { String::new() };
+    format!("{}{}\nThis step has had {} of {} tries.", FAILED.trim(), doubt, tries, MAX_TRIES)
+}
+
+// the main agent's turn after a step's last try: pass over it, or stop
+pub fn last_prompt() -> String {
+    LAST.trim().to_string()
+}
+
+// what a worker's task ends with when the step's check is to be doubted. In the task, not in the shared prefix,
+// which stays the same to the byte.
+pub fn doubt_note() -> String {
+    format!("\n\n{}", DOUBT.trim())
 }
 
 // the most earlier steps a worker's task lists (the newest), and how much of the user's request it gets
@@ -628,8 +689,25 @@ mod tests {
     #[test]
     fn a_step_s_tries_are_counted_by_its_text() {
         let mut r = Run::new(prefix("", "", "", Json::Arr(vec![])));
-        assert_eq!((r.tried("a", false), r.tried("a", false), r.tried("b", false)), (1, 2, 1));
-        assert!(failed_prompt(2).ends_with("2 of 3 tries.") && failed_prompt(2).contains("Do not write or change code yourself"));
+        let cut = Status::Failed("its worker's turns were cut short".into());
+        assert_eq!((r.tried("a", &cut), r.tried("a", &cut), r.tried("b", &cut)), (1, 2, 1));
+        // twice not ended well: its check is doubted; not for a server that failed, nor once the step is completed
+        assert!(r.doubt("a") && !r.doubt("b"));
+        let server = Status::Failed(format!("{}no answer", SERVER_FAILED));
+        assert_eq!((r.tried("b", &server), r.doubt("b")), (2, false));
+        assert_eq!((r.tried("a", &Status::Completed), r.failed_of("a"), r.tries_of("a"), r.doubt("a")), (0, 0, 3, false));
+        // the step it decides about: marked done, or taken off the list, is passed over and told once
+        let it = |t: &str, done: bool| Item { text: t.into(), done, ..Item::default() };
+        r.deciding = Some("b".into());
+        assert_eq!(r.decided(&[it("a", true), it("b", false)]), None);
+        r.deciding = Some("b".into());
+        assert_eq!(r.decided(&[it("a", true), it("b", true)]), Some("b".into()));
+        r.deciding = Some("c".into());
+        let (old, new) = (vec![it("a", true), it("c", false)], vec![it("a", true)]);
+        r.follow(&old, &new, &crate::tools::todo::same_steps(&old, &new, true));
+        assert_eq!((r.decided(&new), r.decided(&new), r.passed.len()), (Some("c".into()), None, 2));
+        assert!(!failed_prompt(1, false).contains("its check is wrong") && failed_prompt(2, true).contains("its check is wrong"));
+        assert!(failed_prompt(2, false).ends_with("2 of 3 tries.") && failed_prompt(2, false).contains("Do not write or change code yourself"));
         assert!(review_prompt().contains("run the build"));
     }
 

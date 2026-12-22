@@ -640,8 +640,14 @@ The main chat gets a short report of each step, not the step's turns.
   worker cut short twice by repeats or the call limit, and placeholder data left in the step's files (48 or more
   zero values in a row, which the write tool also says at once) included, when it is told to split the step (it decides, with the to-do tool: try again,
   maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, which go with
-  the step when its text changes and with the steps it is split into, then the steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
+  the step when its text changes and with the steps it is split into) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
   steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
+- When a step has not ended well twice (a failing server aside), its check may be what is wrong: the main agent and
+  the next worker are told to test the check itself, on a case whose right result is known, before the code is
+  changed again. After the third try the step gets no more workers: the main agent passes over it when the steps
+  after it work without it, and they go on, or leaves it open, and the steps stop. A step passed over is never shown
+  as completed: `· fission: passed over, not completed ...` says so then, `· not completed, passed over: ...` at the
+  end of the request, and the testing turn is told to say it in the answer.
 - On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
   `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the
   workers' requests go as side requests (`strata_side`), so the engine holds the main chat and its next turn is not
