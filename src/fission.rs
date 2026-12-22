@@ -7,6 +7,7 @@
 
 use crate::json::Json;
 use crate::settings::Switches;
+use crate::tools::todo::Item;
 
 // what the planner is told on top of its own instructions when the steps run as workers
 pub const PLANNER_NOTE: &str = include_str!("../include/fission/planner.txt");
@@ -56,6 +57,15 @@ pub struct Current {
     pub open_before: u64, // review findings left open in this request before the step (what it leaves open is its own)
 }
 
+// The workers one step has had. The step is known by its text, and the entry goes with it when the main agent says it
+// in other words or puts other steps in its place (Run::follow).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tries {
+    pub text: String,
+    pub workers: usize, // all of them (its chat files are numbered by it)
+    pub failed: usize,  // those that did not end well since the step was last completed: MAX_TRIES is the most
+}
+
 // One request's run of workers. Made when its first step goes out, dropped when the user's next message starts
 // a new request. While a worker runs, `main` holds the main chat (and the prompt size it had), and the REPL's
 // messages are the worker's.
@@ -68,7 +78,7 @@ pub struct Run {
     pub logged: bool,         // this request's heading is in Fission.md
     pub turns: usize,         // the turns the steps have had (todo::MAX_STEPS counts across the main agent's turns)
     pub since_check: usize,   // steps completed since the main agent last checked that the parts fit
-    pub tries: Vec<(String, usize)>, // per step text: the workers it had
+    pub tries: Vec<Tries>,    // per step: the workers it had
     pub deciding: Option<String>,    // the step the main agent is deciding about now (it may mark that one done)
     pub pin_tokens: Option<u64>,     // BadPolyStrata: the tokens of the prefix it keeps pinned (None: not pinned)
     pub misses: usize,               // workers that read the pinned prefix again in this request
@@ -83,22 +93,70 @@ impl Run {
         self.main.is_some()
     }
 
-    // the workers this step has had so far (the one out now not counted)
-    pub fn tries_of(&self, step: &str) -> usize {
-        self.tries.iter().find(|(t, _)| t == step).map(|(_, n)| *n).unwrap_or(0)
+    fn of(&self, step: &str) -> Option<&Tries> {
+        self.tries.iter().find(|t| t.text == step)
     }
 
-    // one more worker for this step; returns how many it has had
-    pub fn tried(&mut self, step: &str) -> usize {
-        match self.tries.iter_mut().find(|(t, _)| t == step) {
-            Some((_, n)) => {
-                *n += 1;
-                *n
-            }
+    // the workers this step has had so far (the one out now not counted)
+    pub fn tries_of(&self, step: &str) -> usize {
+        self.of(step).map(|t| t.workers).unwrap_or(0)
+    }
+
+    // the workers of it that did not end well
+    pub fn failed_of(&self, step: &str) -> usize {
+        self.of(step).map(|t| t.failed).unwrap_or(0)
+    }
+
+    // one more worker for this step is over (ok: the step is completed, so its count starts again); returns how many
+    // did not end well
+    pub fn tried(&mut self, step: &str, ok: bool) -> usize {
+        let k = match self.tries.iter().position(|t| t.text == step) {
+            Some(k) => k,
             None => {
-                self.tries.push((step.to_string(), 1));
-                1
+                self.tries.push(Tries { text: step.to_string(), workers: 0, failed: 0 });
+                self.tries.len() - 1
             }
+        };
+        let t = &mut self.tries[k];
+        t.workers += 1;
+        t.failed = if ok { 0 } else { t.failed + 1 };
+        t.failed
+    }
+
+    // The main agent gave its list again: a step's tries go with it. `same`: which step of `old` each of `new` is
+    // (todo::same_steps). The step it decides about may be split or replaced: what stands in its place has its tries
+    // too, else a step that never ends well gets three new workers each time it is written anew (a real run gave one
+    // piece of work nine workers that way).
+    pub fn follow(&mut self, old: &[Item], new: &[Item], same: &[Option<usize>]) {
+        let before = self.tries.clone();
+        let mut carry = |from: &str, to: &str| {
+            if from == to {
+                return;
+            }
+            let Some(f) = before.iter().find(|t| t.text == from) else { return };
+            match self.tries.iter_mut().find(|t| t.text == to) {
+                Some(t) => {
+                    t.workers = t.workers.max(f.workers);
+                    t.failed = t.failed.max(f.failed);
+                }
+                None => self.tries.push(Tries { text: to.to_string(), ..f.clone() }),
+            }
+        };
+        for (n, s) in new.iter().zip(same) {
+            if let Some(i) = s {
+                carry(&old[*i].text, &n.text);
+            }
+        }
+        let Some(d) = self.deciding.clone() else { return };
+        if new.iter().any(|n| n.text == d) {
+            return;
+        }
+        let Some(i) = old.iter().position(|o| o.text == d) else { return };
+        for k in crate::tools::todo::in_place_of(same, i) {
+            carry(&d, &new[k].text);
+        }
+        if let Some(k) = crate::tools::todo::place_of(same, i) {
+            self.deciding = Some(new[k].text.clone());
         }
     }
 }
@@ -570,7 +628,7 @@ mod tests {
     #[test]
     fn a_step_s_tries_are_counted_by_its_text() {
         let mut r = Run::new(prefix("", "", "", Json::Arr(vec![])));
-        assert_eq!((r.tried("a"), r.tried("a"), r.tried("b")), (1, 2, 1));
+        assert_eq!((r.tried("a", false), r.tried("a", false), r.tried("b", false)), (1, 2, 1));
         assert!(failed_prompt(2).ends_with("2 of 3 tries.") && failed_prompt(2).contains("Do not write or change code yourself"));
         assert!(review_prompt().contains("run the build"));
     }

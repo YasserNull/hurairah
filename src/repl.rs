@@ -4860,10 +4860,10 @@ impl Repl {
     // agent decides about it (retry, revise, skip), until it has had its tries. The main agent's turns are turns of
     // the main chat with no step driving them; the steps go on after them (next_step).
     fn after_worker(&mut self, dr: Drive, status: crate::fission::Status, tx: &Sender<Ev>) -> Option<Step> {
-        let (dim, red, r) = (self.c(DIM), self.c(RED), self.c(RESET));
+        let (dim, r) = (self.c(DIM), self.c(RESET));
         let run = self.fission.as_mut()?;
         run.turns = dr.n;
-        let tries = run.tried(&dr.text);
+        let tries = run.tried(&dr.text, status.ok());
         if status.ok() {
             todo::close(&mut self.todo, &dr.text);
             let run = self.fission.as_mut()?;
@@ -4876,11 +4876,16 @@ impl Repl {
             return self.start_next(dr.n, tx);
         }
         if tries >= crate::fission::MAX_TRIES {
-            out(&format!("{}· fission: the step had {} workers and still did not end well: the steps stop here (see .hurairah/Fission.md){}\n\n", red, tries, r));
+            self.no_more_tries(tries);
             return None;
         }
         out(&format!("{}· fission: the main agent decides about the step (try {} of {}){}\n", dim, tries, crate::fission::MAX_TRIES, r));
         Some(self.main_turn(&crate::fission::failed_prompt(tries), Some(dr.text), tx))
+    }
+
+    // /fission: a step had all its tries: the steps stop on it
+    fn no_more_tries(&self, tries: usize) {
+        out(&format!("{}· fission: the step had {} workers and still did not end well: the steps stop here (see .hurairah/Fission.md){}\n\n", self.c(RED), tries, self.c(RESET)));
     }
 
     // a turn of the main agent's own, in the main chat; `deciding`: the step it decides about (it may mark it done)
@@ -4905,6 +4910,13 @@ impl Repl {
         }
         let text = self.todo[i].text.clone();
         let total = self.todo.len();
+        // a step in the place of one that had all its tries (split, or said in other words) gets no new ones
+        let failed = self.fission.as_ref().map(|f| f.failed_of(&text)).unwrap_or(0);
+        if failed >= crate::fission::MAX_TRIES {
+            self.no_more_tries(failed);
+            self.part = None;
+            return None;
+        }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, check: None });
@@ -5534,6 +5546,9 @@ impl Repl {
                             if let Some(k) = self.todo.iter().position(|t| t.text == dr.text).and_then(|i| todo::place_of(&same, i)) {
                                 dr.text = items[k].text.clone();
                             }
+                        }
+                        if let Some(run) = self.fission.as_mut() {
+                            run.follow(&self.todo, &items, &same);
                         }
                         self.todo = items;
                         self.todo_new = true;

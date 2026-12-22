@@ -144,6 +144,19 @@ pub fn place_of(same: &[Option<usize>], i: usize) -> Option<usize> {
     same.iter().position(|s| *s == Some(i)).or_else(|| if matches!(same.get(i), Some(None)) { Some(i) } else { None })
 }
 
+// The steps that stand where step `i` of the old list was: the step that is it and the new ones next to it, between
+// the steps that were around it (a step split into parts, or replaced). With none there, every new step of the list.
+pub fn in_place_of(same: &[Option<usize>], i: usize) -> Vec<usize> {
+    let from = (0..same.len()).rev().find(|&k| matches!(same[k], Some(o) if o < i)).map(|k| k + 1).unwrap_or(0);
+    let to = (0..same.len()).find(|&k| matches!(same[k], Some(o) if o > i)).unwrap_or(same.len());
+    let here: Vec<usize> = (from..to.max(from)).filter(|&k| same[k].is_none() || same[k] == Some(i)).collect();
+    if here.is_empty() {
+        (0..same.len()).filter(|&k| same[k].is_none()).collect()
+    } else {
+        here
+    }
+}
+
 // the parts a text lists at its top level: pieces between commas and semicolons outside brackets and quotes
 // (a signature's arguments `f(a, b)` are one part)
 fn listed_parts(t: &str) -> usize {
@@ -678,6 +691,12 @@ mod guard_tests {
         let old = vec![it("a", true), it("notes.x: undo the first try, delete lines ten to twenty, put the old call back", true), it("c", false)];
         let new = vec![it("a", true), it("notes.x: clean again, one caller, tested", true), it("c", false)];
         assert_eq!(same_steps(&old, &new, true)[1], Some(1));
+        // the step was split: its parts stand in its place, a new step further on does not
+        let new = vec![it("a", true), it("first half", false), it("second half", false), it("c", false), it("more", false)];
+        assert_eq!(in_place_of(&same_steps(&old, &new, true), 1), vec![1, 2]);
+        // it is gone and something new is at the end: that one
+        let new = vec![it("a", true), it("c", false), it("more", false)];
+        assert_eq!(in_place_of(&same_steps(&old, &new, true), 1), vec![2]);
         // nothing in common: a new step
         assert_eq!(same_steps(&old, &[it("a", true), it("other work", true), it("c", false)], true)[1], None);
     }

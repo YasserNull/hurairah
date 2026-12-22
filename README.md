@@ -639,8 +639,8 @@ The main chat gets a short report of each step, not the step's turns.
 - The main agent gets a turn of its own when a step did not end well, a server failure or silence (`/stall`), a
   worker cut short twice by repeats or the call limit, and placeholder data left in the step's files (48 or more
   zero values in a row, which the write tool also says at once) included, when it is told to split the step (it decides, with the to-do tool: try again,
-  maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, then the
-  steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
+  maybe with a better context, change or split the step, or mark it done to skip it; 3 tries per step, which go with
+  the step when its text changes and with the steps it is split into, then the steps stop) and after every 3 completed steps, to run the build or the tests and turn what does not fit into new
   steps. It writes no code itself. The testing turn (`/tests`) runs at the end as usual.
 - On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
   `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the

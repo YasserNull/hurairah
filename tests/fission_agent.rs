@@ -716,3 +716,36 @@ fn a_step_reworded_in_its_own_turn_is_closed_once() {
     assert_eq!(got.len(), 6, "{}", out);
     assert!(asked(&got[4]).starts_with("Step 2 of 2 on the to-do list: run it all"), "{}", asked(&got[4]));
 }
+
+#[test]
+fn a_step_that_never_ends_well_has_three_workers_however_it_is_said() {
+    // a real run's main agent wrote a failing step anew after each worker, or split it, and its tries began again
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 {
+            return http("application/json", "{}");
+        }
+        let planned = |items: &str| sse(&[call(&format!("t{}", n), "todo", &format!(r#"{{"items": [{}]}}"#, items)), done("tool_calls")]);
+        if body.contains("working as a worker on one step") {
+            return match msgs(body).len() {
+                2 => sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "exit 3"}"#), done("tool_calls")]),
+                _ => sse(&[content(&format!("worker answer {}", n)), done("stop")]),
+            };
+        }
+        let last = msgs(body).last().unwrap().dump();
+        match n {
+            1 => planned(r#""write the reader of the lines", "run it all""#),
+            // said in other words, then split in two with other names
+            _ if last.contains("1 of 3 tries") => planned(r#""write the reader of the lines again, smaller", "run it all""#),
+            _ if last.contains("2 of 3 tries") => planned(r#""first half", "second half", "run it all""#),
+            _ => sse(&[content(&format!("answer {}", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    let workers = got.iter().filter(|b| b.contains("working as a worker on one step") && msgs(b).len() == 2).count();
+    assert_eq!(workers, 3, "{}", out);
+    assert!(out.contains("the step had 3 workers and still did not end well: the steps stop here"), "{}", out);
+}
