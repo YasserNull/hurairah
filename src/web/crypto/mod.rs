@@ -3,6 +3,7 @@
 // openssl and curl (tests/web_tls.rs).
 
 pub mod chacha;
+pub mod p256;
 pub mod rand;
 pub mod x25519;
 pub mod sha256;
