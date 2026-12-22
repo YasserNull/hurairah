@@ -648,6 +648,9 @@ The main chat gets a short report of each step, not the step's turns.
   after it work without it, and they go on, or leaves it open, and the steps stop. A step passed over is never shown
   as completed: `· fission: passed over, not completed ...` says so then, `· not completed, passed over: ...` at the
   end of the request, and the testing turn is told to say it in the answer.
+- A worker that repeats itself after its check passed (a run, a test or a build whose exit code nothing hides, and no
+  file changed after it) is asked once to end; when it repeats itself again, the step ends as one whose check passed,
+  not as failed. The same goes for a step in the chat with `/fission off`.
 - On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
   `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the
   first request of a worker after the main chat's own goes as a side request (`strata_side`), so the engine holds the

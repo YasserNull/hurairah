@@ -864,3 +864,48 @@ fn on_badpolystrata_a_worker_right_after_another_does_not_take_the_held_chats_pl
     let side: Vec<bool> = got.iter().filter(|b| b.contains("working as a worker on one step") && !b.contains("\"strata_pin\"")).map(|b| b.contains("\"strata_side\":true")).collect();
     assert_eq!(side, vec![true, false, false, false, false, false, true, false], "{}", out);
 }
+
+// a worker that writes a program, runs `check` on it, and then asks for the same listing again and again
+fn looping_after(check: &'static str) -> (String, Vec<String>, String) {
+    let (port, got) = server(Box::new(move |path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 {
+            return http("application/json", "{}");
+        }
+        if body.contains("working as a worker on one step") {
+            return match msgs(body).len() {
+                2 => sse(&[call(&format!("w{}", n), "write", r#"{"path": "a.sh", "content": "echo works"}"#), done("tool_calls")]),
+                4 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "{}"}}"#, check)), done("tool_calls")]),
+                _ => sse(&[call(&format!("g{}", n), "command", r#"{"cmd": "git status"}"#), done("tool_calls")]),
+            };
+        }
+        if n == 1 {
+            return sse(&[call("t1", "todo", r#"{"items": ["only step"]}"#), done("tool_calls")]);
+        }
+        sse(&[content(&format!("answer {}", n)), done("stop")])
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[".hurairah/Fission.md"]);
+    let got = got.lock().unwrap().clone();
+    (out, got, files[0].clone())
+}
+
+#[test]
+fn a_worker_that_repeats_itself_after_its_check_passed_is_done() {
+    let (out, got, log) = looping_after("sh a.sh");
+    assert!(out.contains("its check passed and it repeats itself: asking it to end"), "{}", out);
+    assert!(got.iter().any(|b| b.contains("its last check passed (`sh a.sh` exited 0)")), "{}", out);
+    assert!(out.contains("· fission: Step 1/1 Completed: only step"), "{}", out);
+    assert!(log.contains("- Status: Completed") && !log.contains("Failed"), "{}", log);
+}
+
+#[test]
+fn a_worker_that_repeats_itself_with_no_proof_is_not_done() {
+    // it failed, its exit code is hidden, or it only looked at the file
+    for check in ["sh a.sh && exit 3", "sh a.sh; echo $?", "cat a.sh"] {
+        let (out, _, log) = looping_after(check);
+        assert!(!out.contains("asking it to end"), "{}: {}", check, out);
+        assert!(log.contains("Failed (its worker's turns were cut short twice") && !log.contains("- Status: Completed"), "{}: {}", check, log);
+    }
+}

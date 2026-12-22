@@ -384,6 +384,17 @@ pub fn continue_prompt(i: usize, total: usize, text: &str) -> String {
     )
 }
 
+// the message for a step whose turn repeated itself after its check passed: nothing is known to be left, so it ends
+pub fn finish_prompt(i: usize, total: usize, text: &str, check: &str) -> String {
+    format!(
+        "Step {} of {} ({}): its last check passed (`{}` exited 0), no file was changed after it, and then the same calls came again and again. Do not run them again, and do not check again what passed. If a part of this step is truly not written yet, write it now and run its check once. If not, the step is done: end now in text only, in a few lines, with what you did and the names other steps can use.",
+        i + 1,
+        total,
+        text,
+        check
+    )
+}
+
 // the message for a step whose turn ran no check: run it now, fix until it passes
 // The planner was brought in but no to-do list was written: the plan goes into the to-do tool now, so the work
 // goes one step (one unit of code) at a time; what the answer already did is marked done

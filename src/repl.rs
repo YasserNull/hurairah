@@ -78,6 +78,9 @@ struct Drive {
     asked: bool,  // the model was asked once to run the check it skipped
     cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
     resumed: bool, // it was given one more turn to finish after such an end
+    looped: bool, // that end was a repeat, not the call limit
+    told: bool,   // it was told once that its check passed, so it ends (todo::finish_prompt)
+    changed: bool, // a file was written or edited after its last check
     check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
 }
 
@@ -4745,6 +4748,21 @@ impl Repl {
             if dr.cut {
                 let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
                 let total = self.todo.len();
+                // it only repeats itself, and its check passed on the files as they are: it is told to end, once; when
+                // it repeats itself again it ends here as any step whose check passed (a real run's worker asked for
+                // `git status` six times after its tests passed, and the step was reported failed and done again)
+                let passed = dr.check.as_ref().filter(|c| dr.looped && !dr.changed && c.passed() && tools::command::proves(&c.cmd)).map(|c| c.cmd.clone());
+                if let Some(cmd) = passed.filter(|_| n < todo::MAX_STEPS) {
+                    if dr.told {
+                        out(&format!("{}· step {}/{}: its check passed and it only repeats itself: it ends here{}\n", dim, i + 1, total, r));
+                        self.drive = Some(Drive { cut: false, looped: false, ran: true, ..dr });
+                        return self.next_step(tx);
+                    }
+                    out(&format!("{}· step {}/{}: its check passed and it repeats itself: asking it to end{}\n", dim, i + 1, total, r));
+                    let prompt = todo::finish_prompt(i, total, &dr.text, &cut(&cmd, 200));
+                    self.drive = Some(Drive { n: n + 1, cut: false, looped: false, told: true, resumed: true, ..dr });
+                    return Some(self.submit_now(&prompt, tx));
+                }
                 // a /fission worker cut short twice (repeats, the call limit): the main agent decides about its step,
                 // as for any step that did not end well, so the request does not stop there (a real run's step 1
                 // worker repeated itself and the whole request stopped)
@@ -4764,7 +4782,7 @@ impl Repl {
                 }
                 out(&format!("{}· step {}/{}: its turn stopped before it was done, going on with it{}\n", dim, i + 1, total, r));
                 let prompt = todo::continue_prompt(i, total, &dr.text);
-                self.drive = Some(Drive { n: n + 1, cut: false, resumed: true, ..dr });
+                self.drive = Some(Drive { n: n + 1, cut: false, looped: false, resumed: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
             // no command ran in this step's turn: the model is asked once to run its check (with commands on)
@@ -4935,7 +4953,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.plan_only = false;
@@ -5839,6 +5857,7 @@ impl Repl {
         if let Some(dr) = self.drive.as_mut() {
             out(&format!("{}· {}: this turn ends here{}\n", dim, what, r));
             dr.cut = true;
+            dr.looped = kind != "call limit";
             if let Some(s) = self.next_step(tx) {
                 return s;
             }
@@ -5976,6 +5995,9 @@ impl Repl {
                     if w.started {
                         self.written.insert(w.path.clone());
                     }
+                    if let Some(d) = self.drive.as_mut() {
+                        d.changed = true;
+                    }
                     self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
                     // placeholder data (a table of zeros) is said at once, while the step can still fill it in
                     let zeros = std::fs::read_to_string(&w.path).ok().and_then(|t| tools::write::zero_run(&t));
@@ -6002,6 +6024,9 @@ impl Repl {
                 if let Some(p) = checked {
                     let t = self.touched.entry(p).or_insert((e.before, 0));
                     t.1 += e.removed.len();
+                }
+                if let Some(d) = self.drive.as_mut() {
+                    d.changed = true;
                 }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
                 self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
@@ -6131,6 +6156,9 @@ impl Repl {
             let cmd = call.arg("cmd").unwrap_or_default();
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
                 d.check = Some(crate::fission::check_of(&cmd, text));
+                d.changed = false;
+            } else if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
+                d.changed = true;
             }
         }
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn

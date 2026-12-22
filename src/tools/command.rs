@@ -310,6 +310,23 @@ pub fn is_check(cmd: &str) -> bool {
     })
 }
 
+// Does its exit code 0 show that the part works? It ran a program or its tests, or built the work, and nothing in it
+// hides how that ended: a pipe, a later command after `;` or a new line, `||`, `&` and `echo $?` give an exit code of
+// their own. Stricter than is_check, for a step that ends on its check alone (a `find` or a `cat` that exits 0 is no
+// proof).
+pub fn proves(cmd: &str) -> bool {
+    let lines = crate::tools::write::command_lines(cmd);
+    let words = crate::tools::write::words(&lines.join("\n"));
+    let hidden = lines.iter().filter(|l| !l.trim().is_empty()).count() > 1 || cmd.contains("$?") || words.iter().any(|w| matches!(w.as_str(), ";" | "|" | "||" | "&"));
+    !hidden && (runs_program(cmd) || segments(cmd).iter().any(|seg| BUILDS.contains(&first(seg).0.as_str())))
+}
+
+// May a command that is no check have changed a file (a redirect, a copy, a move)? What was checked before it is then
+// not known to hold.
+pub fn may_change(cmd: &str) -> bool {
+    cmd.contains('>') || segments(cmd).iter().any(|seg| matches!(first(seg).0.as_str(), "cp" | "mv" | "rm" | "ln" | "tee" | "touch" | "chmod")) || git_change(cmd).is_some()
+}
+
 // the git sub-commands that throw work away, move off it or send it out: a step's turn does not run them unless the
 // user's request speaks of git. A commit is not one of them: the programmer's rules commit each change on its own
 // (it is still never a step's check)
@@ -337,7 +354,19 @@ pub fn git_change(cmd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod check_tests {
-    use super::{git_change, is_check};
+    use super::{git_change, is_check, may_change, proves};
+
+    #[test]
+    fn only_an_exit_code_of_the_run_itself_proves_the_part() {
+        for c in ["cargo test", "cargo test 2>&1", "cd /p && g++ -o /tmp/t t.cpp && /tmp/t", "timeout 10 ./app --once", "make", "gcc -c a.c -o a.o"] {
+            assert!(proves(c), "{}", c);
+        }
+        assert!(may_change("echo x > a.c") && may_change("cp a b") && may_change("git checkout -- a.c"));
+        assert!(!may_change("git status && git log --oneline -3") && !may_change("cd /p && git commit -m x"));
+        for c in ["cat a.c", "find . -name a.c", "ls && cat a.c", "./t; echo \"exit=$?\"", "cargo test | tail -3", "./t || true", "./t; ls", "./t\nls", "./app &", "git status"] {
+            assert!(!proves(c), "{}", c);
+        }
+    }
 
     #[test]
     fn a_commit_or_a_listing_is_not_a_check() {
