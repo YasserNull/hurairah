@@ -14,6 +14,10 @@ cargo build --release
 - `--key`: the API key, only when the server was started with one.
 - `--searx URL`: for `/research`, search the web through this SearXNG instead of DuckDuckGo.
 - `--time MIN`: for `/research`, how long it goes on with no new fact before it stops (default 60).
+- `--web [PORT]`: the chat as a web page too, for a phone or another computer on the network, over HTTPS (default
+  port 8765). See [Web page](#web-page).
+- `--web-plain`: the web page over plain HTTP, not encrypted (for a test or a device that cannot take the
+  certificate).
 
 At start it asks the server about the model and shows what it learns: the model name, the context length, the
 thinking levels, whether it takes images, and the server build. Under each answer it shows how much was read and
@@ -653,6 +657,49 @@ The main chat gets a short report of each step, not the step's turns.
 · fission: the main agent decides about the step (try 1 of 3)
 ```
 
+## Web page
+
+```sh
+./target/release/hurairah --ip 127.0.0.1 --port 8080 --web
+```
+
+hurairah runs a small web server of its own (no dependencies, like the rest) and prints where it is:
+
+```
+web page: https://192.168.1.20:8765  https://localhost:8765
+PIN for the page: 482913
+certificate authority: 3F:A1:...:9C
+first time on a device: install the authority from https://192.168.1.20:8765/ca.crt (the page shows how)
+```
+
+Open the address on a phone or another computer on the same network and type the PIN. The browser keeps a cookie,
+so the PIN is typed once per device per run. `/web` shows the address and PIN again, `/web on` starts the page
+while hurairah runs (port 8765) and `/web off` stops it. It works the same in Termux on a phone.
+
+- **One chat, two places.** The page and the terminal show the same chat, and you can type in either. A message
+  sent from the page while an answer runs waits its turn. On a terminal, the page's input goes in as the keys a
+  person would press (a line it sends clears what is half typed on the terminal's line). Questions (run this
+  command?, save this lesson?, the advisor's questions, go on after the server stopped?) show as buttons; an answer
+  can also be typed. Stop is Ctrl+C. Thinking is folded under one line; the `/` menu is the terminal's.
+- **No terminal.** Started with no terminal (a pipe, `nohup`), hurairah keeps running for the page after its
+  input ends, and commands that need a yes ask the page.
+- **The PIN.** Six digits, new each run, shown only in the terminal. Five wrong PINs lock the door for a minute,
+  and each lock after that lasts twice as long. Anyone with the PIN can make hurairah run commands on this
+  computer (they still ask first unless `/command auto` or `/approval` says otherwise).
+- **Encryption.** TLS 1.3 written here (`src/web/tls.rs` and `src/web/crypto/`): ChaCha20-Poly1305, X25519,
+  an ECDSA P-256 certificate. It is checked against the standards' test values and against curl and openssl, but it
+  is not a reviewed library: fine for a home network, not for the open internet. To reach the page from outside
+  the network, use a VPN such as Tailscale or an SSH tunnel.
+- **The certificate.** The first run makes a certificate authority of its own in `~/.hurairah/web/` (`ca.key`,
+  readable only by you, and `ca.crt`). Each run it issues a certificate for the computer's current addresses.
+  Install `ca.crt` once on each device (the page's PIN screen links it and gives the steps for Android, Windows,
+  Linux and iPhone; compare the fingerprint with the terminal's). After that the browser shows no warning, even
+  when the address changes. Until then, the browser warns and you can go on past the warning. The authority can
+  only vouch for local addresses (name constraints: 10/8, 172.16/12, 192.168/16, 127/8, 100.64/10 for
+  Tailscale, and localhost), so its key could not pass for any website. An address outside those is left off the
+  certificate, and the terminal names it. Delete `~/.hurairah/web/` to make a new authority (then install it
+  again).
+
 ## Servers
 
 It speaks the OpenAI chat completions API that both serve:
@@ -687,6 +734,11 @@ It speaks the OpenAI chat completions API that both serve:
 - `src/compact.rs`: `/compact` and `/auto-compact`: the summary request (`include/compact.txt`), what is kept word
   for word, the new chat; `src/repl/compact_ui.rs` when it runs and the request to the server.
 - `src/repl/replay.rs`: the whole saved chat drawn again by `/resume`.
+- `src/web/`: the web page: `server.rs` the routes and the event stream, `hub.rs` what the page shows (the chat's
+  events, the status, the question waiting) and its input, `auth.rs` the PIN and cookie, `http.rs` HTTP/1.1,
+  `tls.rs` TLS 1.3, `cert.rs` the certificate authority and the server certificate, `crypto/` SHA-256, HMAC,
+  HKDF, ChaCha20-Poly1305, X25519, P-256 and ECDSA; `include/web/index.html` the page; `src/repl/web_ui.rs` the
+  page in the REPL.
 - `src/project.rs`: the project's root, `.hurairah/`, and what the chat reads from it.
 - `src/init/`: `/init`: `scan.rs` the files by code, `links.rs` which file uses which, `steps.rs` the model's steps, `probe.rs` project lessons from
   questions, `mod.rs` writing, review helpers and the build checks.
