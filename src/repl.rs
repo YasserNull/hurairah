@@ -20,6 +20,7 @@ mod advisor_ui;
 mod review_ui;
 mod replay;
 mod compact_ui;
+mod web_ui;
 pub use replay::replay;
 use advisor_ui::AdvisePending;
 use review_ui::Part;
@@ -29,6 +30,7 @@ use crate::tools::{self, todo, Call, Calls, Mode, TextCalls};
 use crate::settings::{self, CommandMode, Switches};
 use crate::learn::{self, fact as learn_fact, factflow, flow, kind::{self as learn_kind, Kind}, ui::{self as learn_ui, LearnArg}};
 use std::path::PathBuf;
+use crate::web::hub;
 use std::time::Duration;
 use crate::term::{self, Decoder, Key};
 use std::collections::VecDeque;
@@ -822,6 +824,8 @@ enum Ev {
     ReviewEnd(Result<String, String>), // /code-reviewer: the reviewer's answer on the part just written
     ServerBack(bool),                  // /continue: the server answers again (false: the wait was stopped or ran out)
     CompactEnd(bool, Result<String, String>), // /compact, /auto-compact: the model's summary (true: a turn waits on it)
+    Web(hub::Input),  // the web page: a line, an option's key, or stop
+    WebKeys(Vec<u8>), // a web input as the bytes a terminal would send (taken as Bytes)
 }
 
 // @learn running on its own thread
@@ -1081,6 +1085,10 @@ pub struct Repl {
     jasosa: Option<String>,   // BadPolyStrata with note records: the loaded model's id for them
     project: Option<Project>, // the project hurairah runs in: AGENTS.md and notes go into the system message
     project_block: String,    // what this chat's system message got from it; fixed for the chat (cache)
+    choice_q: Option<(String, Vec<(String, String)>)>, // the approval list shown last (its question and rows), for the web page's buttons
+    web_tx: Option<Sender<Ev>>, // where the web page's input goes into the loop
+    web: Option<web_ui::Web>,   // the web page's server, while it runs
+    web_plan: Option<web_ui::Plan>, // --web: how to start it when the loop starts
 }
 
 // The system message: include/system.txt, then the project block. The block stays the same for the
@@ -1163,6 +1171,7 @@ fn write_now(s: &str) {
 
 // what every front end gets: the terminal now, and later anything else that shows the chat
 fn out(s: &str) {
+    hub::text(s);
     out_term(s);
 }
 
@@ -1180,6 +1189,7 @@ fn out_term(s: &str) {
 
 // a line that redraws in place
 fn out_status(s: &str) {
+    hub::status(s);
     if let Ok(mut h) = HOLD.lock() {
         if let Some(h) = h.as_mut() {
             h.status = Some(s.to_string());
@@ -1641,6 +1651,10 @@ impl Repl {
             jasosa: None,
             project: None,
             project_block: String::new(),
+            choice_q: None,
+            web_tx: None,
+            web: None,
+            web_plan: None,
         };
         r.reset();
         r
@@ -1957,6 +1971,9 @@ impl Repl {
     }
 
     fn event_loop(&mut self, tx: Sender<Ev>, rx: Receiver<Ev>) {
+        self.web_begin(&tx);
+        let mut web_queue: VecDeque<hub::Input> = VecDeque::new(); // the web page's input not taken yet (terminal)
+        let mut web_wait = false; // a web input went in as key bytes and has not been taken yet
         let mut ed = Editor::default();
         if self.tty {
             ed.hist = session::history();
@@ -1970,6 +1987,14 @@ impl Repl {
             screen.draw(&ed, &[]);
         }
         loop {
+            self.web_sync(&busy);
+            // the web page's input, on a terminal: one at a time, as the keys a person would press
+            if self.tty && !web_wait {
+                if let Some(bytes) = self.web_next(&busy, &mut web_queue) {
+                    web_wait = true;
+                    let _ = tx.send(Ev::WebKeys(bytes));
+                }
+            }
             // piped mode: take the next line once idle
             if matches!(busy, Step::Idle) && !self.tty {
                 if let Some(line) = pending.pop_front() {
@@ -1982,14 +2007,24 @@ impl Repl {
                     }
                     continue;
                 }
-                if input_closed {
+                // with the web page on, the chat goes on after a pipe ends (it waits for the page)
+                if input_closed && self.web.is_none() {
                     return;
                 }
             }
             // piped mode, a lesson waiting for its answer: the next line is y, e or n (or the edited note)
             let topic_asks = matches!(&busy, Step::Topic(t) if t.ask.is_some());
-            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::FactReview(_) | Step::FactEdit(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_) | Step::ContinueAsk(_))) {
+            if !self.tty && (topic_asks || matches!(busy, Step::Review(_) | Step::EditNote(_) | Step::FactReview(_) | Step::FactEdit(_) | Step::InitReview(_) | Step::InitAsk(_) | Step::InitCheck(_) | Step::ProbeReview(_) | Step::LearnKind(_) | Step::TopicAgain(_) | Step::TopicRemove(_) | Step::AdviseAsk(_) | Step::AdviseReview(_) | Step::ContinueAsk(_) | Step::Confirm(_))) {
                 if let Some(line) = pending.pop_front() {
+                    // an approval (only asked with no terminal when the web page is there to answer): its first letter
+                    if let Step::Confirm(call) = &busy {
+                        let c = line.trim().chars().next().map(|c| c.to_ascii_lowercase()).unwrap_or('\r');
+                        let k = if c == '\r' { Key::Cr } else { Key::Char(c) };
+                        if let Some(s) = self.confirm_key(k, call.clone(), &tx) {
+                            busy = s;
+                        }
+                        continue;
+                    }
                     // /continue: y, yes or an empty line go on, n or no end the answer; any other line is not an
                     // answer to it (the answer ends, and the line goes as the next message)
                     if let Step::ContinueAsk(_) = &busy {
@@ -2015,7 +2050,7 @@ impl Repl {
                     busy = self.on_line(b, &line, &tx);
                     continue;
                 }
-                if input_closed {
+                if input_closed && self.web.is_none() {
                     // a topic's question: no, and the run goes on to its end
                     if let Step::Topic(t) = &mut busy {
                         self.topic_answer(t, "n");
@@ -2061,9 +2096,34 @@ impl Repl {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
+            // the web page's input: on a terminal it waits its turn as key bytes; with none it is a line, as a
+            // pipe's (Stop is Ctrl+C either way)
+            let ev = match ev {
+                Ev::WebKeys(b) => {
+                    web_wait = false;
+                    Ev::Bytes(b)
+                }
+                Ev::Web(i) => {
+                    if self.tty {
+                        web_queue.push_back(i);
+                    } else {
+                        match i {
+                            hub::Input::Line(l) | hub::Input::Key(l) => pending.push_back(l),
+                            hub::Input::Stop => {
+                                if !matches!(busy, Step::Idle) {
+                                    let _ = tx.send(Ev::WebKeys(vec![0x03]));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                e => e,
+            };
             // what comes next once an answer, research or tool has ended
             let mut next: Option<Step> = None;
             match ev {
+                Ev::Web(_) | Ev::WebKeys(_) => {}
                 Ev::Line(l) => pending.push_back(l),
                 Ev::InputClosed => {
                     input_closed = true;
@@ -2523,6 +2583,7 @@ impl Repl {
     }
 
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
+        hub::user(line);
         if let Some(c) = command(line) {
             return self.run_command(c, tx);
         }
@@ -3912,15 +3973,15 @@ impl Repl {
 
     fn draw_live(&self, a: &mut Answer) {
         if !self.tty || holding() {
+            if hub::on() {
+                hub::status(&self.live_text(a).unwrap_or_default());
+            }
             return;
         }
-        let line = if a.echo.is_some() {
-            Some(echo_live_line(a.started.elapsed().as_secs_f64(), a.progress))
-        } else if a.held > 0 {
-            Some(call_live_line(a.held, a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0)))
-        } else {
-            live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress)
-        };
+        let line = self.live_text(a);
+        if let Some(t) = &line {
+            hub::status(t);
+        }
         match line {
             Some(t) => {
                 let line: String = t.chars().take(self.cols.saturating_sub(1)).collect();
@@ -3931,7 +3992,19 @@ impl Repl {
         }
     }
 
+    // what the live line says now, if anything
+    fn live_text(&self, a: &Answer) -> Option<String> {
+        if a.echo.is_some() {
+            Some(echo_live_line(a.started.elapsed().as_secs_f64(), a.progress))
+        } else if a.held > 0 {
+            Some(call_live_line(a.held, a.first_at.map(|f| f.elapsed().as_secs_f64()).unwrap_or(0.0)))
+        } else {
+            live_line(a.started.elapsed().as_secs_f64(), a.any_output, a.hidden_thinking, a.think_chunks, a.progress)
+        }
+    }
+
     fn clear_live(&self, a: &mut Answer) {
+        hub::status("");
         if a.live {
             out_term("\r\x1b[2K");
             a.live = false;
@@ -4008,10 +4081,11 @@ impl Repl {
                 a.think_chunks += 1;
                 self.clear_live(a);
                 if !a.in_reasoning {
-                    out(dim);
+                    out_term(dim);
                     a.in_reasoning = true;
                 }
-                out(&t);
+                out_term(&t);
+                hub::think(&t);
                 a.any_output = true;
                 a.ends_nl = t.ends_with('\n');
             }
@@ -4021,7 +4095,9 @@ impl Repl {
                 if self.sw.raw || !self.tty {
                     out(&t);
                 } else {
-                    out(&a.md.feed(&t));
+                    // the page gets the text as written and draws it itself
+                    out_term(&a.md.feed(&t));
+                    hub::text(&t);
                 }
                 a.content.push_str(&t);
                 a.any_output = true;
@@ -4136,8 +4212,9 @@ impl Repl {
             a.hidden_thinking = false;
         }
         if a.in_reasoning {
+            hub::think_end();
             // one blank line between the thinking and the answer
-            out(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
+            out_term(&format!("{}{}", r, if a.ends_nl { "\n" } else { "\n\n" }));
             a.in_reasoning = false;
         }
     }
@@ -4151,7 +4228,7 @@ impl Repl {
             if !self.sw.raw && self.tty {
                 let rest = a.md.flush();
                 if !rest.is_empty() {
-                    out(&rest);
+                    out_term(&rest);
                     a.ends_nl = rest.ends_with('\n');
                 }
             }
@@ -4216,7 +4293,7 @@ impl Repl {
         if !self.sw.raw && self.tty {
             let rest = a.md.flush();
             if !rest.is_empty() {
-                out(&rest);
+                out_term(&rest);
                 a.ends_nl = false;
             }
         }
@@ -5367,7 +5444,7 @@ impl Repl {
                                 }
                             }
                             if !self.sw.approval && !self.skills_yes.contains(&name) {
-                                if !self.tty {
+                                if !self.can_ask() {
                                     self.tool_line("Skill not saved · no terminal to ask in (/approval on saves without asking)");
                                     self.add_result(&call, "not saved: the user could not be asked. They can allow it with /approval on.");
                                     continue;
@@ -5473,7 +5550,7 @@ impl Repl {
                     // it writes a file, as a command does: asked the same way, and Always covers both
                     if self.asks() && !self.commands_ok {
                         let what = call.arg("path").unwrap_or_default();
-                        if !self.tty {
+                        if !self.can_ask() {
                             self.tool_line(&format!("Did not {} {} · no terminal to ask in (/command auto runs it without asking)", name, cut(&what, 60)));
                             self.add_result(&call, "the user could not be asked, so this was not done. They can allow it with /command auto.");
                             continue;
@@ -5567,7 +5644,7 @@ impl Repl {
                         }
                     }
                     if self.asks() && !self.commands_ok {
-                        if !self.tty {
+                        if !self.can_ask() {
                             self.tool_line(&format!("Did not run {} · no terminal to ask in (/command auto runs commands without asking)", cut(&cmd, 60)));
                             self.add_result(&call, "the user could not be asked, so this did not run. They can allow commands with /command auto.");
                             continue;
@@ -5586,7 +5663,7 @@ impl Repl {
                             continue;
                         }
                         if !self.sw.approval {
-                            if !self.tty {
+                            if !self.can_ask() {
                                 self.tool_line("Jasosa did not save · no terminal to ask in (/approval on saves without asking)");
                                 self.add_result(&call, "not saved: the user could not be asked. They can allow it with /approval on.");
                                 continue;
@@ -6061,6 +6138,7 @@ impl Repl {
 
     // the choice with row `pick` picked when it shows (Enter takes it)
     pub(super) fn show_choice_at(&mut self, question: &str, opts: &[(&str, &str)], pick: usize) {
+        self.choice_q = Some((question.to_string(), opts.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()));
         self.pick = pick.min(opts.len().saturating_sub(1));
         out(&format!("{}\n", question));
         self.draw_choice(opts, false);
