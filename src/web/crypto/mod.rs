@@ -4,4 +4,5 @@
 
 pub mod chacha;
 pub mod rand;
+pub mod x25519;
 pub mod sha256;
