@@ -18,6 +18,7 @@ pub struct Plan {
 pub struct Web {
     pub run: server::Running,
     pub urls: Vec<String>,
+    pub outside: Vec<Ipv4Addr>, // addresses the certificate cannot cover (not local): HTTPS there fails
     pub pin: String,
     pub fingerprint: Option<String>, // the authority's (None: plain HTTP)
 }
@@ -67,8 +68,9 @@ pub fn start(plan: &Plan) -> Result<Web, String> {
     let scheme = if plan.plain { "http" } else { "https" };
     let run = server::start(server::Config { bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: plan.port, identity, ca, auth: auth.clone() })?;
     let port = run.addr.port();
-    let urls = ips.iter().map(|ip| if ip.is_loopback() { format!("{}://localhost:{}", scheme, port) } else { format!("{}://{}:{}", scheme, ip, port) }).collect();
-    Ok(Web { run, urls, pin, fingerprint })
+    let (shown, outside): (Vec<Ipv4Addr>, Vec<Ipv4Addr>) = ips.iter().partition(|ip| plan.plain || cert::covered(ip));
+    let urls = shown.iter().map(|ip| if ip.is_loopback() { format!("{}://localhost:{}", scheme, port) } else { format!("{}://{}:{}", scheme, ip, port) }).collect();
+    Ok(Web { run, urls, outside, pin, fingerprint })
 }
 
 // the lines that tell the user where the page is and how to get in
@@ -84,6 +86,10 @@ pub fn lines(w: &Web, plain: bool) -> Vec<String> {
         }
         None if plain => v.push("not encrypted (--web-plain): anyone on the network can read it".into()),
         None => {}
+    }
+    if !w.outside.is_empty() {
+        let list: Vec<String> = w.outside.iter().map(|ip| ip.to_string()).collect();
+        v.push(format!("not on the certificate (not a local network address): {}", list.join(", ")));
     }
     v
 }

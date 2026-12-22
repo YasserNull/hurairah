@@ -150,6 +150,12 @@ fn constraints() -> Vec<u8> {
     seq(&[tlv(0xa0, &subtrees.concat())])
 }
 
+// an address the authority may vouch for (inside its name constraints)
+pub fn covered(ip: &Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private() || ip.is_loopback() || (o[0] == 100 && (64..128).contains(&o[1]))
+}
+
 pub const CA_NAME: &str = "hurairah local CA";
 
 pub fn make_ca(key: &Key) -> std::io::Result<Vec<u8>> {
@@ -181,7 +187,8 @@ pub fn make_leaf(leaf: &Key, ca: &Key, ips: &[Ipv4Addr]) -> std::io::Result<Vec<
     let public = leaf.public();
     let t = now();
     let mut names: Vec<Vec<u8>> = vec![tlv(0x82, b"localhost")];
-    for ip in ips {
+    // an address outside the authority's constraints would make browsers refuse the whole certificate
+    for ip in ips.iter().filter(|ip| covered(ip)) {
         names.push(tlv(0x87, &ip.octets()));
     }
     let tbs = seq(&[
@@ -249,9 +256,9 @@ pub struct Authority {
     pub made: bool,    // made in this run (to be installed on the devices)
 }
 
+// $HURAIRAH_HOME/web, else ~/.hurairah/web
 pub fn dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    Path::new(&home).join(".hurairah").join("web")
+    crate::session::home().join("web")
 }
 
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {

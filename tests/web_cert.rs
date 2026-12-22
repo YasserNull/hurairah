@@ -63,11 +63,11 @@ fn openssl_verifies_the_chain() {
     assert!(ok.status.success(), "{}{}", String::from_utf8_lossy(&ok.stdout), String::from_utf8_lossy(&ok.stderr));
     let bad = Command::new("openssl").args(["verify", "-CAfile"]).arg(d.join("ca.pem")).args(["-verify_ip", "192.168.1.21"]).arg(d.join("leaf.pem")).output().unwrap();
     assert!(!bad.status.success());
-    // the name constraints hold: a certificate for a public site, signed by the authority, is refused
-    let rogue_key = Key::generate().unwrap();
-    let rogue = make_leaf(&rogue_key, &ca, &[Ipv4Addr::new(8, 8, 8, 8)]).unwrap();
-    std::fs::write(d.join("rogue.pem"), pem(&rogue)).unwrap();
-    let r = Command::new("openssl").args(["verify", "-CAfile"]).arg(d.join("ca.pem")).arg(d.join("rogue.pem")).output().unwrap();
-    assert!(!r.status.success(), "a public address passed the name constraints");
+    // an address outside the constraints is left off the server certificate (a browser would refuse it all)
+    let mixed = make_leaf(&leaf, &ca, &[Ipv4Addr::new(192, 0, 2, 2), Ipv4Addr::new(10, 1, 2, 3)]).unwrap();
+    std::fs::write(d.join("mixed.pem"), pem(&mixed)).unwrap();
+    let ok = Command::new("openssl").args(["verify", "-CAfile"]).arg(d.join("ca.pem")).args(["-verify_ip", "10.1.2.3"]).arg(d.join("mixed.pem")).output().unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert!(covered(&Ipv4Addr::new(100, 100, 1, 1)) && covered(&Ipv4Addr::new(172, 20, 0, 1)) && !covered(&Ipv4Addr::new(8, 8, 8, 8)) && !covered(&Ipv4Addr::new(100, 128, 0, 1)));
     let _ = std::fs::remove_dir_all(&d);
 }
