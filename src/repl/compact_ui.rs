@@ -12,7 +12,7 @@ impl Repl {
     // the next prompt's size in tokens, as near as this side can tell
     pub(super) fn next_prompt(&self) -> u64 {
         let from = self.used_len.min(self.messages.len());
-        let base = if self.prompt_used > 0 { self.prompt_used } else { (self.system_text().len() / 3) as u64 };
+        let base = if self.prompt_used > 0 { self.prompt_used } else { (self.system_text(self.mode).len() / 3) as u64 };
         let added = if self.prompt_used > 0 { compact::estimate(&self.messages[from..]) } else { compact::estimate(&self.messages) };
         base + added
     }

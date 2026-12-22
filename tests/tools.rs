@@ -157,7 +157,7 @@ fn chat_in_text_form() {
     assert!(text.iter().all(|x| x.get("tool_calls").is_none()));
     // nearly full: older results are cut, the last two stay
     let long = (0..20).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n");
-    let c3 = Call { id: "c3".into(), name: "search".into(), args: "{}".into() };
+    let c3 = Call { id: "c3".into(), name: "search".into(), args: "{\"query\":\"y\"}".into() };
     let mut chat2 = chat.clone();
     chat2[3] = tools::result(&call, &long);
     chat2.push(tools::assistant("", std::slice::from_ref(&c3)));
@@ -425,4 +425,32 @@ fn the_write_tool_asks_for_files_in_parts_and_commands_point_to_it() {
     let d = tools::defs(&all_on()).dump();
     assert!(d.contains("Write a new file in parts") && d.contains("append true"), "{}", d);
     assert!(d.contains("Do not write files with commands") && d.contains("changed with the edit tool"), "{}", d);
+}
+
+#[test]
+fn a_call_with_none_of_the_arguments_its_tool_needs_is_bare_and_is_not_sent_back() {
+    for (n, a) in [("command", "{}"), ("command", ""), ("write", " {} "), ("search", "{}")] {
+        assert!(tools::bare(n, a), "{} {:?}", n, a);
+    }
+    for (n, a) in [("command", "{\"cmd\": \"ls\"}"), ("command", "{\"background\": true}"), ("command", "{"), ("no_such_tool", "{}")] {
+        assert!(!tools::bare(n, a), "{} {:?}", n, a);
+    }
+    let c = |id: &str, args: &str| Call { id: id.into(), name: "command".into(), args: args.into() };
+    let (good, bad) = (c("1", "{\"cmd\": \"ls\"}"), c("2", "{}"));
+    let user = Json::obj(vec![("role", Json::str("user")), ("content", Json::str("go"))]);
+    let chat = vec![
+        user,
+        tools::assistant("", &[good.clone()]),
+        tools::result(&good, "a.txt"),
+        tools::assistant("", &[bad.clone()]),
+        tools::result(&bad, "no command"),
+        tools::assistant("I look again.", &[bad.clone()]),
+        tools::result(&bad, "no command"),
+    ];
+    for mode in [Mode::Native, Mode::Text] {
+        let sent = tools::wire(&chat, "", mode, false);
+        // the answer with words of its own stays, with its call's result
+        assert_eq!(sent.len(), 5, "{:?}", mode);
+        assert!(sent[2].dump().contains("a.txt") && sent[3].dump().contains("I look again."), "{:?}", mode);
+    }
 }

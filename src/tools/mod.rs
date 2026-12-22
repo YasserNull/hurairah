@@ -679,6 +679,38 @@ fn content(m: &Json) -> String {
     m.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string()
 }
 
+// A call that came with no arguments at all for a tool that needs some: the model's call was written badly (its
+// parameter's tag left out) and the server dropped what it could not read, or the model copied such a call.
+pub fn bare(name: &str, args: &str) -> bool {
+    let empty = args.trim().is_empty() || matches!(crate::json::parse(args.trim()), Ok(Json::Obj(kv)) if kv.is_empty());
+    empty && NAMES.contains(&name) && spec(name).1.iter().any(|(_, t, _)| !t.ends_with('?'))
+}
+
+// The messages without the answers that were only such calls, and without their results: a model that sees one
+// in its chat writes the next one the same way.
+fn without_bare(messages: &[Json]) -> Vec<Json> {
+    let text = |v: Option<&Json>| v.and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut gone: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for m in messages {
+        if role(m) != "tool" {
+            gone.clear(); // a call's results come right after it, and a server may use an id again
+        }
+        if let Some(calls) = m.get("tool_calls").and_then(|t| t.as_arr()) {
+            let all = !calls.is_empty() && calls.iter().all(|c| c.get("function").map(|f| bare(&text(f.get("name")), &text(f.get("arguments")))).unwrap_or(false));
+            if all && content(m).trim().is_empty() {
+                gone.extend(calls.iter().map(|c| text(c.get("id"))));
+                continue;
+            }
+        }
+        if role(m) == "tool" && gone.contains(&text(m.get("tool_call_id"))) {
+            continue;
+        }
+        out.push(m.clone());
+    }
+    out
+}
+
 // The messages for one request: the system prompt gets the tool note, and in text mode calls become
 // CALL lines and results become RESULT messages. `cut`: the context is nearly full, so all tool results
 // but the last two are cut to their first lines.
@@ -713,6 +745,8 @@ pub fn without_local(m: &Json) -> Json {
 }
 
 pub fn wire(messages: &[Json], note: &str, mode: Mode, cut: bool) -> Vec<Json> {
+    let kept = without_bare(messages);
+    let messages = &kept[..];
     let msg = |r: &str, c: &str| Json::obj(vec![("role", Json::str(r)), ("content", Json::str(c))]);
     let results: Vec<usize> = messages.iter().enumerate().filter(|(_, m)| role(m) == "tool").map(|(i, _)| i).collect();
     let keep_from = results.len().saturating_sub(2);

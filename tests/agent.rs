@@ -1122,3 +1122,50 @@ fn merged_steps_are_refused_and_marking_a_step_done_is_not_checked_again() {
     assert!(out.contains("· step 1/4: unit a"), "{}", out);
     assert_eq!(out.matches("todo · not saved").count(), 2, "{}", out);
 }
+
+// a call that came without its arguments runs nothing: it is dropped, and the answer is asked for once more with
+// its calls as text; the chat goes on with native calls
+#[test]
+fn a_call_without_its_arguments_is_asked_for_again_as_text() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "echo first"}"#), done("tool_calls")]),
+            2 => sse(&[cmd_call("c2", "{}"), done("tool_calls")]),
+            3 => sse(&[content("CALL command {\"cmd\": \"echo second\"}\n"), done("stop")]),
+            4 => sse(&[cmd_call("c4", r#"{"cmd": "echo third"}"#), done("tool_calls")]),
+            _ => sse(&[content("All three ran."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/experts off\nrun three commands\n");
+    assert!(out.contains("· the tool call came without its arguments: dropped, asked again with the call as text"), "{}", out);
+    assert!(out.contains("Ran echo first") && out.contains("Ran echo second") && out.contains("Ran echo third"), "{}", out);
+    assert!(out.contains("All three ran.") && !out.contains("no command given"), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 5, "{}", out);
+    // the one request as text: no tools field, how to write a call, and no trace of the call that came empty
+    assert!(got[2].contains("CALL <tool> <JSON arguments>") && !got[2].contains(r#""tools":[{"#), "{}", got[2]);
+    assert!(got[2].contains("RESULT") && !got[2].contains("CALL command {}"), "{}", got[2]);
+    // native again after it
+    assert!(got[3].contains(r#""tools":[{"#) && !got[3].contains("CALL <tool>"), "{}", got[3]);
+    assert!(got[3].contains("echo second") && !got[3].contains(r#""arguments":"{}""#), "{}", got[3]);
+}
+
+// a model that writes no arguments as text either still meets the end of the turn
+#[test]
+fn a_model_that_only_sends_empty_calls_ends_its_turn() {
+    let (port, got) = server(Box::new(|path, body, _n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if body.contains("CALL <tool>") {
+            return sse(&[content("CALL command {}\n"), done("stop")]);
+        }
+        sse(&[cmd_call("c1", "{}"), done("tool_calls")])
+    }));
+    let out = run(port, "/command auto\n/experts off\nrun it\n");
+    assert!(out.contains("calls in a row repeated earlier ones"), "{}", out);
+    assert!(got.lock().unwrap().len() <= 10, "{}", got.lock().unwrap().len());
+}

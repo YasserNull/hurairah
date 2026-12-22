@@ -1067,6 +1067,7 @@ pub struct Repl {
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
+    as_text: bool,            // the next request asks for its calls as text: the last answer's calls came without their arguments
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1260,6 +1261,7 @@ fn shown(buf: &str) -> String {
 struct Answer {
     content: String,
     calls: Calls,      // the tool calls in this answer, put together from their pieces
+    as_text: bool,     // this request alone asked for calls as text (the chat's own mode is native)
     text_calls: bool,  // a call came as text (CALL line, or markup the server left unparsed)
     sent_tools: bool,  // the request had a tools list
     think: String, // all the thinking: the answer when a server sends the whole reply as thinking
@@ -1633,6 +1635,7 @@ impl Repl {
             split_rejected: None,
             text_code_asked: false,
             part: None,
+            as_text: false,
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1717,6 +1720,7 @@ impl Repl {
         self.went_on = false;
         self.repeat_run = 0;
         self.stuck = false;
+        self.as_text = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
@@ -1925,7 +1929,7 @@ impl Repl {
             out(&format!("{}\n", p.content.trim_end()));
         }
         out(&format!("{}· this answer was cut off while it was written{}\n", d, r));
-        let cut = Cut { think: p.think, content: p.content, resume_id: p.resume_id, req: p.req, why: String::new(), live: None };
+        let cut = Cut { think: p.think, content: p.content, resume_id: p.resume_id, req: p.req, why: String::new(), live: None, as_text: false };
         if !self.sw.cont.on() {
             return self.give_up(Box::new(cut), tx);
         }
@@ -2693,6 +2697,7 @@ impl Repl {
         self.capped = false;
         self.repeat_run = 0;
         self.stuck = false;
+        self.as_text = false;
         self.empty_calls = 0;
         self.spy_calls = 0;
         // a step of /steps keeps what the request allowed
@@ -3169,7 +3174,7 @@ impl Repl {
         }
         // The lesson is asked inside the whole chat (the next request's start, so the cache holds). Any
         // reply may be the one it is about: the one the model's quote is in gets checked.
-        let note = self.system_text();
+        let note = self.system_text(self.mode);
         let full = self.cut_old();
         let defs = if self.mode == Mode::Native { tools::defs(&self.sw) } else { Json::Arr(vec![]) };
         let chat = api::chat_request_tools(&self.model.id, &tools::wire(&self.messages, &note, self.mode, full), self.effort_now().as_deref(), Some(&defs));
@@ -3886,13 +3891,13 @@ impl Repl {
     fn chat_parts(&self) -> (String, Option<Json>) {
         match self.fission.as_ref().filter(|f| f.working()) {
             Some(f) => (String::new(), Some(f.prefix.defs.clone())),
-            None => (self.system_text(), None),
+            None => (self.system_text(self.mode), None),
         }
     }
 
     // the tools part of the system prompt, with the skill index after it
-    fn system_text(&self) -> String {
-        let n = tools::system_note(&self.sw, self.mode);
+    fn system_text(&self, mode: Mode) -> String {
+        let n = tools::system_note(&self.sw, mode);
         let k = tools::skills_note(&self.sw, self.project_root().as_deref());
         if k.is_empty() { n } else { format!("{}\n\n{}", n, k) }
     }
@@ -3901,7 +3906,15 @@ impl Repl {
         // the system prompt says which tools are on; near the end of the context older results are cut
         let (note, worker_defs) = self.chat_parts();
         let full = self.cut_old();
-        let mut messages = tools::wire(&self.messages, &note, self.mode, full);
+        // the last answer's calls came without their arguments: this one request takes them as CALL lines
+        let as_text = std::mem::take(&mut self.as_text) && self.mode == Mode::Native && self.turn_calls < self.sw.calls && !self.plan_closing();
+        let mode = if as_text { Mode::Text } else { self.mode };
+        let note = match (as_text, worker_defs.is_some()) {
+            (false, _) => note,
+            (true, true) => tools::system_note_for(&crate::fission::worker_switches(&self.sw), mode, &crate::fission::HIDDEN_TOOLS),
+            (true, false) => self.system_text(mode),
+        };
+        let mut messages = tools::wire(&self.messages, &note, mode, full);
         if self.turn_calls >= self.sw.calls {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
             tools::tail_note(&mut messages, &tools::limit_note(self.sw.calls));
@@ -3915,6 +3928,7 @@ impl Repl {
         // past the limit of calls for one message, no tools: the model answers with what it has. A /fission worker
         // keeps its tools (they are part of the prefix every worker shares); the note says no tool runs again.
         let defs = match worker_defs {
+            _ if as_text => Json::Arr(vec![]),
             Some(d) => d,
             None if self.mode == Mode::Native && self.turn_calls < self.sw.calls && !closing => tools::defs(&self.sw),
             None => Json::Arr(vec![]),
@@ -3944,13 +3958,15 @@ impl Repl {
                 kv.push(("strata_jasosa".to_string(), Json::obj(vec![("lessons", list), ("notes", Json::str(learn::check::NOTES))])));
             }
         }
-        self.send(tx, req, sent_tools)
+        let mut a = self.send(tx, req, sent_tools, mode);
+        a.as_text = as_text;
+        a
     }
 
     // the request goes to the server on its own thread; the answer's pieces come back as events
-    fn send(&self, tx: Sender<Ev>, req: Json, sent_tools: bool) -> Answer {
+    fn send(&self, tx: Sender<Ev>, req: Json, sent_tools: bool, mode: Mode) -> Answer {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (ep, mode) = (self.ep.clone(), self.mode);
+        let ep = self.ep.clone();
         let c = cancel.clone();
         let sent = req.clone();
         thread::spawn(move || {
@@ -3979,6 +3995,7 @@ impl Repl {
             content: String::new(),
             think: String::new(),
             calls: Calls::default(),
+            as_text: false,
             text_calls: false,
             sent_tools,
             in_reasoning: false,
@@ -4367,7 +4384,7 @@ impl Repl {
     fn cut(&mut self, a: Answer, res: Result<(), StreamError>, why: String, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         let (think, content) = (a.think.clone(), a.content.clone());
-        let cut = Cut { think, content, resume_id: a.resume_id.clone(), req: a.req.clone(), why, live: None };
+        let cut = Cut { think, content, resume_id: a.resume_id.clone(), req: a.req.clone(), why, live: None, as_text: a.as_text };
         if !self.fission.as_ref().map(|f| f.main.is_some()).unwrap_or(false) && !(cut.think.is_empty() && cut.content.is_empty()) {
             self.pending = Some(session::Pending { think: cut.think.clone(), content: cut.content.clone(), resume_id: cut.resume_id.clone(), req: cut.req.clone() });
             self.save();
@@ -4492,7 +4509,9 @@ impl Repl {
         }
         out(&format!("{}· {}{}\n", dim, if written { "going on from where it stopped" } else { "asking again" }, r));
         let sent_tools = req.get("tools").and_then(|t| t.as_arr()).map(|t| !t.is_empty()).unwrap_or(false);
-        let mut a = self.send(tx.clone(), req, sent_tools);
+        let as_text = cut.as_text;
+        let mut a = self.send(tx.clone(), req, sent_tools, if as_text { Mode::Text } else { self.mode });
+        a.as_text = as_text;
         if written {
             a.echo = Some(Echo::new(&cut.think, &cut.content));
         }
@@ -4659,7 +4678,21 @@ impl Repl {
                     return self.end_turn("call limit", &what, &wanted, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
                 }
                 self.backs = 0;
-                if a.text_calls && self.mode == Mode::Native {
+                // Calls without any of their arguments run nothing, and one kept in the chat is copied by the next
+                // answer until the repeats end the turn (a real run: 51 of 226 calls, nine turns ended). Such an
+                // answer is dropped and asked for once more, with the calls as text, which this program reads itself
+                let mut calls = calls;
+                let bare = calls.iter().filter(|c| tools::bare(&c.name, &c.args)).count();
+                if bare > 0 && self.mode == Mode::Native && !a.as_text {
+                    calls.retain(|c| !tools::bare(&c.name, &c.args));
+                    crate::debuglog::log("bare calls", vec![("dropped", Json::Num(bare as f64)), ("left", Json::Num(calls.len() as f64))]);
+                    if calls.is_empty() {
+                        out(&format!("{}· the tool call came without its arguments: dropped, asked again with the call as text{}\n", dim, r));
+                        self.as_text = true;
+                        return self.request(tx);
+                    }
+                }
+                if a.text_calls && !a.as_text && self.mode == Mode::Native {
                     // the server left the model's calls in the text: from now on the model writes them as text
                     self.mode = Mode::Text;
                     out(&format!("{}· the server did not parse this model's tool calls, so it writes them as text from now on{}\n", dim, r));
@@ -6446,6 +6479,7 @@ enum Step {
 // can go on from there. `live` is the answer itself when it was cut in this run (a chat opened with /resume has
 // only what was saved); `res` is how its stream ended, for when it does not go on.
 struct Cut {
+    as_text: bool,             // it asked for calls as text
     think: String,
     content: String,
     resume_id: Option<String>,
