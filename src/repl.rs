@@ -4918,6 +4918,12 @@ impl Repl {
         // a step in the place of one that had all its tries (split, or said in other words) gets no new ones
         let failed = self.fission.as_ref().map(|f| f.failed_of(&text)).unwrap_or(0);
         if failed >= crate::fission::MAX_TRIES {
+            // it was passed over and the main agent's list has it open again (its report says Failed): it stays
+            // passed over, and the steps after it still go on
+            if self.fission.as_ref().map(|f| f.passed.contains(&text)).unwrap_or(false) && todo::close(&mut self.todo, &text) {
+                out(&format!("{}· fission: step {}/{} stays passed over, it had all its tries: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
+                return self.start_next(n, tx);
+            }
             self.no_more_tries(failed);
             self.part = None;
             return None;

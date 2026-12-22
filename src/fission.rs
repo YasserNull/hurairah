@@ -130,6 +130,9 @@ impl Run {
         if status.ok() {
             t.failed = 0;
             t.own = 0;
+            // passed over before, and completed by a later worker after all
+            self.passed.retain(|p| p != step);
+            self.passed_told = self.passed_told.min(self.passed.len());
         } else {
             t.failed += 1;
             t.own += usize::from(!status.by_server());
@@ -173,6 +176,9 @@ impl Run {
         for (n, s) in new.iter().zip(same) {
             if let Some(i) = s {
                 carry(&old[*i].text, &n.text);
+                for p in self.passed.iter_mut().filter(|p| **p == old[*i].text) {
+                    *p = n.text.clone();
+                }
             }
         }
         let Some(d) = self.deciding.clone() else { return };
@@ -693,6 +699,13 @@ mod tests {
         assert_eq!((r.tried("a", &cut), r.tried("a", &cut), r.tried("b", &cut)), (1, 2, 1));
         // twice not ended well: its check is doubted; not for a server that failed, nor once the step is completed
         assert!(r.doubt("a") && !r.doubt("b"));
+        // passed over, then completed by a later worker after all: no longer told as not completed
+        r.passed = vec!["z".into(), "y".into()];
+        r.passed_told = 2;
+        r.tried("z", &Status::Completed);
+        assert_eq!((r.passed.clone(), r.passed_told), (vec!["y".to_string()], 1));
+        r.passed.clear();
+        r.passed_told = 0;
         let server = Status::Failed(format!("{}no answer", SERVER_FAILED));
         assert_eq!((r.tried("b", &server), r.doubt("b")), (2, false));
         assert_eq!((r.tried("a", &Status::Completed), r.failed_of("a"), r.tries_of("a"), r.doubt("a")), (0, 0, 3, false));

@@ -796,3 +796,42 @@ fn a_step_out_of_tries_is_passed_over_and_the_steps_go_on() {
     assert!(main.iter().any(|m| m.contains("not completed, so say plainly in your answer that they are not done: how it looks.")), "{:?}", main);
     assert!(!files[0].contains("how it looks\n\n- Step: 1 of 2\n- Status: Completed"), "{}", files[0]);
 }
+
+#[test]
+fn a_step_passed_over_and_opened_again_does_not_stop_the_steps() {
+    // the check after three steps sends the list again with the step passed over open, in other words
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 {
+            return http("application/json", "{}");
+        }
+        if body.contains("working as a worker on one step") {
+            let cmd = if body.contains("Your step, 1 of 5") { "exit 3" } else { "true" };
+            return match msgs(body).len() {
+                2 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "{}"}}"#, cmd)), done("tool_calls")]),
+                _ => sse(&[content(&format!("worker answer {}", n)), done("stop")]),
+            };
+        }
+        let last = msgs(body).last().unwrap().dump();
+        let list = |first: &str, d: bool, rest: bool| sse(&[call(&format!("t{}", n), "todo", &format!(r#"{{"items": [{{"text": "{}", "done": {}}}, {{"text": "s2", "done": {}}}, {{"text": "s3", "done": {}}}, {{"text": "s4", "done": {}}}, "s5"]}}"#, first, d, rest, rest, rest)), done("tool_calls")]);
+        if n == 1 {
+            return list("how the first part looks", false, false);
+        }
+        if last.contains("[Fission: a step had all its tries") {
+            return list("how the first part looks", true, false);
+        }
+        if last.contains("[Fission check") {
+            return list("the first part looks right", false, true);
+        }
+        sse(&[content(&format!("answer {}", n)), done("stop")])
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    let tasks: Vec<String> = got.iter().filter(|b| b.contains("working as a worker on one step") && msgs(b).len() == 2).map(|b| asked(b)).collect();
+    assert_eq!(tasks.len(), 7, "{}", out);
+    assert!(tasks[6].starts_with("Your step, 5 of 5: s5"), "{}", tasks[6]);
+    assert!(!out.contains("the steps stop here"), "{}", out);
+    assert!(out.contains("· not completed, passed over: the first part looks right"), "{}", out);
+}
