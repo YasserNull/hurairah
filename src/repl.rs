@@ -3894,7 +3894,7 @@ impl Repl {
         if k.is_empty() { n } else { format!("{}\n\n{}", n, k) }
     }
 
-    fn ask(&self, tx: Sender<Ev>) -> Answer {
+    fn ask(&mut self, tx: Sender<Ev>) -> Answer {
         // the system prompt says which tools are on; near the end of the context older results are cut
         let (note, worker_defs) = self.chat_parts();
         let full = self.cut_old();
@@ -3918,10 +3918,15 @@ impl Repl {
         };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
         let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
-        if self.side_request() {
+        let side = self.side_request();
+        if side {
             if let Json::Obj(kv) = &mut req {
                 kv.push(("strata_side".to_string(), Json::Bool(true)));
             }
+        }
+        // held from the workers' first request until the main chat speaks again
+        if let Some(run) = self.fission.as_mut() {
+            run.main_held = run.working() && (run.main_held || side);
         }
         // BadPolyStrata keeps the conversation on disk while it answers, in this project's .hurairah/resume, so an
         // answer the server stops in goes on from its last checkpoint (/continue)
@@ -5083,10 +5088,13 @@ impl Repl {
         }
     }
 
-    // a request of a /fission worker on BadPolyStrata goes as a side request: the engine holds the main chat for it,
-    // and the main agent's next turn goes on from there instead of reading the chat again
+    // The first request of the workers after the main chat's own goes as a side request on BadPolyStrata: the engine
+    // holds the main chat for it, and the main agent's next turn goes on from there instead of reading the chat again.
+    // Only that one: the engine lets a side request's own chat go when it ends, so a worker whose every request was one
+    // had its whole chat read again for each tool call (a real run: over half of five hours). One chat is held at a
+    // time, so a worker right after another sends none, or the one before it would take the main chat's place.
     fn side_request(&self) -> bool {
-        self.strata() && self.fission.as_ref().map(|f| f.working()).unwrap_or(false)
+        self.strata() && self.fission.as_ref().map(|f| f.working() && !f.main_held).unwrap_or(false)
     }
 
     // the prefix every worker of this request shares, made from the chat's system parts as they are now

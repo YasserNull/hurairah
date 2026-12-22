@@ -650,8 +650,9 @@ The main chat gets a short report of each step, not the step's turns.
   end of the request, and the testing turn is told to say it in the answer.
 - On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
   `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the
-  workers' requests go as side requests (`strata_side`), so the engine holds the main chat and its next turn is not
-  read again. When the server's cached tokens show that either was read again, a line says so
+  first request of a worker after the main chat's own goes as a side request (`strata_side`), so the engine holds the
+  main chat and its next turn is not read again. A worker's later requests are plain ones, which go on from its own
+  chat: the engine lets a side request's chat go when it ends, so it would be read again for every tool call. When the server's cached tokens show that either was read again, a line says so
   (`· fission: the workers' prefix was read again (cached 0 of 2140 tokens)`); the work is right either way, only
   slower. On other servers workers read their prefix each time.
 
@@ -723,7 +724,7 @@ It speaks the OpenAI chat completions API that both serve:
 | Prompt progress | `prompt_progress` chunks when the request has `return_progress` | same |
 | Lessons (@learn) | `strata_jasosa` in `/props` and chat requests; `/v1/jasosa/trace`, `record`, `check`, `lessons` | text lessons only |
 | Facts | `/v1/jasosa/fact/capture`, `/v1/jasosa/fact/record`, `strata_jasosa.facts` on replies | the fact as text only |
-| `/fission` | `strata_pin` (prefill only) for the workers' prefix, `strata_side` on workers' requests | plain requests |
+| `/fission` | `strata_pin` (prefill only) for the workers' prefix, `strata_side` on the workers' first request after the main chat's | plain requests |
 | `/continue` | `strata_resume_dir` (`<project>/.hurairah/resume`) on each request, `strata_resume_id` on the first chunk; `strata_resume` (that id and the text written) goes on from the checkpoint | the request again; the answer starts over |
 | Server back | `GET /health` (`loaded` true) | `GET /health` |
 

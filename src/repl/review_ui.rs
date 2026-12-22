@@ -28,13 +28,7 @@ impl Repl {
             None if self.mode == Mode::Native => tools::defs(&self.sw),
             None => Json::Arr(vec![]),
         };
-        let mut req = api::chat_request_tools(&self.model.id, &crate::advisor::in_chat_with(chat, msgs, note), self.judge_effort().as_deref(), Some(&defs));
-        // a /fission worker's helper goes as a side request too, so the main chat stays held
-        if self.side_request() {
-            if let Json::Obj(kv) = &mut req {
-                kv.push(("strata_side".to_string(), Json::Bool(true)));
-            }
-        }
+        let req = api::chat_request_tools(&self.model.id, &crate::advisor::in_chat_with(chat, msgs, note), self.judge_effort().as_deref(), Some(&defs));
         let (ep, c2) = (self.ep.clone(), cancel.clone());
         thread::spawn(move || done(learn::server::ask(&ep, &req, None, c2).map(|v| if v.content.trim().is_empty() { v.reasoning } else { v.content })));
         Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })

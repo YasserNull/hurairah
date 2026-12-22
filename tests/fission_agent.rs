@@ -328,7 +328,7 @@ fn after_some_steps_the_main_agent_checks_that_the_parts_fit() {
 }
 
 #[test]
-fn on_badpolystrata_the_prefix_is_pinned_once_and_workers_go_as_side_requests() {
+fn on_badpolystrata_the_prefix_is_pinned_once_and_the_main_chat_is_held_once() {
     let (port, got) = server(Box::new(|path, body, n| {
         if path.starts_with("/props") {
             return http("application/json", &format!(r#"{{"build_info":"PolyStrata 0.1.70","chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump()));
@@ -358,11 +358,12 @@ fn on_badpolystrata_the_prefix_is_pinned_once_and_workers_go_as_side_requests() 
     assert_eq!(system_of(pins[0]), system_of(&got[3]));
     assert_eq!(tools_of(pins[0]), tools_of(&got[3]));
     assert!(out.contains("workers' prefix pinned (1234 tokens"), "{}", out);
-    // workers go as side requests, the main chat's requests do not
-    for i in [3, 4, 7, 8] {
+    // a worker's first request holds the main chat; its next ones go on from its own chat, which a side request's
+    // end would throw away, and the main chat's are its own
+    for i in [3, 7] {
         assert!(got[i].contains("\"strata_side\":true"), "{}: {}", i, got[i]);
     }
-    for i in [0, 1, 5, 6] {
+    for i in [0, 1, 4, 5, 6, 8] {
         assert!(!got[i].contains("strata_side"), "{}: {}", i, got[i]);
     }
 }
@@ -834,4 +835,32 @@ fn a_step_passed_over_and_opened_again_does_not_stop_the_steps() {
     assert!(tasks[6].starts_with("Your step, 5 of 5: s5"), "{}", tasks[6]);
     assert!(!out.contains("the steps stop here"), "{}", out);
     assert!(out.contains("· not completed, passed over: the first part looks right"), "{}", out);
+}
+
+#[test]
+fn on_badpolystrata_a_worker_right_after_another_does_not_take_the_held_chats_place() {
+    // the engine holds one chat at a time: a second side request would hold the first worker's and drop the main one
+    let (port, got) = server(Box::new(|path, body, n| {
+        if path.starts_with("/props") {
+            return http("application/json", &format!(r#"{{"build_info":"PolyStrata 0.1.70","chat_template":{}}}"#, hurairah::json::Json::str(NATIVE).dump()));
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("\"strata_pin\"") {
+            return http("application/json", r#"{"choices":[],"strata_pin":{"tokens":1234}}"#);
+        }
+        if n == 1 {
+            return sse(&[call("t1", "todo", r#"{"items": ["s1", "s2", "s3", "s4"]}"#), done("tool_calls")]);
+        }
+        if body.contains("working as a worker on one step") && msgs(body).len() == 2 {
+            return sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "true"}"#), done("tool_calls")]);
+        }
+        sse(&[content(&format!("answer {}", n)), done("stop")])
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    // three workers, the main agent's check, the fourth worker: the main chat is held before the first and the fourth
+    let side: Vec<bool> = got.iter().filter(|b| b.contains("working as a worker on one step") && !b.contains("\"strata_pin\"")).map(|b| b.contains("\"strata_side\":true")).collect();
+    assert_eq!(side, vec![true, false, false, false, false, false, true, false], "{}", out);
 }

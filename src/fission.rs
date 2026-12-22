@@ -75,6 +75,7 @@ pub struct Run {
     pub prefix: Prefix,
     pub main: Option<(Vec<Json>, u64)>,
     pub current: Option<Current>,
+    pub main_held: bool,      // BadPolyStrata holds the main chat since a worker's side request (Repl::side_request)
     pub reports: Vec<String>, // one line per step that ended, in order (the next workers get them)
     pub logged: bool,         // this request's heading is in Fission.md
     pub turns: usize,         // the turns the steps have had (todo::MAX_STEPS counts across the main agent's turns)
@@ -89,7 +90,7 @@ pub struct Run {
 
 impl Run {
     pub fn new(prefix: Prefix) -> Run {
-        Run { prefix, main: None, current: None, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, passed: Vec::new(), passed_told: 0, pin_tokens: None, misses: 0 }
+        Run { prefix, main: None, current: None, main_held: false, reports: Vec::new(), logged: false, turns: 0, since_check: 0, tries: Vec::new(), deciding: None, passed: Vec::new(), passed_told: 0, pin_tokens: None, misses: 0 }
     }
 
     pub fn working(&self) -> bool {

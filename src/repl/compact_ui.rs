@@ -70,9 +70,6 @@ impl Repl {
         let mut req = api::chat_request_tools(&self.model.id, &crate::advisor::in_chat_with(chat, ask, compact::NOTE), self.judge_effort().as_deref(), Some(&defs));
         if let Json::Obj(kv) = &mut req {
             kv.push(("max_tokens".to_string(), Json::Num(max as f64)));
-            if self.side_request() {
-                kv.push(("strata_side".to_string(), Json::Bool(true)));
-            }
         }
         crate::debuglog::log("compact start", vec![("used", Json::Num(used as f64)), ("max", Json::Num(max as f64)), ("open", Json::Bool(open))]);
         let (ep, c2, tx) = (self.ep.clone(), cancel.clone(), tx.clone());
