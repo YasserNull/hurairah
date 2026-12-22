@@ -1,0 +1,6 @@
+// The cryptography behind the web page's HTTPS, written here because hurairah takes no dependencies.
+// Each part is checked against its RFC's test values (tests/web_crypto.rs) and, as a whole, against
+// openssl and curl (tests/web_tls.rs).
+
+pub mod rand;
+pub mod sha256;
