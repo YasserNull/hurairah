@@ -23,3 +23,4 @@ pub mod looplog;
 pub mod review;
 pub mod fission;
 pub mod compact;
+pub mod web;
