@@ -1161,7 +1161,14 @@ fn write_now(s: &str) {
     let _ = o.flush();
 }
 
+// what every front end gets: the terminal now, and later anything else that shows the chat
 fn out(s: &str) {
+    out_term(s);
+}
+
+// drawing only a terminal understands (the input band, a choice's rows, the live line), which moves the cursor
+// or rewrites rows in place: never for text that is part of the chat
+fn out_term(s: &str) {
     if let Ok(mut h) = HOLD.lock() {
         if let Some(h) = h.as_mut() {
             h.text.push_str(s);
@@ -3917,7 +3924,7 @@ impl Repl {
         match line {
             Some(t) => {
                 let line: String = t.chars().take(self.cols.saturating_sub(1)).collect();
-                out(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
+                out_term(&format!("\r\x1b[2K{}{}{}", DIM, line, RESET));
                 a.live = true;
             }
             None => self.clear_live(a),
@@ -3926,7 +3933,7 @@ impl Repl {
 
     fn clear_live(&self, a: &mut Answer) {
         if a.live {
-            out("\r\x1b[2K");
+            out_term("\r\x1b[2K");
             a.live = false;
         }
     }
@@ -6068,7 +6075,7 @@ impl Repl {
         let rows = choice_rows(opts, self.pick, self.cols.max(20));
         let lines: Vec<String> = rows.iter().map(|(l, sel)| format!("{}{}{}", if *sel { self.c(INV) } else { "" }, l, self.c(RESET))).collect();
         s.push_str(&lines.join("\r\n"));
-        out(&s);
+        out_term(&s);
     }
 
     // Up and Down move the pick; anything else is a key for the caller (Enter as the picked row's letter)
@@ -6087,7 +6094,7 @@ impl Repl {
 
     // the rows go, the answer stays as one line
     pub(super) fn end_choice(&mut self, opts: &[(&str, &str)], took: usize) {
-        out(&format!("{}\r\x1b[J{}  {}{}\n", cursor_up(opts.len() - 1), self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
+        out_term(&format!("{}\r\x1b[J{}  {}{}\n", cursor_up(opts.len() - 1), self.c(DIM), opts[took.min(opts.len() - 1)].0, self.c(RESET)));
     }
 
     // a key while a jasosa save waits for a yes
@@ -6413,7 +6420,7 @@ impl Screen {
             s.push_str(&format!("\x1b[{}C", col.min(cols - 1)));
         }
         self.up = row + 1;
-        out(&s);
+        out_term(&s);
     }
 
     // the line as it is, without the menu or the band: before it is sent, or the input is left
