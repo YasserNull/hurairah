@@ -23,6 +23,7 @@ mod compact_ui;
 mod web_ui;
 pub use replay::replay;
 use advisor_ui::AdvisePending;
+pub use web_ui::Plan as WebPlan;
 use review_ui::Part;
 use init_ui::{InitDone, InitPending, ProbeDone};
 use topic_ui::{TopicDone, TopicRun};
@@ -265,6 +266,7 @@ pub fn menu_with(buf: &str, efforts: &[String], effort: Option<&str>, thinking: 
     all.push(item("/continue", "the server stopped while answering: ask to go on from where it stopped, auto, or off", true));
     all.push(item("/compact", "write a summary of this chat and go on from it, to free the context", true));
     all.push(item("/auto-compact", "compact the chat by itself near the end of the context (on, off, or a percent)", true));
+    all.push(item("/web", "a web page for this chat, for a phone or another computer (on, off; enter shows its address and PIN)", true));
     all.push(item("/stall", "seconds a silent server may take before an answer is stopped (/stall N, 0: never)", true));
     all.push(item("/raw", "the answer as the model wrote it (on), or markdown drawn in colour (off)", true));
     all.push(item("/experts", "expert instructions: the model uses them itself, or @experts/<name>", true));
@@ -382,6 +384,7 @@ pub enum Command {
     Stall(Option<u64>),       // None: say how long
     AutoCompact(Option<u8>),  // a percent, 0: off; None: say what it does now
     Compact,
+    Web(Option<bool>),        // None: say where the page is (address and PIN)
     Skills(Option<bool>),
     SkillsList,
     Experts(Option<bool>),    // None: toggle
@@ -493,6 +496,13 @@ pub fn command(line: &str) -> Option<Command> {
             None => Command::AutoCompact(None),
             Some(a) => match crate::compact::percent_named(a) {
                 Some(p) => Command::AutoCompact(Some(p)),
+                None => Command::Unknown(line.to_string()),
+            },
+        },
+        "/web" => match arg.as_deref() {
+            None | Some("show") => Command::Web(None),
+            Some(a) => match on_off(a) {
+                Some(b) => Command::Web(Some(b)),
                 None => Command::Unknown(line.to_string()),
             },
         },
@@ -1682,6 +1692,12 @@ impl Repl {
     }
 
     // the chat template from /props picks how the model calls tools
+    // --web: the page starts with the chat
+    pub fn web(mut self, plan: Option<WebPlan>) -> Repl {
+        self.web_plan = plan;
+        self
+    }
+
     pub fn tool_template(mut self, template: Option<&str>) -> Repl {
         self.mode = tools::mode_for(template);
         self
@@ -2847,6 +2863,20 @@ impl Repl {
                 out(&format!("{}calls {}: tool calls for one turn; past them the turn ends and the work goes on in a new turn{}\n", d, self.sw.calls, r));
             }
             Command::Compact => return self.compact_now(_tx),
+            Command::Web(None) => match &self.web {
+                Some(w) => {
+                    for l in web_ui::lines(w, self.web_plan.as_ref().map(|p| p.plain).unwrap_or(false)) {
+                        out(&format!("{}{}{}\n", d, l, r));
+                    }
+                }
+                None => out(&format!("{}the web page is off (/web on starts it, on port {}){}\n", d, crate::args::WEB_PORT, r)),
+            },
+            Command::Web(Some(true)) => {
+                let plan = self.web_plan.clone().unwrap_or(WebPlan { port: crate::args::WEB_PORT, plain: false });
+                self.web_plan = Some(plan.clone());
+                self.web_on(&plan);
+            }
+            Command::Web(Some(false)) => self.web_off(),
             Command::AutoCompact(p) => {
                 if let Some(p) = p {
                     self.sw.compact = p;
@@ -6519,6 +6549,9 @@ impl Drop for Repl {
     fn drop(&mut self) {
         if let Ok(mut j) = self.jobs.lock() {
             let _ = j.stop_all();
+        }
+        if let Some(w) = self.web.take() {
+            w.run.stop();
         }
     }
 }

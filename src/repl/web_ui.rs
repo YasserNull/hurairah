@@ -15,14 +15,11 @@ pub struct Plan {
     pub plain: bool, // --web-plain: HTTP, not encrypted
 }
 
-pub const DEFAULT_PORT: u16 = 8765;
-
 pub struct Web {
     pub run: server::Running,
     pub urls: Vec<String>,
     pub pin: String,
     pub fingerprint: Option<String>, // the authority's (None: plain HTTP)
-    pub auth: Arc<Mutex<Auth>>,
 }
 
 // the computer's IPv4 addresses that another device could reach: the one the default route uses, and the
@@ -71,7 +68,7 @@ pub fn start(plan: &Plan) -> Result<Web, String> {
     let run = server::start(server::Config { bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED), port: plan.port, identity, ca, auth: auth.clone() })?;
     let port = run.addr.port();
     let urls = ips.iter().map(|ip| if ip.is_loopback() { format!("{}://localhost:{}", scheme, port) } else { format!("{}://{}:{}", scheme, ip, port) }).collect();
-    Ok(Web { run, urls, pin, fingerprint, auth })
+    Ok(Web { run, urls, pin, fingerprint })
 }
 
 // the lines that tell the user where the page is and how to get in
