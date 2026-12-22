@@ -46,23 +46,102 @@ pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
 // that plans wrote no code yet in this request, so what it marks done is work with no code to check (the planner's
 // research): it stays done, and does not go to a worker of its own (one wrote its research into a file and called
 // a grep of it a check).
-pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>, no_code: bool) -> (Vec<Item>, Vec<String>) {
+// `same`: which step of `old` each new one is (same_steps), so a done step said in other words stays done.
+pub fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>, no_code: bool, same: &[Option<usize>]) -> (Vec<Item>, Vec<String>) {
     let mut reopened = Vec::new();
     let mut v = new;
+    let own = driving.and_then(|(i, _)| place_of(same, i));
     for (k, it) in v.iter_mut().enumerate() {
-        if !it.done || old.iter().any(|o| o.done && o.text == it.text) {
+        if !it.done || old.iter().any(|o| o.done && o.text == it.text) || same[k].map(|i| old[i].done).unwrap_or(false) {
             continue;
         }
         if driving.is_none() && no_code {
             continue;
         }
-        if matches!(driving, Some((i, t)) if it.text == t || k == i) {
+        if matches!(driving, Some((_, t)) if it.text == t || own == Some(k)) {
             continue;
         }
         it.done = false;
         reopened.push(it.text.clone());
     }
     (v, reopened)
+}
+
+// the words of a step's text, to see whether two texts name one step
+fn words(t: &str) -> std::collections::BTreeSet<String> {
+    t.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .map(|w| w.trim_matches(|c| c == '.' || c == '-').to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+// the words two steps share, over the words of the shorter one. 0 when the plain numbers in them are all different:
+// "part 1" and "part 2" are two steps, however alike the rest is.
+fn alike(a: &str, b: &str) -> (usize, f64) {
+    let (a, b) = (words(a), words(b));
+    let nums = |s: &std::collections::BTreeSet<String>| s.iter().filter(|w| w.chars().all(|c| c.is_ascii_digit())).cloned().collect::<std::collections::BTreeSet<_>>();
+    let (na, nb) = (nums(&a), nums(&b));
+    if !na.is_empty() && !nb.is_empty() && na.is_disjoint(&nb) {
+        return (0, 0.0);
+    }
+    let shared = a.intersection(&b).count();
+    (shared, shared as f64 / a.len().min(b.len()).max(1) as f64)
+}
+
+// Which step of the list there is each step of a new list is (None: a new step). A model that sends its list again
+// says the steps in other words, and a step known by its exact text alone was then a new one: done steps were done
+// again, and a failing step got its tries anew (a real run lost hours that way). Each old step is taken once: by its
+// exact text, then by the most words shared (at least two, and half of the shorter text), done and open steps alike,
+// then a step that shares a word and stands between the same two steps. `reworded` false: by exact text only (the
+// list there is belongs to an earlier request).
+pub fn same_steps(old: &[Item], new: &[Item], reworded: bool) -> Vec<Option<usize>> {
+    let mut same: Vec<Option<usize>> = vec![None; new.len()];
+    let mut taken = vec![false; old.len()];
+    for (k, n) in new.iter().enumerate() {
+        if let Some(i) = (0..old.len()).find(|&i| !taken[i] && old[i].text == n.text) {
+            same[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    if !reworded {
+        return same;
+    }
+    let mut pairs: Vec<(f64, usize, usize, usize)> = Vec::new();
+    for k in (0..new.len()).filter(|&k| same[k].is_none()) {
+        for i in (0..old.len()).filter(|&i| !taken[i]) {
+            let (shared, part) = alike(&old[i].text, &new[k].text);
+            if shared >= 2 && part >= 0.5 {
+                pairs.push((part, i.abs_diff(k), k, i));
+            }
+        }
+    }
+    // the most alike first; equal ones by the place in the list
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, _, k, i) in pairs {
+        if same[k].is_none() && !taken[i] {
+            same[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    for k in 0..new.len() {
+        if same[k].is_some() {
+            continue;
+        }
+        let i = if k == 0 { 0 } else { same[k - 1].map(|i| i + 1).unwrap_or(old.len()) };
+        let next = if k + 1 == new.len() { i + 1 == old.len() } else { same[k + 1] == Some(i + 1) };
+        if i < old.len() && !taken[i] && next && alike(&old[i].text, &new[k].text).0 >= 1 {
+            same[k] = Some(i);
+            taken[i] = true;
+        }
+    }
+    same
+}
+
+// where step `i` of the old list is in the new one: the step that is it, else the one in its place when that one
+// is no other step
+pub fn place_of(same: &[Option<usize>], i: usize) -> Option<usize> {
+    same.iter().position(|s| *s == Some(i)).or_else(|| if matches!(same.get(i), Some(None)) { Some(i) } else { None })
 }
 
 // the parts a text lists at its top level: pieces between commas and semicolons outside brackets and quotes
@@ -523,6 +602,12 @@ mod guard_tests {
         Item { text: t.into(), done: d, ..Item::default() }
     }
 
+    // the guard as the REPL calls it, on the list of this request given again
+    fn guard(old: &[Item], new: Vec<Item>, driving: Option<(usize, &str)>, no_code: bool) -> (Vec<Item>, Vec<String>) {
+        let same = same_steps(old, &new, true);
+        super::guard(old, new, driving, no_code, &same)
+    }
+
     #[test]
     fn only_the_driven_step_is_marked_done() {
         let old = vec![it("a", true), it("b", false), it("c", false), it("d", false)];
@@ -542,6 +627,59 @@ mod guard_tests {
         let (v, re) = guard(&[], vec![it("research the parts", true), it("write the game loop", false)], None, true);
         assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false]);
         assert!(re.is_empty());
+    }
+
+    #[test]
+    fn a_done_step_said_in_other_words_stays_done() {
+        let old = vec![
+            it("reader.x: header exposing read(path, out) and its error type", true),
+            it("reader.x part 1: split the lines and skip the blank ones", true),
+            it("reader.x part 2: turn a line into a record, with its error", false),
+            it("run it on the sample", false),
+        ];
+        let new = vec![
+            it("reader.x: read(path, out)", true),
+            it("reader.x part 1: line splitting, skip blank lines", true),
+            it("reader.x part 2: a line into a record", true),
+            it("run it on the sample", false),
+        ];
+        assert_eq!(same_steps(&old, &new, true), vec![Some(0), Some(1), Some(2), Some(3)]);
+        // the two done ones stay done; the open one, reworded too, is not done by saying so
+        let (v, re) = guard(&old, new.clone(), None, false);
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, true, false, false]);
+        assert_eq!(re, vec!["reader.x part 2: a line into a record"]);
+        // a list of an earlier request: by exact text only
+        assert_eq!(same_steps(&old, &new, false), vec![None, None, None, Some(3)]);
+    }
+
+    #[test]
+    fn a_done_step_does_not_stand_for_another() {
+        // part 1 is gone from the list and part 2 is a new step, however alike the words
+        let old = vec![it("reader part 1: the lines of the file", true), it("ship", false)];
+        let (v, re) = guard(&old, vec![it("reader part 2: the lines of the file", true), it("ship", false)], None, false);
+        assert!(!v[0].done && re.len() == 1);
+        // one done step stands for one step, not for both of the steps like it
+        let old = vec![it("write the reader", true), it("ship", false)];
+        let (v, _) = guard(&old, vec![it("write the reader", true), it("write the reader tests", true), it("ship", false)], None, false);
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false, false]);
+    }
+
+    #[test]
+    fn a_step_put_in_before_the_driven_one_does_not_take_its_place() {
+        let old = vec![it("a", true), it("write the reader", false), it("ship", false)];
+        let new = vec![it("a", true), it("make the folder", true), it("write the reader now", true), it("ship", false)];
+        let (v, re) = guard(&old, new, Some((1, "write the reader")), false);
+        assert_eq!(v.iter().map(|i| i.done).collect::<Vec<_>>(), vec![true, false, true, false]);
+        assert_eq!(re, vec!["make the folder"]);
+    }
+
+    #[test]
+    fn a_step_with_few_words_left_is_known_by_the_steps_around_it() {
+        let old = vec![it("a", true), it("notes.x: undo the first try, delete lines ten to twenty, put the old call back", true), it("c", false)];
+        let new = vec![it("a", true), it("notes.x: clean again, one caller, tested", true), it("c", false)];
+        assert_eq!(same_steps(&old, &new, true)[1], Some(1));
+        // nothing in common: a new step
+        assert_eq!(same_steps(&old, &[it("a", true), it("other work", true), it("c", false)], true)[1], None);
     }
 }
 

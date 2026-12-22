@@ -672,3 +672,47 @@ fn each_worker_thinks_at_its_steps_level_with_medium_by_default() {
     assert!(got[2].contains(r#""reasoning_effort":"low""#), "{}", out);
     assert!(got[4].contains(r#""reasoning_effort":"medium""#), "{}", &got[4][..300.min(got[4].len())]);
 }
+
+#[test]
+fn a_done_step_said_in_other_words_gets_no_second_worker() {
+    // a real run's main agent sent its list again with the done steps in other words, and each went to a worker again
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": ["reader part 1: split the lines", "reader part 2: make the records", "writer: put the records out", "run it all"]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 | 5 | 7 | 11 => sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            // the check after three steps: the list again, the done steps shorter
+            9 => sse(&[call("t2", "todo", r#"{"items": [{"text": "reader part 1: lines", "done": true}, {"text": "reader part 2: records", "done": true}, {"text": "writer: records out", "done": true}, {"text": "run it all"}]}"#), done("tool_calls")]),
+            _ => sse(&[content(&format!("step answer {}", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 12, "{}", out);
+    assert!(got[10].contains("Your step, 4 of 4: run it all"), "{}", got[10]);
+    assert!(!out.contains("kept open"), "{}", out);
+}
+
+#[test]
+fn a_step_reworded_in_its_own_turn_is_closed_once() {
+    // with the steps in the chat: the model changes the text of the step it is on and leaves it open
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": ["write the reader", "run it all"]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("t2", "todo", r#"{"items": ["write the reader with its error", "run it all"]}"#), call_at(1, "c1", "command", r#"{"cmd": "true"}"#), done("tool_calls")]),
+            5 => sse(&[call("c2", "command", r#"{"cmd": "test -d ."}"#), done("tool_calls")]),
+            _ => sse(&[content(&format!("step answer {}", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 6, "{}", out);
+    assert!(asked(&got[4]).starts_with("Step 2 of 2 on the to-do list: run it all"), "{}", asked(&got[4]));
+}

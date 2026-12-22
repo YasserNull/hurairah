@@ -5505,6 +5505,9 @@ impl Repl {
                     }
                     Ok(items) => {
                         let items = todo::keep_context(&self.todo, items);
+                        // which step there is each one is, said in other words too when it is this request's list
+                        // given again (a step of it stands there word for word, or the list was made in this request)
+                        let same = todo::same_steps(&self.todo, &items, self.listed || !todo::new_plan(&self.todo, &items));
                         // /steps: a step is marked done only in its own turn; the others it marked go back to open
                         let (items, reopened) = if self.sw.steps && self.sw.todo {
                             // the step driven now, or the one the /fission main agent decides about (it may skip it)
@@ -5514,7 +5517,7 @@ impl Repl {
                             // only for a new plan: on the list there is, a step is done only in its own turn (a
                             // real run's next request marked a stopped step done with no check)
                             let no_code = self.written.is_empty() && self.touched.is_empty() && todo::new_plan(&self.todo, &items);
-                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code)
+                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code, &same)
                         } else {
                             (items, vec![])
                         };
@@ -5525,6 +5528,12 @@ impl Repl {
                         if !reopened.is_empty() {
                             out(&format!("{}· kept open (each is done in its own step): {}{}\n", self.c(DIM), cut(&reopened.join(", "), 120), self.c(RESET)));
                             res.push_str(&format!("\n{}", todo::reopened_note(&reopened)));
+                        }
+                        // the step driven now keeps being it when its text changed, so it is closed once its turn ends
+                        if let Some(dr) = self.drive.as_mut() {
+                            if let Some(k) = self.todo.iter().position(|t| t.text == dr.text).and_then(|i| todo::place_of(&same, i)) {
+                                dr.text = items[k].text.clone();
+                            }
                         }
                         self.todo = items;
                         self.todo_new = true;
