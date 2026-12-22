@@ -76,11 +76,22 @@ fn words(t: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-// the words two steps share, over the words of the shorter one. 0 when the plain numbers in them are all different:
-// "part 1" and "part 2" are two steps, however alike the rest is.
+// a word that numbers a step: "2", "1a", "1b-ii" (a number, one letter at most, then single letters or roman numbers);
+// "24px", "3x4" and "3-arg" are words like any other
+fn numbers_a_step(w: &str) -> bool {
+    let mut parts = w.split('-');
+    let first = parts.next().unwrap_or("");
+    let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < first.len()
+        && (rest.is_empty() || (rest.len() == 1 && rest.chars().all(|c| c.is_ascii_lowercase())))
+        && parts.all(|p| (p.len() == 1 && p.chars().all(|c| c.is_ascii_alphanumeric())) || (!p.is_empty() && p.chars().all(|c| "ivx".contains(c))))
+}
+
+// the words two steps share, over the words of the shorter one. 0 when the numbers in them are all different:
+// "part 1" and "part 2", or "1a" and "1b", are two steps, however alike the rest is.
 fn alike(a: &str, b: &str) -> (usize, f64) {
     let (a, b) = (words(a), words(b));
-    let nums = |s: &std::collections::BTreeSet<String>| s.iter().filter(|w| w.chars().all(|c| c.is_ascii_digit())).cloned().collect::<std::collections::BTreeSet<_>>();
+    let nums = |s: &std::collections::BTreeSet<String>| s.iter().filter(|w| numbers_a_step(w)).cloned().collect::<std::collections::BTreeSet<_>>();
     let (na, nb) = (nums(&a), nums(&b));
     if !na.is_empty() && !nb.is_empty() && na.is_disjoint(&nb) {
         return (0, 0.0);
@@ -671,6 +682,12 @@ mod guard_tests {
         let old = vec![it("reader part 1: the lines of the file", true), it("ship", false)];
         let (v, re) = guard(&old, vec![it("reader part 2: the lines of the file", true), it("ship", false)], None, false);
         assert!(!v[0].done && re.len() == 1);
+        // the same with a letter after the number, and a part of a part
+        for (was, now) in [("1a", "1b"), ("1b-i", "1b-ii"), ("2", "2a")] {
+            let old = vec![it(&format!("reader part {}: the lines of the file", was), true), it("ship", false)];
+            let (v, _) = guard(&old, vec![it(&format!("reader part {}: the lines of the file", now), true), it("ship", false)], None, false);
+            assert!(!v[0].done, "{} {}", was, now);
+        }
         // one done step stands for one step, not for both of the steps like it
         let old = vec![it("write the reader", true), it("ship", false)];
         let (v, _) = guard(&old, vec![it("write the reader", true), it("write the reader tests", true), it("ship", false)], None, false);
