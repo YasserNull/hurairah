@@ -58,3 +58,63 @@ fn same_compares_whole() {
     assert!(!same(b"abc", b"abd"));
     assert!(!same(b"abc", b"ab"));
 }
+
+use hurairah::web::crypto::chacha;
+
+fn k32(s: &str) -> [u8; 32] {
+    h(s).try_into().unwrap()
+}
+fn n12(s: &str) -> [u8; 12] {
+    h(s).try_into().unwrap()
+}
+
+#[test]
+fn chacha20_block_rfc8439_2_3_2() {
+    let key = k32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    let b = chacha::block(&key, 1, &n12("000000090000004a00000000"));
+    assert_eq!(hex(&b), "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e");
+}
+
+#[test]
+fn poly1305_rfc8439_2_5_2() {
+    let key = k32("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
+    let mut p = chacha::Poly1305::new(&key);
+    p.update(b"Cryptographic Forum Research Group");
+    assert_eq!(hex(&p.finish()), "a8061dc1305136c6c22b8baf0c0127a9");
+}
+
+#[test]
+fn aead_rfc8439_2_8_2() {
+    let key = k32("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+    let nonce = n12("070000004041424344454647");
+    let aad = h("50515253c0c1c2c3c4c5c6c7");
+    let plain = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".to_vec();
+    let mut d = plain.clone();
+    chacha::seal(&key, &nonce, &aad, &mut d);
+    let tag = &d[d.len() - 16..];
+    assert_eq!(hex(tag), "1ae10b594f09e26a7e902ecbd0600691");
+    assert_eq!(hex(&d[..16]), "d31a8d34648e60db7b86afbc53ef7ec2");
+    let mut back = d.clone();
+    assert!(chacha::open(&key, &nonce, &aad, &mut back));
+    assert_eq!(back, plain);
+    // one bit changed anywhere: refused
+    let mut bad = d.clone();
+    bad[5] ^= 1;
+    assert!(!chacha::open(&key, &nonce, &aad, &mut bad));
+    let mut bad_aad = d;
+    assert!(!chacha::open(&key, &nonce, b"other", &mut bad_aad));
+}
+
+#[test]
+fn aead_empty_and_odd_lengths_round_trip() {
+    let key = [7u8; 32];
+    let nonce = [9u8; 12];
+    for len in [0usize, 1, 15, 16, 17, 63, 64, 65, 1000] {
+        let p: Vec<u8> = (0..len).map(|i| i as u8).collect();
+        let mut d = p.clone();
+        chacha::seal(&key, &nonce, b"x", &mut d);
+        assert_eq!(d.len(), len + 16);
+        assert!(chacha::open(&key, &nonce, b"x", &mut d));
+        assert_eq!(d, p);
+    }
+}
