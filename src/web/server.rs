@@ -181,42 +181,47 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
     }
 }
 
-// a browser's event stream: what it missed (from `since`), the state, then events as they come; a ping every
-// 15 seconds so a closed browser is noticed and proxies keep the stream
+// a browser's event stream: what it missed (from `since`), the state, then events and the status as they
+// come; a ping every 15 seconds so a closed browser is noticed and proxies keep the stream
 fn events<S: Read + Write>(w: &mut S, mut since: u64, sh: &Shared) {
     if w.write_all(&http::sse_head()).is_err() {
         return;
     }
-    let (evs, gap, last) = hub::since(since, Duration::ZERO);
-    let mut first = String::new();
-    if since == 0 || gap {
-        first.push_str(&http::sse_event(last, "reset", "null"));
+    let first = hub::since(since, "", Duration::ZERO);
+    let mut s = String::new();
+    if since == 0 || first.gap {
+        s.push_str(&http::sse_event(first.last, "reset", "null"));
     }
-    for e in evs {
-        first.push_str(&http::sse_event(e.id, &e.kind, &e.data));
+    for e in &first.events {
+        s.push_str(&http::sse_event(e.id, &e.kind, &e.data));
     }
-    first.push_str(&http::sse_event(last, "state", &hub::state().dump()));
-    since = last;
-    if w.write_all(first.as_bytes()).and_then(|_| w.flush()).is_err() {
+    s.push_str(&http::sse_event(first.last, "state", &hub::state().dump()));
+    since = first.last;
+    let mut status = first.status;
+    if w.write_all(s.as_bytes()).and_then(|_| w.flush()).is_err() {
         return;
     }
     loop {
         if sh.stop.load(Ordering::Relaxed) {
             return;
         }
-        let (evs, gap, last) = hub::since(since, Duration::from_secs(15));
+        let got = hub::since(since, &status, Duration::from_secs(15));
         let mut s = String::new();
-        if gap {
-            s.push_str(&http::sse_event(last, "reset", "null"));
-            s.push_str(&http::sse_event(last, "state", &hub::state().dump()));
+        if got.gap {
+            s.push_str(&http::sse_event(got.last, "reset", "null"));
+            s.push_str(&http::sse_event(got.last, "state", &hub::state().dump()));
         }
-        for e in &evs {
+        for e in &got.events {
             s.push_str(&http::sse_event(e.id, &e.kind, &e.data));
+        }
+        if got.status != status {
+            s.push_str(&http::sse_event(got.last, "status", &Json::str(&got.status).dump()));
+            status = got.status;
         }
         if s.is_empty() {
             s.push_str(http::SSE_PING);
         }
-        since = last;
+        since = got.last;
         if w.write_all(s.as_bytes()).and_then(|_| w.flush()).is_err() {
             return;
         }

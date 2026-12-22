@@ -133,21 +133,25 @@ pub fn text(s: &str) {
     }
 }
 
+// The live status line (reading the prompt, a tool running, the speed). It changes several times a second,
+// so it is not kept in the log: a stream sends it when it differs from what that browser has.
 pub fn status(s: &str) {
     if !on() {
         return;
     }
     let s = strip_ansi(s).trim().to_string();
-    let send = with(|h| {
-        if h.status == s {
-            return false;
+    let mut g = HUB.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h) = g.as_mut() {
+        if h.status != s {
+            h.status = s;
+            h.gen += 1;
+            CHANGED.notify_all();
         }
-        h.status = s.clone();
-        true
-    });
-    if send == Some(true) {
-        event("status", Json::str(&s));
     }
+}
+
+pub fn status_now() -> String {
+    HUB.lock().ok().and_then(|h| h.as_ref().map(|h| h.status.clone())).unwrap_or_default()
 }
 
 pub fn think(s: &str) {
@@ -228,27 +232,31 @@ pub fn input(i: Input) -> bool {
     }
 }
 
-// What a browser that has seen up to `since` should get: the events after it (with runs of text and thinking
-// joined when it is catching up, so a reload is fast), whether the log no longer reaches back that far, and
-// the last id. Waits up to `wait` when there is nothing new.
-pub fn since(since: u64, wait: Duration) -> (Vec<Event>, bool, u64) {
+pub struct Since {
+    pub events: Vec<Event>,
+    pub gap: bool,   // the log no longer reaches back that far
+    pub last: u64,   // the last event's id
+    pub status: String,
+}
+
+// What a browser that has seen up to `since` (and has the status `status`) should get: the events after it
+// (runs of text and thinking joined, so a reload is fast) and the status. Waits up to `wait` when neither
+// changed.
+pub fn since(since: u64, status: &str, wait: Duration) -> Since {
     let mut g = HUB.lock().unwrap_or_else(|e| e.into_inner());
     let deadline = std::time::Instant::now() + wait;
     loop {
         let h = match g.as_ref() {
             Some(h) => h,
-            None => return (Vec::new(), false, since),
+            None => return Since { events: Vec::new(), gap: false, last: since, status: String::new() },
         };
         let last = h.next - 1;
-        if last > since {
-            let first = h.log.front().map(|e| e.id).unwrap_or(h.next);
-            let gap = since + 1 < first;
-            let new: Vec<Event> = h.log.iter().filter(|e| e.id > since).cloned().collect();
-            return (if new.len() > 1 { join(new) } else { new }, gap, last);
-        }
         let now = std::time::Instant::now();
-        if now >= deadline {
-            return (Vec::new(), false, last);
+        if last > since || h.status != status || now >= deadline {
+            let first = h.log.front().map(|e| e.id).unwrap_or(h.next);
+            let gap = last > since && since + 1 < first;
+            let new: Vec<Event> = h.log.iter().filter(|e| e.id > since).cloned().collect();
+            return Since { events: if new.len() > 1 { join(new) } else { new }, gap, last, status: h.status.clone() };
         }
         g = CHANGED.wait_timeout(g, deadline - now).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
     }

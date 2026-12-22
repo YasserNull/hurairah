@@ -46,22 +46,26 @@ fn hub_text_status_and_join() {
     hub::text("world\n");
     hub::text("\r\x1b[2K\x1b[2mreading the prompt 10%\x1b[0m");
     hub::text("\r\x1b[2K· a tool line\n");
-    let (evs, gap, last) = hub::since(0, Duration::ZERO);
-    assert!(!gap);
-    let kinds: Vec<&str> = evs.iter().map(|e| e.kind.as_str()).collect();
-    assert_eq!(kinds, vec!["text", "status", "status", "text"]);
-    assert_eq!(evs[0].data, Json::str("hello world\n").dump());
-    assert_eq!(evs[1].data, Json::str("reading the prompt 10%").dump());
-    assert_eq!(evs[2].data, Json::str("").dump());
-    assert_eq!(last, evs.last().unwrap().id);
+    let got = hub::since(0, "", Duration::ZERO);
+    assert!(!got.gap);
+    let kinds: Vec<&str> = got.events.iter().map(|e| e.kind.as_str()).collect();
+    // the status line in between is not in the log, so the two texts join
+    assert_eq!(kinds, vec!["text"]);
+    assert_eq!(got.events[0].data, Json::str("hello world\n· a tool line\n").dump());
+    // the status is the latest only, outside the log
+    assert_eq!(got.status, "");
+    hub::text("\r\x1b[2K\x1b[2mreading the prompt 10%\x1b[0m");
+    let last = got.last;
+    let got = hub::since(last, "", Duration::from_millis(50));
+    assert!(got.events.is_empty());
+    assert_eq!(got.status, "reading the prompt 10%");
     // nothing new: waits, then gives nothing
-    let (none, _, l2) = hub::since(last, Duration::from_millis(50));
-    assert!(none.is_empty());
-    assert_eq!(l2, last);
+    let got = hub::since(last, "reading the prompt 10%", Duration::from_millis(50));
+    assert!(got.events.is_empty());
     hub::ask("run it? ls", &[("Yes".into(), "run it".into(), "y".into())], false);
     hub::ask("run it? ls", &[("Yes".into(), "run it".into(), "y".into())], false); // same: no second event
     hub::ask_end();
-    let (evs, _, _) = hub::since(last, Duration::ZERO);
+    let evs = hub::since(last, "reading the prompt 10%", Duration::ZERO).events;
     assert_eq!(evs.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), vec!["ask", "ask_end"]);
     hub::reset();
 }
