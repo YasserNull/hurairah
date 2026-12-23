@@ -37,10 +37,16 @@ esac
 
 if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
   x=; command -v Xwayland >/dev/null && x=--xwayland
-  env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$d" weston --backend=headless --renderer=gl --width=1280 --height=800 \
-    --socket=look --shell=kiosk-shell.so --idle-time=0 --debug $x >"$d/srv.log" 2>&1 & srv=$!
-  i=0; while [ ! -S "$d/look" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
-  [ -S "$d/look" ] || { echo "look: the hidden display did not start:"; tail -5 "$d/srv.log"; exit 1; }
+  # the display is started; when it does not come up, once more, drawn without the graphics card
+  start() {
+    env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$d" "$@" weston --backend=headless --renderer=gl --width=1280 --height=800 \
+      --socket=look --shell=kiosk-shell.so --idle-time=0 --debug $x >"$d/srv.log" 2>&1 & srv=$!
+    i=0; while [ ! -S "$d/look" ] && [ $i -lt 100 ] && kill -0 $srv 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+    [ -S "$d/look" ] && return 0
+    if kill -0 $srv 2>/dev/null; then why="still waiting after 10 s"; kill -9 $srv; else wait $srv; why="it ended with exit code $?"; fi
+    return 1
+  }
+  start || start LIBGL_ALWAYS_SOFTWARE=1 || { echo "look: the hidden display did not start ($why):"; tail -5 "$d/srv.log"; exit 1; }
   sleep 0.3
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
   env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!

@@ -69,6 +69,20 @@ mod tests {
         assert!(t.contains("still running after 1 and again after 1 more seconds") && t.contains("1 colours") && t.contains("NOTHING IS DRAWN") && t.contains("program: no window from me"), "{}", t);
         assert_eq!(o.status.code(), Some(1));
         assert!(d.join("a.png").is_file());
+        // a hidden display that does not come up the first time is started once more; twice, and the report says why
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join("weston")).find(|p| p.is_file());
+        if let Some(real) = real.filter(|_| has("weston-screenshooter")) {
+            let fake = |body: String| {
+                std::fs::create_dir_all(d.join("bin")).unwrap();
+                std::fs::write(d.join("bin/weston"), format!("#!/bin/sh\n{}\n", body)).unwrap();
+                sh(&format!("cd {0} && chmod +x bin/weston && PATH={0}/bin:$PATH LOOK_AGAIN=1 sh {1}/include/look.sh a.png 1 sleep 20", d.display(), env!("CARGO_MANIFEST_DIR")))
+            };
+            let o = fake(format!("[ -e {0}/once ] && exec {1} \"$@\"; : > {0}/once; exit 3", d.display(), real.display()));
+            assert!(String::from_utf8_lossy(&o.stdout).contains("picture: "), "{:?}", o);
+            let o = fake("echo no display; exit 3".into());
+            let t = String::from_utf8_lossy(&o.stdout).to_string();
+            assert!(t.contains("did not start (it ended with exit code 3)") && t.contains("no display"), "{}", t);
+        }
         // a page is told from a program: no browser has to be named, and a wrong name is said
         let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 nosuchprogram x", d.display(), env!("CARGO_MANIFEST_DIR")));
         assert!(String::from_utf8_lossy(&o.stdout).contains("there is no program nosuchprogram"), "{:?}", o);
