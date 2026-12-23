@@ -226,6 +226,11 @@ mod tests {
         let _ = std::fs::remove_file(d.join("bin/weston"));
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::fs::write(d.join("log"), log(&d.display().to_string())).unwrap();
+        // the one who asked is gone before the report (hurairah was closed during a look): nothing is left running
+        sh(&format!("cd {} && LOOK_AGAIN=1 sh {}/include/look.sh a.png 1 sleep 47.{} | true", d.display(), env!("CARGO_MANIFEST_DIR"), std::process::id()));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let left = sh(&format!("pgrep -f '^sleep 47.{}'", std::process::id()));
+        assert!(left.stdout.is_empty(), "{:?}", left);
         std::fs::write(d.join("bin/firefox"), format!("#!/bin/sh\ncat {}/log\nexec sleep 20\n", d.display())).unwrap();
         let o = sh(&format!("cd {0} && chmod +x bin/firefox && PATH={0}/bin:$PATH LOOK_AGAIN=1 sh {1}/include/look.sh a.png 1 p.html", d.display(), env!("CARGO_MANIFEST_DIR")));
         let t = String::from_utf8_lossy(&o.stdout).to_string();
