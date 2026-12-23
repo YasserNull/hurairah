@@ -638,7 +638,18 @@ mod scope_tests {
 }
 
 // How a testing turn ends: hurairah goes by this line, not by the words before it
-pub const RESULT_LINE: &str = " End your answer with one line of its own that the application reads: `Result: works` only when a run you made showed the work doing what the request asks; `Result: fails - what is wrong` when it does not; `Result: not shown - what is missing` when no run showed it.";
+pub const RESULT_LINE: &str = " End your answer with one line of its own that the application reads: `Result: works` only when your runs showed each thing the request asks for, as its words say it, and nothing you saw speaks against it; `Result: fails - what is wrong` when it does not; `Result: not shown - what is missing` when no run showed it, or when what you saw does not fit what it should be and you did not find out why.";
+
+// the request itself goes with the testing turns: they come long after it, and a real run tested what it had built and
+// called it working, which was not what the request had asked for
+fn asked_for(request: &str) -> String {
+    let request = request.trim();
+    if request.is_empty() {
+        return String::new();
+    }
+    let cut: String = request.chars().take(3000).collect();
+    format!("\nThe request, word for word:\n<<<\n{}\n>>>\nGo through it before you give the result: for each thing it asks for, say which run showed it. What you built is not the measure, its words are; what it asks for and is not there, or is there in another way, is something to fix now.", cut)
+}
 
 // asked when the testing turn's answer had no such line
 pub const RESULT_ASK: &str = "Your answer has no result line. From what your runs above showed, and nothing else, answer with that one line only: `Result: works`, `Result: fails - what is wrong` or `Result: not shown - what is missing`.";
@@ -665,10 +676,10 @@ pub fn result_of(text: &str) -> Option<Option<String>> {
 }
 
 // The test did not show that the work works, and the request is not over with that: the turn that goes on
-pub fn go_on_prompt(why: &str, look: &str) -> String {
+pub fn go_on_prompt(why: &str, request: &str, look: &str) -> String {
     let s = format!(
-        "The test did not show that the work does what the request asks ({}), so the request is not over. Go on with it now; do not end with a list for a next turn, there is none.\n1. Suspect the work first. Follow what happens from how the user opens or starts it to the first thing it shows or does: does each file load that way, does an error come up on the way, which values reach the part that should show it? Print them or log them, and look at the values, not at the code alone.\n2. Then suspect the way you tested: try the same way on something tiny that surely works. If that fails too, the way of testing is wrong, not the machine: use another one.\n3. Fix the cause with the edit tool (only the lines that need it), take out what you added to find it, and test again the way the user uses it.{}",
-        why, RESULT_LINE
+        "The test did not show that the work does what the request asks ({}), so the request is not over. Go on with it now; do not end with a list for a next turn, there is none.\n1. Suspect the work first. Follow what happens from how the user opens or starts it to the first thing it shows or does: does each file load that way, does an error come up on the way, which values reach the part that should show it? Print them or log them, and look at the values, not at the code alone.\n2. Then suspect the way you tested: try the same way on something tiny that surely works. If that fails too, the way of testing is wrong, not the machine: use another one.\n3. Fix the cause with the edit tool (only the lines that need it), take out what you added to find it, and test again the way the user uses it.{}{}",
+        why, RESULT_LINE, asked_for(request)
     );
     with_look(&s, look)
 }
@@ -678,15 +689,16 @@ fn with_look(s: &str, look: &str) -> String {
 }
 
 // the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
-pub fn test_prompt(changed: &[String], look: &str) -> String {
+pub fn test_prompt(changed: &[String], request: &str, look: &str) -> String {
     let mut list: Vec<String> = changed.iter().take(20).cloned().collect();
     if changed.len() > 20 {
         list.push(format!("and {} more", changed.len() - 20));
     }
     let s = format!(
-        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.{}",
+        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.{}{}",
         list.join(", "),
-        RESULT_LINE
+        RESULT_LINE,
+        asked_for(request)
     );
     with_look(&s, look)
 }
@@ -712,7 +724,8 @@ mod guard_tests {
 
     #[test]
     fn going_on_names_no_topic_and_asks_for_the_line_again() {
-        let p = go_on_prompt("not shown - x", "LOOK");
+        let p = go_on_prompt("not shown - x", "draw a line", "LOOK");
+        assert!(p.contains("word for word:\n<<<\ndraw a line\n>>>") && !test_prompt(&[], "", "").contains("word for word"), "{}", p);
         assert!(p.contains("(not shown - x)") && p.contains("`Result: works`") && p.ends_with("LOOK"), "{}", p);
         for w in ["game", "webgl", "html", "firefox", "shader"] {
             assert!(!p.to_lowercase().contains(w), "{}", w);

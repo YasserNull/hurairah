@@ -5471,7 +5471,7 @@ impl Repl {
         // the steps passed over: the answer at the end of the request says them too
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
         let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
-        Some(self.submit_now(&(todo::test_prompt(&changed, &tools::look::note()) + &note), tx))
+        Some(self.submit_now(&(todo::test_prompt(&changed, self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &note), tx))
     }
 
     // /tests: the testing turn is over and no command in it ran the program, only looked at the files or built
@@ -5552,7 +5552,7 @@ impl Repl {
         crate::debuglog::log("result", vec![("why", Json::str(&cut(&why, 300))), ("round", Json::Num(self.result_rounds as f64))]);
         out(&format!("{}· tests: the work is not shown to work ({}): going on with it ({} of {}){}\n", dim, cut(&why, 160), self.result_rounds, todo::MAX_GO_ON, r));
         self.part_start("find why the test did not show the work working, and fix it");
-        Some(self.submit_now(&todo::go_on_prompt(&cut(&why, 400), &tools::look::note()), tx))
+        Some(self.submit_now(&todo::go_on_prompt(&cut(&why, 400), self.request_line.as_deref().unwrap_or(""), &tools::look::note()), tx))
     }
 
     // the first message in a project with no index (and the project context on): make one, so the map
