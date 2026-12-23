@@ -193,6 +193,8 @@ fn listed_parts(t: &str) -> usize {
 // a step that lists this many parts, or whose text and context run this long, is asked to be split once
 pub const MAX_PARTS: usize = 6;
 pub const MAX_CHARS: usize = 300;
+// its context holds signatures and formats, copied as they are: counted apart (a plan of two small steps was refused twice)
+pub const MAX_CONTEXT: usize = 700;
 
 // The first plan of a request is checked before it is saved: a step whose text or context lists many parts, or
 // runs long, is much of the work in one go (a real run planned "research" and one step for the
@@ -208,11 +210,13 @@ pub fn split_note(items: &[Item]) -> Option<String> {
         .iter()
         .filter_map(|(k, i)| {
             let n = listed_parts(&i.text).max(listed_parts(&i.context));
-            let len = i.text.chars().count() + i.context.chars().count();
+            let (len, needs) = (i.text.chars().count(), i.context.chars().count());
             if n >= MAX_PARTS {
                 Some(format!("step {} lists {} parts", k + 1, n))
             } else if len >= MAX_CHARS {
                 Some(format!("step {} takes {} characters to say", k + 1, len))
+            } else if needs >= MAX_CONTEXT {
+                Some(format!("step {} needs {} characters of context", k + 1, needs))
             } else {
                 None
             }
@@ -584,7 +588,9 @@ mod split_tests {
         let n = split_note(&one).unwrap();
         assert!(n.contains("step 2 lists 7 parts") && n.contains("\"keep\": true"), "{}", n);
         assert!(split_note(&[it("a", "", false), it("b", "", false)]).is_none());
-        assert!(split_note(&[it("do it all", &"x".repeat(320), false)]).unwrap().contains("step 1 takes 329 characters"));
+        assert!(split_note(&[it(&"x".repeat(320), "", false)]).unwrap().contains("step 1 takes 320 characters"));
+        assert!(split_note(&[it("do it all", &"x".repeat(720), false)]).unwrap().contains("step 1 needs 720 characters of context"));
+        assert!(split_note(&[it("one part", &"x".repeat(420), false)]).is_none());
         // units, with signatures in their contexts: saved
         let units = vec![it("Write the state module", "provides `init(w, h)`, `step(dt)` and `reset()`", false), it("Write the input handler", "calls step(dt) from state.js", false), it("Write the renderer", "", false)];
         assert!(split_note(&units).is_none());

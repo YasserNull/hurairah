@@ -141,11 +141,11 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. A step's turn writes at most 80 lines at a time, and no more than 80 lines of code without a check between them: a write, an edit's new
   text or a command that writes a code file over that is refused before anything is written
-  (`write big.py · not run: 200 lines at once (at most 150 in a step)`), and the model writes a part, checks it and
+  (`write big.py · not run: 200 lines at once (at most 80 in a step)`), and the model writes a part, checks it and
   adds the next. What the planning turn marks done before any code is written (its
   research) stays done: research is part of planning, never a step (this holds for a new plan only: on the list
   there is, a step is done only in its own turn). A new plan (one that shares no step with the list there is) is
-  checked before it is saved: a step that lists 6 parts or more, or runs 300 characters or more, is refused
+  checked before it is saved: a step that lists 6 parts or more, runs 300 characters or more, or needs 700 characters of context or more, is refused
   (`todo · not saved: a step of the plan does too much`) and the model is asked for the programmer's units; after
   such a refusal, a plan with fewer open steps is refused as steps put back together; a list sent with
   `"keep": true` is saved as it is. The list there is given again (to mark a step done) is never checked again. The planner brings the programmer's instructions and keeps the steps to
