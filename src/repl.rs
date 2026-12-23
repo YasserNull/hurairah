@@ -1111,6 +1111,7 @@ pub struct Repl {
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     shown: bool, // the request's last test ended with `Result: works`
     look_at: Option<String>, // how the user opens the result, from the plan (tools::look::target)
+    disk_asked: bool,        // a plan was sent back once for a server the user did not speak of
     open_asked: bool,        // a plan was sent back once for saying nothing of it
     drew: bool,              // a look showed something drawn, in this request
     still_blank: bool,       // a step passed though its picture stayed blank: the steps after are told
@@ -1724,6 +1725,7 @@ impl Repl {
             unshown: None,
             shown: false,
             look_at: None,
+            disk_asked: false,
             open_asked: false,
             drew: false,
             still_blank: false,
@@ -2804,6 +2806,7 @@ impl Repl {
         self.unshown = None;
         self.shown = false;
         self.look_at = None;
+        self.disk_asked = false;
         self.open_asked = false;
         self.drew = false;
         self.still_blank = false;
@@ -5141,10 +5144,27 @@ impl Repl {
 
     // a new plan that does not say how its result is opened, or shows nothing in its first steps (asked for once)
     fn open_missing(&self, call: &Call, items: &[todo::Item]) -> Option<String> {
-        if self.open_asked || !self.sw.command.on() || !tools::look::can() {
+        if !self.sw.command.on() || !tools::look::can() {
             return None;
         }
-        todo::open_note(items, open_said(call).or_else(|| self.look_at.clone()).as_deref())
+        let request = self.request_line.as_deref().unwrap_or("");
+        let said = open_said(call);
+        if let Some(page) = said.as_deref().filter(|_| !self.disk_asked).and_then(|t| tools::look::against(request, t)) {
+            return Some(todo::against_note(&page, said.as_deref().unwrap_or("")));
+        }
+        if self.open_asked {
+            return None;
+        }
+        todo::open_note(items, self.opened_as(said).or_else(|| self.look_at.clone()).as_deref())
+    }
+
+    // How the result is opened: as the plan says, but the user's own word goes first (a page they open from disk is
+    // never looked at through a server)
+    fn opened_as(&self, said: Option<String>) -> Option<String> {
+        match tools::look::from_disk(self.request_line.as_deref().unwrap_or("")) {
+            Some((page, true)) if said.as_deref().map(|s| tools::look::command(s, "x").is_none() || !s.ends_with(page.rsplit('/').next().unwrap_or(&page)) || s.starts_with("http")).unwrap_or(true) => Some(page),
+            _ => said,
+        }
     }
 
     // Open the result after a step's turn, on a thread of its own (looked() goes on from what it shows). Err: nothing
@@ -6069,10 +6089,14 @@ impl Repl {
                         // both at once, so that a plan is not sent back twice
                         let large = todo::plan_check(&items, self.split_rejected);
                         let open = self.open_missing(&call, &items);
-                        self.open_asked |= open.is_some();
+                        let against = open_said(&call).and_then(|t| tools::look::against(self.request_line.as_deref().unwrap_or(""), &t)).is_some() && !self.disk_asked;
+                        self.disk_asked |= against;
+                        self.open_asked |= open.is_some() && !against;
                         if large.is_some() {
                             self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
                             self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
+                        } else if against {
+                            self.tool_line("todo · not saved: it opens the result through a server, and the user opens it from disk");
                         } else {
                             self.tool_line("todo · not saved: asking for a first step that shows something, and how the result is opened");
                         }
@@ -6121,7 +6145,7 @@ impl Repl {
                         self.todo_new = true;
                         self.listed = true;
                         self.fetch_libs();
-                        if let Some(t) = open_said(&call).filter(|t| self.look_at.as_ref() != Some(t) && self.sw.steps && tools::look::can()) {
+                        if let Some(t) = self.opened_as(open_said(&call)).filter(|t| self.look_at.as_ref() != Some(t) && self.sw.steps && tools::look::can()) {
                             out(&format!("{}· opened after each step, as the user does: {}{}\n", self.c(DIM), cut(&t, 120), self.c(RESET)));
                             self.look_at = Some(t);
                         }

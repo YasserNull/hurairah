@@ -132,7 +132,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
 - The result is opened after each step (needs what `look.sh` needs, and `/command auto` or a yes for the chat). The
   plan says how the user opens it (`open` in the to-do list: a page's file or address, or the program's command) and what
   must be seen after each step that changes it (`shows`); a plan that says neither for work with a page, or shows
-  nothing in its first two steps, is sent back once. After a step's turn hurairah opens it itself, exactly so
+  nothing in its first two steps, is sent back once. The user's own words go first: a page the request opens from disk
+  is not looked at through a server, whatever the plan says (a plan that starts one is sent back once). After a step's turn hurairah opens it itself, exactly so
   (`· step 2/5: opened index.html: ...`): a page that reports an error, a program that crashes, or a picture that is
   blank where something was to be seen or was seen before goes back to the step with the report, twice at most, and
   then the step did not end well. A picture that is right is given to the step once, to compare with what it was to

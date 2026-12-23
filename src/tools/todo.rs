@@ -265,6 +265,11 @@ pub fn open_note(items: &[Item], open: Option<&str>) -> Option<String> {
     Some(format!("not saved: {}none of its first two steps shows something. Give the list again with \"open\" next to \"items\" (the page's file or address, or the command that starts the program, exactly as the user will open it) and with \"shows\" on every step that changes what is seen (what must be seen then, in a few words, that a picture tells from an empty page: a shape and its colour and place; not one colour, not that there is no error). Make the first step the smallest version that opens and shows something, and let each next step add one piece to it. The application opens the result itself after each step.", what))
 }
 
+// the plan opens the result through a server, and the user's request opens the page from disk (asked for once)
+pub fn against_note(page: &str, said: &str) -> String {
+    format!("not saved: the list opens the result with `{}`, but the user's request speaks of no server: the user opens {} itself, from disk. Plan for that: give \"open\" as {}, and make the work run when it is opened so. A page opened from disk may not load module files (a script with type=\"module\" and src, import, an import map) nor fetch its own files; load plain scripts, in order. Where the files there now are written the other way, changing that is part of the first step.", said, page, page)
+}
+
 // what a step's turn is told of it: how the work is opened, and what must be seen when the step is done
 pub fn shows_note(open: &str, shows: &str, look: &str) -> String {
     let see = if shows.is_empty() { "This step was not planned to change what is seen; nothing may break.".to_string() } else { format!("What must be seen when this step is done: {}.", shows.trim_end_matches('.')) };

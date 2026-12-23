@@ -76,12 +76,39 @@ pub fn target(said: &str) -> Option<String> {
     let t = said.trim().trim_matches(['`', '"', '\'']).trim();
     let words: Vec<&str> = t.split_whitespace().map(|w| w.trim_matches(['`', '"', '\'', ',', '(', ')'])).collect();
     let first = words.first()?;
+    // "start the server, then http://localhost:8000/": the address is what is opened
+    if let Some(p) = words.iter().find(|w| is_page(w) && w.contains("://") && !w.starts_with("file://")) {
+        return Some(p.trim_end_matches('.').to_string());
+    }
     if let Some(p) = words.iter().find(|w| is_page(w)) {
         if is_page(first) || BROWSERS.contains(&first.to_lowercase().as_str()) || !has(first) && !Path::new(first).exists() {
             return Some(p.trim_end_matches('.').to_string());
         }
     }
     Some(t.lines().next()?.to_string())
+}
+
+// is it opened through a server on this machine?
+fn served(target: &str) -> bool {
+    ["localhost", "127.0.0.1", "0.0.0.0", "http.server"].iter().any(|s| target.contains(s))
+}
+
+// The page the user's own words name, when they speak of no server: (as written, do they say it is opened from disk?).
+// A real plan put a server in the place of the "straight from disk" of its request, and every look then went through it.
+pub fn from_disk(request: &str) -> Option<(String, bool)> {
+    let low = request.to_lowercase();
+    let server = low.split(|c: char| matches!(c, '.' | ',' | ';' | '\n') ).any(|s| (s.contains("server") || s.contains("سيرفر") || s.contains("خادم")) && !["no ", "not ", "without", "بدون", "بلا"].iter().any(|n| s.contains(n)));
+    if server || served(&low) {
+        return None;
+    }
+    let page = request.split_whitespace().map(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~'))).trim_end_matches('.')).find(|w| is_page(w) && !w.contains("://"))?;
+    let sure = ["from disk", "from the disk", "double click", "double-click", "file://", "directly in the browser", "directly in a browser", "من القرص", "دبل كليك", "نقرتين", "ضغطتين"].iter().any(|p| low.contains(p));
+    Some((page.to_string(), sure))
+}
+
+// the plan says it is opened in another way than the user does: a server for a page on the disk
+pub fn against(request: &str, target: &str) -> Option<String> {
+    from_disk(request).filter(|_| served(target)).map(|(p, _)| p)
 }
 
 fn quoted(s: &str) -> String {
@@ -199,6 +226,11 @@ mod tests {
         assert!(t.contains("still running after 1 and again after 1 more seconds") && t.contains("1 colours") && t.contains("NOTHING IS DRAWN") && t.contains("program: no window from me"), "{}", t);
         assert_eq!(o.status.code(), Some(1));
         assert!(d.join("a.png").is_file());
+        // the one who asked is gone before the report (hurairah was closed during a look): nothing is left running
+        sh(&format!("cd {} && LOOK_AGAIN=1 sh {}/include/look.sh a.png 1 sleep 47.{} | true", d.display(), env!("CARGO_MANIFEST_DIR"), std::process::id()));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let left = sh(&format!("pgrep -f '^sleep 47.{}'", std::process::id()));
+        assert!(left.stdout.is_empty(), "{:?}", left);
         // a hidden display that does not come up the first time is started once more; twice, and the report says why
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join("weston")).find(|p| p.is_file());
         if let Some(real) = real.filter(|_| has("weston-screenshooter")) {
@@ -226,11 +258,6 @@ mod tests {
         let _ = std::fs::remove_file(d.join("bin/weston"));
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::fs::write(d.join("log"), log(&d.display().to_string())).unwrap();
-        // the one who asked is gone before the report (hurairah was closed during a look): nothing is left running
-        sh(&format!("cd {} && LOOK_AGAIN=1 sh {}/include/look.sh a.png 1 sleep 47.{} | true", d.display(), env!("CARGO_MANIFEST_DIR"), std::process::id()));
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let left = sh(&format!("pgrep -f '^sleep 47.{}'", std::process::id()));
-        assert!(left.stdout.is_empty(), "{:?}", left);
         std::fs::write(d.join("bin/firefox"), format!("#!/bin/sh\ncat {}/log\nexec sleep 20\n", d.display())).unwrap();
         let o = sh(&format!("cd {0} && chmod +x bin/firefox && PATH={0}/bin:$PATH LOOK_AGAIN=1 sh {1}/include/look.sh a.png 1 p.html", d.display(), env!("CARGO_MANIFEST_DIR")));
         let t = String::from_utf8_lossy(&o.stdout).to_string();
@@ -254,9 +281,15 @@ mod tests {
 
     #[test]
     fn what_the_user_opens_is_read_from_the_plans_words() {
-        for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("Double-click index.html (a file:// URL), no server", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), (" ", "")] {
+        for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("Double-click index.html (a file:// URL), no server", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), ("python3 -m http.server, then http://localhost:8000/index.html", "http://localhost:8000/index.html"), (" ", "")] {
             assert_eq!(target(said).unwrap_or_default(), t, "{}", said);
         }
+        let disk = |r: &str| from_disk(r);
+        assert_eq!(disk("The page web/index.html is opened straight from disk (double click)."), Some(("web/index.html".into(), true)));
+        assert_eq!(disk("Fix index.html, with no server"), Some(("index.html".into(), false)));
+        assert_eq!((disk("Serve index.html from a small server"), disk("open http://localhost:80/index.html"), disk("a program")), (None, None, None));
+        assert_eq!(against("open index.html from disk", "http://localhost:8000/index.html"), Some("index.html".into()));
+        assert_eq!((against("open index.html from disk", "/p/index.html"), against("a server for index.html", "http://localhost:8000/")), (None, None));
         assert!(there("sh run.sh") && !there("nosuch.html") && there("https://example.com/"));
         if can() {
             assert!(command("a b.html", "/o.png").unwrap().ends_with(" '/o.png' 4 a b.html"));

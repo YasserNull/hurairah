@@ -1220,3 +1220,28 @@ fn a_blank_picture_before_a_later_step_draws_is_passed_on_and_told_to_it() {
     assert_eq!(out.matches("nothing is drawn: the whole picture is one colour").count(), 3, "{}", out);
     assert!(got.iter().any(|b| asked(b).starts_with("Your step, 2 of 2") && asked(b).contains("Nothing has been drawn there so far")), "{}", out);
 }
+
+#[test]
+fn a_page_the_user_opens_from_disk_is_never_looked_at_through_a_server() {
+    // a real plan said "start a server, then http://localhost:8000/index.html" for a request that opens the page from
+    // disk; the page could not load from there, and no look would have shown it
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let list = |open: &str, id: usize| sse(&[call(&format!("t{}", id), "todo", &format!(r#"{{"items": [{{"text": "the page, try {}", "shows": "a red disc"}}], "open": "{}"}}"#, id, open)), done("tool_calls")]);
+        match n {
+            1 => list("python3 -m http.server, then http://localhost:8000/page.html", 1),
+            // the same again: saved, and opened from disk all the same
+            2 => list("http://localhost:8000/page.html", 2),
+            4 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "drawn\n"}"#), done("tool_calls")]),
+            5 => sse(&[call("c1", "command", r#"{"cmd": "sh -c 'test -f page.html'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake page.html, opened from disk\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("the user opens page.html itself, from disk"), "{}", out);
+    assert!(out.contains("· opened after each step, as the user does: page.html"), "{}", out);
+    assert!(out.contains("Step 1/1 Completed") && out.ends_with("looks: page.html,"), "{}", out);
+}
