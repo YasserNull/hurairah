@@ -157,6 +157,17 @@ pub fn there(target: &str) -> bool {
     }
 }
 
+// a command that takes a look with the script
+pub fn takes_look(cmd: &str) -> bool {
+    path().map(|p| cmd.contains(&p)).unwrap_or(false)
+}
+
+// a command that ends with a look (its exit code is the look's)
+pub fn is_look(cmd: &str) -> bool {
+    let last = cmd.rsplit(['&', ';', '\n']).next().unwrap_or(cmd);
+    path().map(|p| last.contains(&p)).unwrap_or(false)
+}
+
 // did this command, with this report, open the target as the user does?
 pub fn same(cmd: &str, report: &str, target: &Option<String>) -> bool {
     let Some(t) = target else { return false };
@@ -295,6 +306,8 @@ mod tests {
         for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("Double-click index.html (a file:// URL), no server", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), ("python3 -m http.server, then http://localhost:8000/index.html", "http://localhost:8000/index.html"), (" ", "")] {
             assert_eq!(target(said).unwrap_or_default(), t, "{}", said);
         }
+        assert!(loads_modules("<script\n type='module' src=\"a.js\"></script>") && loads_modules("<script type=\"importmap\">{}</script>"));
+        assert!(!loads_modules("<!-- <script type=module src=a.js></script> --><script src=\"a.js\"></script><script type=\"module\">let a = 1</script>"));
         let disk = |r: &str| from_disk(r);
         assert_eq!(disk("The page web/index.html is opened straight from disk (double click)."), Some(("web/index.html".into(), true)));
         assert_eq!(disk("Fix index.html, with no server"), Some(("index.html".into(), false)));
@@ -306,8 +319,6 @@ mod tests {
             assert!(command("a b.html", "/o.png").unwrap().ends_with(" '/o.png' 4 a b.html"));
             assert!(command("p's.html", "/o.png").unwrap().ends_with(" 4 'p'\\''s.html'"));
             assert!(command("make && ./app", "/o.png").unwrap().ends_with(" 4 sh -c 'make && ./app'"));
-        assert!(loads_modules("<script\n type='module' src=\"a.js\"></script>") && loads_modules("<script type=\"importmap\">{}</script>"));
-        assert!(!loads_modules("<!-- <script type=module src=a.js></script> --><script src=\"a.js\"></script><script type=\"module\">let a = 1</script>"));
         }
     }
 

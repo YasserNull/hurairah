@@ -106,7 +106,8 @@ const LOOK: &str = r#"f=$3; echo "$f" >> "$(dirname "$0")/looks"
 [ -f "$f" ] || { echo "look: there is no program $f"; exit 1; }
 echo "the program was still running after $2 seconds"
 if grep -q drawn "$f"; then echo "picture: $1, 9x9, 700 colours"; else echo "picture: $1, 9x9, 1 colours"; echo "NOTHING IS DRAWN: the whole picture is one colour."; fi
-if grep -q broken "$f"; then echo "the page said:"; echo "error: broken is not defined"; else echo "the page said nothing: no error, no console line"; fi
+if grep -q broken "$f"; then echo "the page said:"; echo "error: broken is not defined"; elif grep -q waits "$f"; then echo "the page said:"; echo "error: there is no file /p/late.txt"; else echo "the page said nothing: no error, no console line"; fi
+grep -q drawn "$f"
 "#;
 
 // look: the looks after each step are taken with the stand-in (in the output's last line: what it opened)
@@ -1244,4 +1245,48 @@ fn a_page_the_user_opens_from_disk_is_never_looked_at_through_a_server() {
     assert!(got[1].contains("the user opens page.html itself, from disk"), "{}", out);
     assert!(out.contains("· opened after each step, as the user does: page.html"), "{}", out);
     assert!(out.contains("Step 1/1 Completed") && out.ends_with("looks: page.html,"), "{}", out);
+}
+
+#[test]
+fn a_steps_own_look_at_a_page_that_waits_for_a_later_file_is_no_failed_check() {
+    // a real step looked at the page as it was told to; the page was blank, for a file that the next step writes, and
+    // the look's exit code 1 failed the step three times
+    let (port, _got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the page", "shows": "a red disc"}, {"text": "the rest in late.txt"}], "open": "page.html"}"#), done("tool_calls")]),
+            3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "waits\n"}"#), done("tool_calls")]),
+            4 => {
+                let look = asked(body).split("with `").nth(1).unwrap().split('`').next().unwrap().to_string();
+                sse(&[call("c1", "command", &format!(r#"{{"cmd": {}}}"#, hurairah::json::Json::str(&look).dump())), done("tool_calls")])
+            }
+            6 => sse(&[call("c2", "command", r#"{"cmd": "sh -c 'echo drawn > page.html'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    assert!(out.contains("exit 1") && out.contains("Step 1/2 Completed") && out.contains("Step 2/2 Completed"), "{}", out);
+    // the step's own look was enough, the second one is hurairah's
+    assert!(out.ends_with("looks: page.html,page.html,"), "{}", out);
+}
+
+#[test]
+fn a_plan_that_leaves_module_files_in_a_page_opened_from_disk_is_sent_back() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("c0", "command", r#"{"cmd": "echo '<script type=module src=a.js></script>' > page.html"}"#), done("tool_calls")]),
+            2 => sse(&[call("t1", "todo", r#"{"items": [{"text": "a.js: the disc", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            3 => sse(&[call("t2", "todo", r#"{"items": [{"text": "a.js as a plain script, the disc", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission on\nfinish page.html, opened by double click\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(out.contains("todo · not saved: the page is opened from disk, and it loads module files"), "{}", out);
+    assert!(got[2].contains("Make the first step change that") && out.contains("· step 1/1: a.js as a plain script"), "{}", out);
 }

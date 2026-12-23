@@ -113,9 +113,24 @@ fn look_picture() -> String {
     crate::session::home().join("look.png").display().to_string()
 }
 
+// where a step puts the picture of its own looks: not in the project (one was left there, and could be committed)
+fn step_picture() -> String {
+    crate::session::home().join("step.png").display().to_string()
+}
+
 // how the user opens the result, from the to-do call
 fn open_said(call: &Call) -> Option<String> {
     call.json().and_then(|v| v.get("open").and_then(|o| o.as_str()).and_then(tools::look::target))
+}
+
+impl Drive {
+    // The step's last check was a look of its own, which exits 1 for a picture of one colour; judged by what the step
+    // was to show, that is no failure (a page that waits for a later step's file: a real step failed three times on it)
+    fn look_is_right(&mut self) {
+        if let Some(c) = self.check.as_mut().filter(|c| c.code == Some(1) && tools::look::is_look(&c.cmd)) {
+            c.code = Some(0);
+        }
+    }
 }
 
 // ---------- the / menu (pure, tested) ----------
@@ -5152,10 +5167,19 @@ impl Repl {
         if let Some(page) = said.as_deref().filter(|_| !self.disk_asked).and_then(|t| tools::look::against(request, t)) {
             return Some(todo::against_note(&page, said.as_deref().unwrap_or("")));
         }
+        if let Some(note) = self.modules_from_disk(items) {
+            return Some(note);
+        }
         if self.open_asked {
             return None;
         }
         todo::open_note(items, self.opened_as(said).or_else(|| self.look_at.clone()).as_deref())
+    }
+
+    // the page the request opens from disk is written with module files, and the plan leaves it so
+    fn modules_from_disk(&self, items: &[todo::Item]) -> Option<String> {
+        let (page, _) = tools::look::from_disk(self.request_line.as_deref()?).filter(|p| p.1 && !self.disk_asked)?;
+        std::fs::read_to_string(&page).ok().filter(|t| tools::look::loads_modules(t)).and_then(|_| todo::module_note(items, &page))
     }
 
     // How the result is opened: as the plan says, but the user's own word goes first (a page they open from disk is
@@ -5167,21 +5191,12 @@ impl Repl {
         }
     }
 
-        if let Some(note) = self.modules_from_disk(items) {
-            return Some(note);
-        }
     // Open the result after a step's turn, on a thread of its own (looked() goes on from what it shows). Err: nothing
     // to open, or no command may run: the step goes on.
     fn look_step(&mut self, dr: Drive, tx: &Sender<Ev>) -> Result<Step, Box<Drive>> {
         let shows = self.shows_of(&dr.text);
         let at = self.look_at.clone().filter(|_| self.sw.command.on() && (!self.asks() || self.commands_ok) && dr.n < todo::MAX_STEPS);
         let Some((at, cmd)) = at.and_then(|t| tools::look::command(&t, &look_picture()).map(|c| (t, c))) else { return Err(Box::new(dr)) };
-    // the page the request opens from disk is written with module files, and the plan leaves it so
-    fn modules_from_disk(&self, items: &[todo::Item]) -> Option<String> {
-        let (page, _) = tools::look::from_disk(self.request_line.as_deref()?).filter(|p| p.1 && !self.disk_asked)?;
-        std::fs::read_to_string(&page).ok().filter(|t| tools::look::loads_modules(t)).and_then(|_| todo::module_note(items, &page))
-    }
-
         // no file or server there yet is only wrong for a step that was to show something
         if shows.is_empty() && !tools::look::there(&at) {
             return Err(Box::new(dr));
@@ -5225,7 +5240,7 @@ impl Repl {
         }
         let (i, total) = (self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0), self.todo.len());
         let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
-        let cmd = tools::look::command(&at, "OUT.png").unwrap_or_default();
+        let cmd = tools::look::command(&at, &step_picture()).unwrap_or_default();
         let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         let dr = match seen {
@@ -5263,10 +5278,14 @@ impl Repl {
                 say(self, false, if drawn { "it shows something and reports no error" } else { "no error, nothing drawn yet" });
                 if drawn && tools::look::visible(&shows) && !dr.compared && dr.n < todo::MAX_STEPS {
                     let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, None, report, &cmd);
+                    let mut dr = dr;
+                    dr.look_is_right();
                     self.drive = Some(Drive { n: dr.n + 1, looked: true, compared: true, ..dr });
                     return self.submit_now(&prompt, tx);
                 }
-                Drive { looked: true, ..dr }
+                let mut dr = Drive { looked: true, ..dr };
+                dr.look_is_right();
+                dr
             }
         };
         self.drive = Some(dr);
@@ -5307,7 +5326,7 @@ impl Repl {
     // the step's own look counts when it opened the result as the user does (not a server's address of the same page) and
     // it was right: hurairah does not take it again
     fn own_look(&mut self, cmd: &str, text: &str) {
-        let Some(at) = self.look_at.clone().filter(|_| cmd.contains("look") && tools::look::same(cmd, text, &self.look_at)) else { return };
+        let Some(at) = self.look_at.clone().filter(|_| tools::look::takes_look(cmd) && tools::look::same(cmd, text, &self.look_at)) else { return };
         let Some(step) = self.drive.as_ref().map(|d| d.text.clone()) else { return };
         let seen = tools::look::judge(text, tools::look::visible(&self.shows_of(&step)), self.drew, &todo::later_files(&self.todo, &step), &self.look_known);
         crate::debuglog::log("own look", vec![("at", Json::str(&at)), ("seen", Json::str(&format!("{:?}", seen)))]);
@@ -5316,6 +5335,7 @@ impl Repl {
             if let Some(d) = self.drive.as_mut() {
                 d.looked = true;
                 d.compared = true;
+                d.look_is_right();
             }
         }
     }
@@ -5441,7 +5461,7 @@ impl Repl {
         let later = todo::later_files(&self.todo, &item.text);
         let later = if later.is_empty() || fix.is_some() { String::new() } else { format!("\nFiles that later steps create (leave them to those steps; read them only if they exist): {}.", later.join(", ")) };
         // how the result is opened, and what this step must show there
-        let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, "OUT.png").map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
+        let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, &step_picture()).map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
         let seen = if self.still_blank && !seen.is_empty() { format!("{}\nNothing has been drawn there so far, though an earlier step was to show something: find out why first (log the values the picture depends on), its fault may be in that step's code.", seen) } else { seen };
         // (a source still being fetched is not waited for)
         let seen = seen + &self.libs.try_lock().map(|l| l.sources()).unwrap_or_default();
@@ -6106,6 +6126,8 @@ impl Repl {
                         if large.is_some() {
                             self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
                             self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
+                        } else if modules {
+                            self.tool_line("todo · not saved: the page is opened from disk, and it loads module files, which a browser refuses there");
                         } else if against {
                             self.tool_line("todo · not saved: it opens the result through a server, and the user opens it from disk");
                         } else {
@@ -6126,8 +6148,6 @@ impl Repl {
                             // no code written yet in this request: what the plan marks done (its research) has nothing to check
                             // only for a new plan: on the list there is, a step is done only in its own turn (a
                             // real run's next request marked a stopped step done with no check)
-                        } else if modules {
-                            self.tool_line("todo · not saved: the page is opened from disk, and it loads module files, which a browser refuses there");
                             let no_code = self.written.is_empty() && self.touched.is_empty() && todo::new_plan(&self.todo, &items);
                             // every step of this request's list is done: a line added as done says what was just done
                             // (a check, a look), and is no step to open again (a real run gave "verified by ..." to
@@ -6881,7 +6901,6 @@ impl Repl {
                 d.looked &= !wrote;
                 d.changed = true;
             }
-            self.own_look(&cmd, text);
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
                 if strong || !d.firm {
                     d.check = Some(crate::fission::check_of(&cmd, text));
@@ -6889,6 +6908,7 @@ impl Repl {
                     d.firm = strong && (d.wrote || again);
                 }
             }
+            self.own_look(&cmd, text);
         }
         if let (true, "command", Some(b)) = (self.testing, call.name.as_str(), tools::look::blank(text)) {
             self.blank = b;
