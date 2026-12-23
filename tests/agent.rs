@@ -1194,3 +1194,29 @@ fn one_call_left_in_the_thinking_does_not_turn_native_calls_off() {
     let got = got.lock().unwrap();
     assert!(got[2].contains(r#""tools":[{"#) && got[3].contains(r#""tools":[{"#), "{}", got[2]);
 }
+
+// a chat whose calls are text (the server reads none): empty calls are dropped there too, and the second time
+// the model is told in a message of its own, which the chat does not keep
+#[test]
+fn empty_calls_in_a_text_chat_are_asked_for_again_with_a_reminder() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let empty = "<tool_call>\n<function=command>\n</function>\n</tool_call>";
+        match n {
+            1 => sse(&[content("<tool_call>\n<function=command>\n<parameter=cmd>\necho first\n</parameter>\n</function>\n</tool_call>"), done("stop")]),
+            2 | 3 => sse(&[content(empty), done("stop")]),
+            4 => sse(&[content("CALL command {\"cmd\": \"echo second\"}\n"), done("stop")]),
+            _ => sse(&[content("Both ran."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/experts off\nrun two commands\n");
+    assert!(out.contains("writes them as text from now on"), "{}", out);
+    assert!(out.contains("Ran echo first") && out.contains("Ran echo second") && out.contains("Both ran."), "{}", out);
+    assert!(!out.contains("calls in a row repeated"), "{}", out);
+    let got = got.lock().unwrap();
+    let note = "Your last call of the command tool came without its arguments";
+    assert!(got[2].contains(note) && got[3].contains(note) && got[3].contains("CALL command {\\\"cmd\\\": ...}"), "{}", got[3]);
+    assert!(!got[4].contains(note), "{}", got[4]);
+}

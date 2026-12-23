@@ -1068,6 +1068,8 @@ pub struct Repl {
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     as_text: bool,            // the next request asks for its calls as text: the last answer's calls came without their arguments
+    bare_run: usize,          // how many answers in a row were only such calls
+    bare_tool: String,        // the tool the last of them called
     native_ok: bool,          // the server read a call of this model on its own: one it left in the text is a slip
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
@@ -1637,6 +1639,8 @@ impl Repl {
             text_code_asked: false,
             part: None,
             as_text: false,
+            bare_run: 0,
+            bare_tool: String::new(),
             native_ok: false,
             empty_calls: 0,
             spy_calls: 0,
@@ -1724,6 +1728,7 @@ impl Repl {
         self.repeat_run = 0;
         self.stuck = false;
         self.as_text = false;
+        self.bare_run = 0;
         self.empty_calls = 0;
         self.spy_calls = 0;
         *self.spy.lock().unwrap() = learn::spy::Spy::default();
@@ -2701,6 +2706,7 @@ impl Repl {
         self.repeat_run = 0;
         self.stuck = false;
         self.as_text = false;
+        self.bare_run = 0;
         self.empty_calls = 0;
         self.spy_calls = 0;
         // a step of /steps keeps what the request allowed
@@ -3910,14 +3916,20 @@ impl Repl {
         let (note, worker_defs) = self.chat_parts();
         let full = self.cut_old();
         // the last answer's calls came without their arguments: this one request takes them as CALL lines
-        let as_text = std::mem::take(&mut self.as_text) && self.mode == Mode::Native && self.turn_calls < self.sw.calls && !self.plan_closing();
+        let as_text = std::mem::take(&mut self.as_text) && self.turn_calls < self.sw.calls && !self.plan_closing();
         let mode = if as_text { Mode::Text } else { self.mode };
         let note = match (as_text, worker_defs.is_some()) {
             (false, _) => note,
             (true, true) => tools::system_note_for(&crate::fission::worker_switches(&self.sw), mode, &crate::fission::HIDDEN_TOOLS),
             (true, false) => self.system_text(mode),
         };
+        // asked for as text already and still without them: said in a message of its own, which this request alone has
+        // (a note at the end of the last result did not change what the model wrote)
+        let remind = as_text && (self.bare_run > 1 || self.mode == Mode::Text);
         let mut messages = tools::wire(&self.messages, &note, mode, full);
+        if remind {
+            messages.push(msg("user", &tools::bare_note(&self.bare_tool)));
+        }
         if self.turn_calls >= self.sw.calls {
             // at the end of the last message, not in the system prompt, so the cached prefix stays the same
             tools::tail_note(&mut messages, &tools::limit_note(self.sw.calls));
@@ -4683,14 +4695,16 @@ impl Repl {
                 self.backs = 0;
                 // Calls without any of their arguments run nothing, and one kept in the chat is copied by the next
                 // answer until the repeats end the turn (a real run: 51 of 226 calls, nine turns ended). Such an
-                // answer is dropped and asked for once more, with the calls as text, which this program reads itself
+                // answer is dropped and asked for again (BARE_ASKS times), with the calls as text, which this program reads itself
                 let mut calls = calls;
-                let bare = calls.iter().filter(|c| tools::bare(&c.name, &c.args)).count();
-                if bare > 0 && self.mode == Mode::Native && !a.as_text {
+                let dropped: Vec<String> = calls.iter().filter(|c| tools::bare(&c.name, &c.args)).map(|c| c.name.clone()).collect();
+                self.bare_run = if dropped.len() == calls.len() { self.bare_run + 1 } else { 0 };
+                if !dropped.is_empty() && self.bare_run <= BARE_ASKS {
                     calls.retain(|c| !tools::bare(&c.name, &c.args));
-                    crate::debuglog::log("bare calls", vec![("dropped", Json::Num(bare as f64)), ("left", Json::Num(calls.len() as f64))]);
+                    crate::debuglog::log("bare calls", vec![("dropped", Json::Num(dropped.len() as f64)), ("left", Json::Num(calls.len() as f64)), ("in_text", Json::Bool(a.text_calls))]);
                     if calls.is_empty() {
                         out(&format!("{}· the tool call came without its arguments: dropped, asked again with the call as text{}\n", dim, r));
+                        self.bare_tool = dropped.into_iter().next().unwrap_or_default();
                         self.as_text = true;
                         return self.request(tx);
                     }
@@ -6495,6 +6509,9 @@ struct Cut {
     why: String,
     live: Option<(Box<Answer>, Result<(), StreamError>)>,
 }
+
+// how many answers in a row that are only calls without arguments are dropped and asked for again
+const BARE_ASKS: usize = 2;
 
 // waiting for the server to answer again (/health), on its own thread; Ctrl+C stops
 struct Waiting {

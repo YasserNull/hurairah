@@ -726,6 +726,12 @@ pub fn bare(name: &str, args: &str) -> bool {
     empty && NAMES.contains(&name) && spec(name).1.iter().any(|(_, t, _)| !t.ends_with('?'))
 }
 
+// what the model reads when it wrote such a call again after it was asked for the call as text
+pub fn bare_note(name: &str) -> String {
+    let args: Vec<String> = spec(name).1.iter().filter(|(_, t, _)| !t.ends_with('?')).map(|(a, _, _)| format!("\"{}\": ...", a)).collect();
+    format!("(Your last call of the {} tool came without its arguments, so nothing was run. Write it again as one line, with them: CALL {} {{{}}})", name, name, args.join(", "))
+}
+
 // The messages without the answers that were only such calls, and without their results: a model that sees one
 // in its chat writes the next one the same way.
 fn without_bare(messages: &[Json]) -> Vec<Json> {
