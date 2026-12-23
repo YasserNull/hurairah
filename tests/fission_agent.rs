@@ -1194,3 +1194,29 @@ fn a_check_that_was_cut_off_runs_once_more_and_a_passed_test_is_not_followed_by_
     assert!(out.contains("· passed over, their own check never passed: the first (the last test says the work works)"), "{}", out);
     assert!(!out.contains("· not completed, passed over"), "{}", out);
 }
+
+#[test]
+fn a_blank_picture_before_a_later_step_draws_is_passed_on_and_told_to_it() {
+    // a real plan named too early what is seen: the first step may stay blank after its turns to fix it, the last not
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 || n > 60 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        let tool = msgs(body).last().and_then(|m| m.get("role").and_then(|r| r.as_str()).map(|r| r == "tool")).unwrap_or(false);
+        let word = if body.contains("Your step, 2 of 2") { "drawn" } else { "empty" };
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the frame", "shows": "a grey frame"}, {"text": "the disc", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            _ if body.contains("working as a worker on one step") && !tool => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'echo {} {} >> page.html'"}}"#, word, n)), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(out.contains("Step 1/2 Completed") && out.contains("Step 2/2 Completed"), "{}", out);
+    assert_eq!(out.matches("nothing is drawn: the whole picture is one colour").count(), 3, "{}", out);
+    assert!(got.iter().any(|b| asked(b).starts_with("Your step, 2 of 2") && asked(b).contains("Nothing has been drawn there so far")), "{}", out);
+}

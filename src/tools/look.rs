@@ -67,7 +67,7 @@ pub fn note_for(path: &str) -> String {
 const BROWSERS: &[&str] = &["firefox", "firefox-esr", "chromium", "chromium-browser", "google-chrome", "xdg-open", "open", "browser", "browser:", "open:"];
 
 fn is_page(w: &str) -> bool {
-    w.contains("://") || [".html", ".htm", ".xhtml", ".svg"].iter().any(|e| w.to_lowercase().ends_with(e))
+    w.contains("://") && !w.ends_with("://") || [".html", ".htm", ".xhtml", ".svg"].iter().any(|e| w.to_lowercase().ends_with(e))
 }
 
 // what the plan says the user opens, as the script takes it: a page's file or address alone (a plan writes "open
@@ -132,6 +132,13 @@ pub fn same(cmd: &str, report: &str, target: &Option<String>) -> bool {
     report.contains("\nthe page said") && cmd.split_whitespace().map(|w| w.trim_matches(['"', '\''])).any(|w| w.trim_start_matches("./") == &end[1..] || !w.starts_with("http") && w.ends_with(&end))
 }
 
+// Does this say something a picture can tell from an empty page? A plan writes "loads with no error" or "the window in
+// one colour" too: a step that shows only that is not failed for a picture of one colour.
+pub fn visible(shows: &str) -> bool {
+    const NOT: &[&str] = &["error", "loads", "opens", "console", "one colo", "single colo", "solid colo", "blank", "empty", "nothing", "still draws", "still works", "unchanged", "no change", "same as before"];
+    shows.to_lowercase().split([',', ';', '.', ':']).any(|c| !c.trim().is_empty() && !NOT.iter().any(|n| c.contains(n)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seen {
     Fine(bool),                // it opens without an error; is something drawn?
@@ -152,8 +159,11 @@ pub fn judge(report: &str, shows: bool, drew: bool, later: &[String], known: &[S
     };
     let said = report.split("\nthe page said:\n").nth(1).unwrap_or("");
     let errors: Vec<String> = said.lines().filter(|l| l.starts_with("error: ") && !known.iter().any(|k| k == l) && (blank || !l.contains("had not loaded when"))).map(|l| l.to_string()).collect();
-    let waits = errors.iter().any(|e| later.iter().any(|f| e.contains(f.as_str())));
-    if !errors.is_empty() && (shows || !waits) {
+    // it waits for a file that a later step makes (and this one may not): what is missing or broken now says nothing
+    if errors.iter().any(|e| later.iter().any(|f| e.contains(f.as_str()))) {
+        return Seen::Fine(!blank);
+    }
+    if !errors.is_empty() {
         let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
         return Seen::Bad(format!("{}{}", errors[0].trim_start_matches("error: "), more), errors);
     }
@@ -239,7 +249,7 @@ mod tests {
 
     #[test]
     fn what_the_user_opens_is_read_from_the_plans_words() {
-        for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), (" ", "")] {
+        for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("Double-click index.html (a file:// URL), no server", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), (" ", "")] {
             assert_eq!(target(said).unwrap_or_default(), t, "{}", said);
         }
         assert!(there("sh run.sh") && !there("nosuch.html") && there("https://example.com/"));
@@ -263,8 +273,12 @@ mod tests {
         let e = "error: there is no file /p/js/late.js\nerror: f is not defined";
         assert!(bad(judge(&r(9, e), false, true, &[], &[])).ends_with("late.js (and 1 more)"));
         assert_eq!(judge(&r(1, e), false, false, &["js/late.js".into()], &[]), Seen::Fine(false));
+        assert_eq!(judge(&r(1, e), true, false, &["js/late.js".into()], &[]), Seen::Fine(false));
         assert_eq!(judge(&r(9, "error: f is not defined"), false, true, &[], &["error: f is not defined".into()]), Seen::Fine(true));
         assert_eq!(judge(&r(9, "error: http://x/a.js had not loaded when the picture was taken"), true, true, &[], &[]), Seen::Fine(true));
+        for (shows, v) in [("a red disc in the middle", true), ("page loads, no module/CORS error", false), ("the canvas fills the window with one colour", false), ("no error, a grid of lines", true), ("", false)] {
+            assert_eq!(visible(shows), v, "{}", shows);
+        }
         // the step's own look counts when it opened the same thing, not a server's address of it
         let t = Some("index.html".to_string());
         assert!(same("sh /h/look.sh a.png 4 index.html", &r(9, ""), &t) && same("sh /h/look.sh a.png 4 '/p/index.html'", &r(9, ""), &t));

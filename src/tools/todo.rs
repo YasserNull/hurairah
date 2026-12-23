@@ -258,11 +258,11 @@ pub fn plan_check(items: &[Item], rejected_open: Option<usize>) -> Option<String
 pub fn open_note(items: &[Item], open: Option<&str>) -> Option<String> {
     let steps: Vec<&Item> = items.iter().filter(|i| !i.done).collect();
     let page = steps.iter().any(|i| named_files(i).iter().any(|f| f.ends_with(".html") || f.ends_with(".htm")));
-    if steps.is_empty() || open.is_none() && !page || open.is_some() && steps.iter().take(2).any(|i| !i.shows.is_empty()) {
+    if steps.is_empty() || open.is_none() && !page || open.is_some() && steps.iter().take(2).any(|i| crate::tools::look::visible(&i.shows)) {
         return None;
     }
     let what = if open.is_none() { "it does not say how the user opens the result, and " } else { "" };
-    Some(format!("not saved: {}none of its first two steps says what it shows. Give the list again with \"open\" next to \"items\" (the page's file or address, or the command that starts the program, exactly as the user will open it) and with \"shows\" on every step that changes what is seen (what must be seen then, in a few words). Make the first step the smallest version that opens and shows something, and let each next step add one piece to it. The application opens the result itself after each step.", what))
+    Some(format!("not saved: {}none of its first two steps shows something. Give the list again with \"open\" next to \"items\" (the page's file or address, or the command that starts the program, exactly as the user will open it) and with \"shows\" on every step that changes what is seen (what must be seen then, in a few words, that a picture tells from an empty page: a shape and its colour and place; not one colour, not that there is no error). Make the first step the smallest version that opens and shows something, and let each next step add one piece to it. The application opens the result itself after each step.", what))
 }
 
 // what a step's turn is told of it: how the work is opened, and what must be seen when the step is done

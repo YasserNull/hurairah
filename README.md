@@ -137,7 +137,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   blank where something was to be seen or was seen before goes back to the step with the report, twice at most, and
   then the step did not end well. A picture that is right is given to the step once, to compare with what it was to
   show. A look the step took itself in the same way since its last change counts. A page that only waits for a later
-  step's file is not failed. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
+  step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour). While
+  nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
@@ -315,8 +316,8 @@ then the call is drawn the same way.
   project names itself (script addresses in its files, fetched once into `~/.hurairah/libs` with `/search` on;
   `node_modules`; python modules; crates; system headers), and the definitions go back with the result. A call with more
   arguments than the function takes is said first, with what was probably meant.
-- `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
   Each step is told where these sources are on the disk, so it does not search a minified copy.
+- `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
   the file exactly once; 0 or several matches is an error that says how many and at which lines) or `start`,
   `end` and `new` (those lines, from 1, become the new lines; `end` = `start` - 1 puts lines in, an empty `new`
   takes them out). The model gets back a short diff and the new lines around the change with their numbers

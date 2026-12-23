@@ -1113,6 +1113,7 @@ pub struct Repl {
     look_at: Option<String>, // how the user opens the result, from the plan (tools::look::target)
     open_asked: bool,        // a plan was sent back once for saying nothing of it
     drew: bool,              // a look showed something drawn, in this request
+    still_blank: bool,       // a step passed though its picture stayed blank: the steps after are told
     look_errors: Vec<String>, // what the last look that failed a step complained of
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
@@ -1725,6 +1726,7 @@ impl Repl {
             look_at: None,
             open_asked: false,
             drew: false,
+            still_blank: false,
             look_errors: vec![],
             look_known: vec![],
             split_rejected: None,
@@ -2804,6 +2806,7 @@ impl Repl {
         self.look_at = None;
         self.open_asked = false;
         self.drew = false;
+        self.still_blank = false;
         self.look_errors.clear();
         self.look_known.clear();
         self.split_rejected = None;
@@ -5194,7 +5197,7 @@ impl Repl {
         let (i, total) = (self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0), self.todo.len());
         let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
         let cmd = tools::look::command(&at, "OUT.png").unwrap_or_default();
-        let seen = tools::look::judge(report, !shows.is_empty(), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
+        let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         let dr = match seen {
             Seen::Bad(why, errors) => {
@@ -5204,6 +5207,14 @@ impl Repl {
                     let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, Some(&why), report, &cmd);
                     self.drive = Some(Drive { n: dr.n + 1, look_fixes: dr.look_fixes + 1, compared: true, cut: false, looped: false, resumed: false, repeated: None, ..dr });
                     return self.submit_now(&prompt, tx);
+                }
+                // nothing was ever drawn yet and steps that show more are still to come: the picture may need them (a plan
+                // can name too early what is seen). They are told, and the last of them does not pass blank
+                let more = self.todo.iter().filter(|t| !t.done && t.text != dr.text).any(|t| tools::look::visible(&t.shows));
+                if self.look_errors.is_empty() && !self.drew && more {
+                    self.still_blank = true;
+                    self.drive = Some(Drive { looked: true, ..dr });
+                    return self.after_answer(tx);
                 }
                 // still so after its turns: the step did not end well, whatever its own check said
                 self.part = None;
@@ -5219,8 +5230,9 @@ impl Repl {
             }
             Seen::Fine(drawn) => {
                 self.drew |= drawn;
+                self.still_blank &= !drawn;
                 say(self, false, if drawn { "it shows something and reports no error" } else { "no error, nothing drawn yet" });
-                if !shows.is_empty() && !dr.compared && dr.n < todo::MAX_STEPS {
+                if drawn && tools::look::visible(&shows) && !dr.compared && dr.n < todo::MAX_STEPS {
                     let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, None, report, &cmd);
                     self.drive = Some(Drive { n: dr.n + 1, looked: true, compared: true, ..dr });
                     return self.submit_now(&prompt, tx);
@@ -5268,7 +5280,7 @@ impl Repl {
     fn own_look(&mut self, cmd: &str, text: &str) {
         let Some(at) = self.look_at.clone().filter(|_| cmd.contains("look") && tools::look::same(cmd, text, &self.look_at)) else { return };
         let Some(step) = self.drive.as_ref().map(|d| d.text.clone()) else { return };
-        let seen = tools::look::judge(text, !self.shows_of(&step).is_empty(), self.drew, &todo::later_files(&self.todo, &step), &self.look_known);
+        let seen = tools::look::judge(text, tools::look::visible(&self.shows_of(&step)), self.drew, &todo::later_files(&self.todo, &step), &self.look_known);
         crate::debuglog::log("own look", vec![("at", Json::str(&at)), ("seen", Json::str(&format!("{:?}", seen)))]);
         if let tools::look::Seen::Fine(drawn) = seen {
             self.drew |= drawn;
@@ -5401,6 +5413,9 @@ impl Repl {
         let later = if later.is_empty() || fix.is_some() { String::new() } else { format!("\nFiles that later steps create (leave them to those steps; read them only if they exist): {}.", later.join(", ")) };
         // how the result is opened, and what this step must show there
         let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, "OUT.png").map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
+        let seen = if self.still_blank && !seen.is_empty() { format!("{}\nNothing has been drawn there so far, though an earlier step was to show something: find out why first (log the values the picture depends on), its fault may be in that step's code.", seen) } else { seen };
+        // (a source still being fetched is not waited for)
+        let seen = seen + &self.libs.try_lock().map(|l| l.sources()).unwrap_or_default();
         if !self.fission_on() {
             let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text) + &later + &seen);
             return self.submit_now(&prompt, tx);
@@ -6105,6 +6120,7 @@ impl Repl {
                         self.todo = items;
                         self.todo_new = true;
                         self.listed = true;
+                        self.fetch_libs();
                         if let Some(t) = open_said(&call).filter(|t| self.look_at.as_ref() != Some(t) && self.sw.steps && tools::look::can()) {
                             out(&format!("{}· opened after each step, as the user does: {}{}\n", self.c(DIM), cut(&t, 120), self.c(RESET)));
                             self.look_at = Some(t);
@@ -6120,7 +6136,6 @@ impl Repl {
                     }
                     Err(e) => {
                         self.tool_line(&format!("todo · {}", e));
-                        self.fetch_libs();
                         self.add_result(&call, &e);
                     }
                 },
@@ -6621,21 +6636,6 @@ impl Repl {
         None
     }
 
-    // What a write or an edit gives back. The calls in the new text are first looked up in the source of the libraries
-    // the project names (tools::libs), on a thread of its own; with nothing to look up the result is given at once.
-    fn written_result(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Option<Step> {
-        let new = call.arg(if call.name == "write" { "content" } else { "new" }).unwrap_or_default();
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let path = call.arg("path").and_then(|p| tools::edit::resolve(&cwd, p.trim()).ok());
-        let place = self.project_root().zip(path).and_then(|(r, p)| p.strip_prefix(&r).ok().map(|x| x.to_string_lossy().to_string()).map(|x| (r.clone(), x)));
-        let Some((root, rel)) = place.filter(|(_, rel)| !tools::libs::family(rel).is_empty() && !new.trim().is_empty()) else {
-            self.tool_line(line);
-            self.add_result(call, text);
-            return None;
-        };
-        let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
-        // the index is from the request's start: what was written since is added
-        for p in self.written.iter().chain(self.touched.keys()).filter_map(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).chain([rel.clone()]) {
     // the sources of the libraries the project names are read while the plan is finished, for the steps
     fn fetch_libs(&self) {
         let Some(root) = self.project_root() else { return };
@@ -6651,6 +6651,21 @@ impl Repl {
         });
     }
 
+    // What a write or an edit gives back. The calls in the new text are first looked up in the source of the libraries
+    // the project names (tools::libs), on a thread of its own; with nothing to look up the result is given at once.
+    fn written_result(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Option<Step> {
+        let new = call.arg(if call.name == "write" { "content" } else { "new" }).unwrap_or_default();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let path = call.arg("path").and_then(|p| tools::edit::resolve(&cwd, p.trim()).ok());
+        let place = self.project_root().zip(path).and_then(|(r, p)| p.strip_prefix(&r).ok().map(|x| x.to_string_lossy().to_string()).map(|x| (r.clone(), x)));
+        let Some((root, rel)) = place.filter(|(_, rel)| !tools::libs::family(rel).is_empty() && !new.trim().is_empty()) else {
+            self.tool_line(line);
+            self.add_result(call, text);
+            return None;
+        };
+        let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
+        // the index is from the request's start: what was written since is added
+        for p in self.written.iter().chain(self.touched.keys()).filter_map(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).chain([rel.clone()]) {
             if !files.contains(&p) {
                 files.push(p);
             }
