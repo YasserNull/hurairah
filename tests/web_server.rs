@@ -2,7 +2,7 @@
 // HTTP (raw sockets) and over HTTPS (curl, where installed). The hub is one per process, so the tests take
 // turns.
 use hurairah::json::Json;
-use hurairah::web::auth::Auth;
+use hurairah::web::auth::{Auth, Door};
 use hurairah::web::hub::{self, Input};
 use hurairah::web::server::{start, Config};
 use std::io::{Read, Write};
@@ -185,6 +185,24 @@ fn https_server_with_curl() {
     // http:// on the HTTPS port is sent to https://
     let r = req(port, &format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", port));
     assert!(r.starts_with("HTTP/1.1 301") && r.contains(&format!("Location: https://127.0.0.1:{}/x", port)), "{}", r);
+    run.stop();
+    hub::reset();
+}
+
+#[test]
+fn with_no_password_only_this_computers_names_are_answered() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    hub::reset();
+    let auth = Arc::new(Mutex::new(Auth::with_door(&Door::Open).unwrap()));
+    let run = start(Config { bind: IpAddr::from([127, 0, 0, 1]), port: 0, identity: None, ca: None, auth }).unwrap();
+    let get = |host: &str| req(run.addr.port(), &format!("GET /state HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", host));
+    for ok in ["127.0.0.1:8765", "192.168.1.20:8765", "localhost:8765", "[::1]:8765", "laptop:8765", "laptop.local"] {
+        assert!(get(ok).starts_with("HTTP/1.1 200"), "{}", ok);
+    }
+    for bad in ["evil.example:8765", "evil.example.", "127.0.0.1.evil.example"] {
+        assert!(get(bad).starts_with("HTTP/1.1 421"), "{}", bad);
+    }
+    assert!(req(run.addr.port(), "GET /state HTTP/1.1\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 421"));
     run.stop();
     hub::reset();
 }

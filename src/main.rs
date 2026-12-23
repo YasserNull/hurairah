@@ -15,7 +15,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let web = a.web.map(|port| hurairah::repl::WebPlan { port, plain: a.web_plain });
+    let web = a.web.map(|port| hurairah::repl::WebPlan { port, plain: a.web_plain, door: a.web_door.clone() });
     let ep = Endpoint { ip: a.ip, port: a.port, key: a.key };
     let (searx, time) = (a.searx, a.time);
 

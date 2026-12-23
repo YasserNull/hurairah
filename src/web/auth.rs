@@ -1,6 +1,8 @@
-// Who may open the page: a 6-digit PIN, new each run and shown only in the terminal; typed once in a browser,
+// Who may open the page (Door): with the password given with --password, anyone with --no-password, or, by default,
+// with a 6-digit PIN, new each run and shown only in the terminal; typed once in a browser,
 // it gives that browser a long random token in a cookie. Five wrong PINs lock the door for a minute, and each
-// lock after that lasts twice as long, so the million PINs cannot be tried in any useful time.
+// lock after that lasts twice as long, so the million PINs cannot be tried in any useful time. A password has the
+// same lock.
 
 use super::crypto::rand;
 use super::crypto::sha256::same;
@@ -10,8 +12,17 @@ pub const TRIES: u32 = 5;
 const LOCK: Duration = Duration::from_secs(60);
 const MAX_TOKENS: usize = 32;
 
+// how the page opens
+#[derive(Debug, Clone, PartialEq)]
+pub enum Door {
+    Pin,
+    Password(String),
+    Open,
+}
+
 pub struct Auth {
-    pin: String,
+    door: Door,
+    pin: String, // the PIN, or the password
     tokens: Vec<String>, // newest last
     fails: u32,          // wrong PINs since the last lock (or the last right one)
     locks: u32,          // locks so far
@@ -40,8 +51,29 @@ impl Auth {
         Ok(Auth::with_pin(&new_pin()?))
     }
 
+    pub fn with_door(door: &Door) -> std::io::Result<Auth> {
+        Ok(match door {
+            Door::Pin => Auth::new()?,
+            Door::Password(p) => Auth { door: door.clone(), ..Auth::with_pin(p.trim()) },
+            Door::Open => Auth { door: Door::Open, ..Auth::with_pin("") },
+        })
+    }
+
+    pub fn open(&self) -> bool {
+        self.door == Door::Open
+    }
+
+    // what the page asks for
+    pub fn kind(&self) -> &'static str {
+        match self.door {
+            Door::Pin => "pin",
+            Door::Password(_) => "password",
+            Door::Open => "open",
+        }
+    }
+
     pub fn with_pin(pin: &str) -> Auth {
-        Auth { pin: pin.to_string(), tokens: Vec::new(), fails: 0, locks: 0, until: None }
+        Auth { door: Door::Pin, pin: pin.to_string(), tokens: Vec::new(), fails: 0, locks: 0, until: None }
     }
 
     pub fn pin(&self) -> &str {
@@ -55,7 +87,8 @@ impl Auth {
             }
             self.until = None;
         }
-        let pin: String = pin.chars().filter(|c| c.is_ascii_digit()).collect();
+        // spaces typed into a PIN are left out; a password is taken as it is, but for spaces around it
+        let pin: String = if self.door == Door::Pin { pin.chars().filter(|c| c.is_ascii_digit()).collect() } else { pin.trim().to_string() };
         if !same(pin.as_bytes(), self.pin.as_bytes()) {
             self.fails += 1;
             if self.fails >= TRIES {
@@ -77,6 +110,9 @@ impl Auth {
     }
 
     pub fn check(&self, token: &str) -> bool {
+        if self.open() {
+            return true;
+        }
         let mut ok = false;
         for t in &self.tokens {
             ok |= same(t.as_bytes(), token.as_bytes());

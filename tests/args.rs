@@ -1,3 +1,4 @@
+use hurairah::web::auth::Door;
 use hurairah::args::{parse, Args, Parsed};
 
 fn p(v: &[&str]) -> Result<Parsed, String> {
@@ -6,14 +7,14 @@ fn p(v: &[&str]) -> Result<Parsed, String> {
 
 #[test]
 fn defaults() {
-    let want = Args { ip: "127.0.0.1".into(), port: 8080, model: None, key: None, searx: None, time: None, web: None, web_plain: false };
+    let want = Args { ip: "127.0.0.1".into(), port: 8080, model: None, key: None, searx: None, time: None, web: None, web_plain: false, web_door: Door::Pin };
     assert_eq!(p(&[]), Ok(Parsed::Run(want)));
 }
 
 #[test]
 fn all_flags_both_forms() {
     let got = p(&["--ip", "192.168.1.5", "--port=9000", "--model", "qwen4", "--key=abc"]).unwrap();
-    let want = Args { ip: "192.168.1.5".into(), port: 9000, model: Some("qwen4".into()), key: Some("abc".into()), searx: None, time: None, web: None, web_plain: false };
+    let want = Args { ip: "192.168.1.5".into(), port: 9000, model: Some("qwen4".into()), key: Some("abc".into()), searx: None, time: None, web: None, web_plain: false, web_door: Door::Pin };
     assert_eq!(got, Parsed::Run(want));
 }
 
@@ -35,7 +36,7 @@ fn help() {
 #[test]
 fn research_flags() {
     let got = p(&["--searx", "http://127.0.0.1:8888", "--time=90"]).unwrap();
-    let want = Args { ip: "127.0.0.1".into(), port: 8080, model: None, key: None, searx: Some("http://127.0.0.1:8888".into()), time: Some(90), web: None, web_plain: false };
+    let want = Args { ip: "127.0.0.1".into(), port: 8080, model: None, key: None, searx: Some("http://127.0.0.1:8888".into()), time: Some(90), web: None, web_plain: false, web_door: Door::Pin };
     assert_eq!(got, Parsed::Run(want));
     assert!(p(&["--searx", "127.0.0.1:8888"]).is_err());
     assert!(p(&["--time", "0"]).is_err());
@@ -61,4 +62,25 @@ fn web_with_and_without_a_port() {
     assert_eq!((a.web, a.web_plain), (Some(8765), true));
     assert!(parse(["--web=0".to_string()]).is_err());
     assert!(parse(["--web=x".to_string()]).is_err());
+}
+
+#[test]
+fn the_web_pages_port_and_password() {
+    let p = |v: &[&str]| parse(v.iter().map(|s| s.to_string()));
+    let run = |v: &[&str]| match p(v) {
+        Ok(Parsed::Run(a)) => a,
+        o => panic!("{:?}", o),
+    };
+    let a = run(&["--web-port", "9000", "--port", "8081"]);
+    assert_eq!((a.web, a.port, a.web_door), (Some(9000), 8081, Door::Pin));
+    // digits or words; each of them turns the page on
+    let a = run(&["--password", "1234"]);
+    assert_eq!((a.web, a.web_door), (Some(8765), Door::Password("1234".into())));
+    let a = run(&["--password=open sesame", "--web", "9000"]);
+    assert_eq!((a.web, a.web_door), (Some(9000), Door::Password("open sesame".into())));
+    let a = run(&["--web", "9000", "--no-password"]);
+    assert_eq!((a.web, a.web_door), (Some(9000), Door::Open));
+    for bad in [&["--password"][..], &["--password", " "], &["--password", "x", "--no-password"], &["--no-password", "--password", "x"], &["--web-port", "0"], &["--web-port", "x"]] {
+        assert!(p(bad).is_err(), "{:?}", bad);
+    }
 }

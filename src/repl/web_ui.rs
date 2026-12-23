@@ -5,7 +5,7 @@
 // pipe's would. One input at a time, and a message waits while an answer is running.
 
 use super::*;
-use crate::web::{auth::Auth, cert, server, tls::Identity};
+use crate::web::{auth::{Auth, Door}, cert, server, tls::Identity};
 use std::net::{IpAddr, Ipv4Addr};
 
 // how --web asked for the page
@@ -13,6 +13,7 @@ use std::net::{IpAddr, Ipv4Addr};
 pub struct Plan {
     pub port: u16,
     pub plain: bool, // --web-plain: HTTP, not encrypted
+    pub door: Door,  // --password, --no-password, or a PIN
 }
 
 pub struct Web {
@@ -20,6 +21,7 @@ pub struct Web {
     pub urls: Vec<String>,
     pub outside: Vec<Ipv4Addr>, // addresses the certificate cannot cover (not local): HTTPS there fails
     pub pin: String,
+    pub door: Door,
     pub fingerprint: Option<String>, // the authority's (None: plain HTTP)
 }
 
@@ -54,7 +56,7 @@ pub fn addresses() -> Vec<Ipv4Addr> {
 
 pub fn start(plan: &Plan) -> Result<Web, String> {
     let ips = addresses();
-    let auth = Arc::new(Mutex::new(Auth::new().map_err(|e| format!("random bytes: {}", e))?));
+    let auth = Arc::new(Mutex::new(Auth::with_door(&plan.door).map_err(|e| format!("random bytes: {}", e))?));
     let pin = auth.lock().map(|a| a.pin().to_string()).unwrap_or_default();
     let (identity, ca, fingerprint) = if plan.plain {
         (None, None, None)
@@ -70,13 +72,17 @@ pub fn start(plan: &Plan) -> Result<Web, String> {
     let port = run.addr.port();
     let (shown, outside): (Vec<Ipv4Addr>, Vec<Ipv4Addr>) = ips.iter().partition(|ip| plan.plain || cert::covered(ip));
     let urls = shown.iter().map(|ip| if ip.is_loopback() { format!("{}://localhost:{}", scheme, port) } else { format!("{}://{}:{}", scheme, ip, port) }).collect();
-    Ok(Web { run, urls, outside, pin, fingerprint })
+    Ok(Web { run, urls, outside, pin, door: plan.door.clone(), fingerprint })
 }
 
 // the lines that tell the user where the page is and how to get in
 pub fn lines(w: &Web, plain: bool) -> Vec<String> {
     let mut v = vec![format!("web page: {}", w.urls.join("  "))];
-    v.push(format!("PIN for the page: {}", w.pin));
+    v.push(match &w.door {
+        Door::Pin => format!("PIN for the page: {}", w.pin),
+        Door::Password(_) => "password for the page: the one given with --password".to_string(),
+        Door::Open => "no password (--no-password): anyone who can reach this address can use this chat and run commands on this computer".to_string(),
+    });
     match &w.fingerprint {
         Some(fp) => {
             v.push(format!("certificate authority: {}", fp));

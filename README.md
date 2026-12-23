@@ -16,6 +16,11 @@ cargo build --release
 - `--time MIN`: for `/research`, how long it goes on with no new fact before it stops (default 60).
 - `--web [PORT]`: the chat as a web page too, for a phone or another computer on the network, over HTTPS (default
   port 8765). See [Web page](#web-page).
+- `--web-port N`: the web page's port, the same as `--web N` (`--port` is the model server's).
+- `--password TEXT`: the web page opens with this password, digits or words, instead of a new PIN each run. Other users
+  of this computer can see it in the list of running programs.
+- `--no-password`: the web page opens with no PIN and no password. Anyone on the network can then use the chat and run
+  commands on this computer: only for a network you trust.
 - `--web-plain`: the web page over plain HTTP, not encrypted (for a test or a device that cannot take the
   certificate).
 
@@ -697,6 +702,9 @@ while hurairah runs (port 8765) and `/web off` stops it. It works the same in Te
 - **The PIN.** Six digits, new each run, shown only in the terminal. Five wrong PINs lock the door for a minute,
   and each lock after that lasts twice as long. Anyone with the PIN can make hurairah run commands on this
   computer (they still ask first unless `/command auto` or `/approval` says otherwise).
+- **A password, or none.** `--password "open sesame"` takes the PIN's place, with the same lock. With `--no-password`
+  the page asks for nothing, and answers only a request that names it by an address, `localhost`, a `.local` name or a
+  name with no dot, so a website open in your browser cannot reach it through a name of its own.
 - **Encryption.** TLS 1.3 written here (`src/web/tls.rs` and `src/web/crypto/`): ChaCha20-Poly1305, X25519,
   an ECDSA P-256 certificate. It is checked against the standards' test values and against curl and openssl, but it
   is not a reviewed library: fine for a home network, not for the open internet. To reach the page from outside

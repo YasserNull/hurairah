@@ -53,3 +53,18 @@ fn cookie_is_strict_and_http_only() {
     assert!(c.ends_with("; Secure"));
     assert!(!cookie("abc", false).contains("Secure"));
 }
+
+#[test]
+fn a_password_is_taken_as_written_and_no_password_lets_anyone_in() {
+    let t0 = Instant::now();
+    let mut a = Auth::with_door(&Door::Password("Open 12 sesame".into())).unwrap();
+    assert_eq!(a.kind(), "password");
+    assert!(!a.check(""));
+    assert_eq!(a.login("12", t0), Err(Refused::Wrong(TRIES - 1)));
+    assert!(a.login("open 12 sesame", t0).is_err());
+    let tok = a.login(" Open 12 sesame ", t0).unwrap();
+    assert!(a.check(&tok) && !a.check("x"));
+    let a = Auth::with_door(&Door::Open).unwrap();
+    assert!(a.open() && a.check(""));
+    assert_eq!(Auth::with_door(&Door::Pin).unwrap().pin().len(), 6);
+}

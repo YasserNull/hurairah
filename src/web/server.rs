@@ -1,6 +1,7 @@
 // The web server: one thread takes connections, each connection has its own thread. HTTPS by default
 // (the TLS in tls.rs); a request for http:// on the same port gets sent to https://. Every route but the page
-// itself, the authority's certificate and the login needs the cookie the PIN gave.
+// itself, the authority's certificate and the login needs the cookie the PIN or the password gave (--no-password: none
+// does, and a request must then name this computer, see host_ok).
 
 use super::auth::{self, Auth, Refused};
 use super::http::{self, write_response, Conn, Request};
@@ -112,6 +113,17 @@ fn same_origin(r: &Request) -> bool {
     json && origin_ok
 }
 
+// With no password, any page the user has open could reach this one through a name of its own that it points at this
+// computer (DNS rebinding), and its requests would look like this page's. So the host must be an address, localhost or
+// a name with no public domain. With a PIN or a password the cookie, which another name does not have, is the guard.
+pub fn host_ok(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => return v6.split(']').next().map(|a| a.parse::<IpAddr>().is_ok()).unwrap_or(false),
+        None => host.rsplit_once(':').map(|(n, _)| n).unwrap_or(host).trim_end_matches('.').to_ascii_lowercase(),
+    };
+    !name.is_empty() && (name.parse::<IpAddr>().is_ok() || !name.contains('.') || name.ends_with(".local"))
+}
+
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>) {
@@ -125,7 +137,11 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
             }
         };
         let keep = r.keep_alive();
-        let authed = r.cookie(auth::COOKIE).map(|t| sh.auth.lock().map(|a| a.check(&t)).unwrap_or(false)).unwrap_or(false);
+        let (authed, open, kind) = sh.auth.lock().map(|a| (a.check(&r.cookie(auth::COOKIE).unwrap_or_default()), a.open(), a.kind())).unwrap_or((false, false, "pin"));
+        if open && !r.header("host").map(host_ok).unwrap_or(false) {
+            let _ = write_response(&mut c.stream, 421, "text/plain", &[], b"open this page by the computer's address\n", false);
+            return;
+        }
         let mut reply = |status: u16, ctype: &str, extra: &[(&str, String)], body: &[u8]| write_response(&mut c.stream, status, ctype, extra, body, keep);
         let ok = match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/") | ("GET", "/index.html") => reply(200, "text/html; charset=utf-8", &[("Content-Security-Policy", CSP.into())], PAGE.as_bytes()),
@@ -147,7 +163,7 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
                     }
                 }
             }
-            (_, "/state" | "/events" | "/send" | "/key" | "/stop") if !authed => reply(401, "application/json", &[], b"{\"login\":true}"),
+            (_, "/state" | "/events" | "/send" | "/key" | "/stop") if !authed => reply(401, "application/json", &[], Json::obj(vec![("login", Json::Bool(true)), ("kind", Json::str(kind))]).dump().as_bytes()),
             ("GET", "/state") => reply(200, "application/json", &[], hub::state().dump().as_bytes()),
             ("GET", "/events") => {
                 let since = r.header("last-event-id").and_then(|v| v.parse().ok()).or_else(|| r.param("since").and_then(|v| v.parse().ok())).unwrap_or(0u64);

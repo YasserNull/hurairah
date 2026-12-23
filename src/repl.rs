@@ -2897,7 +2897,7 @@ impl Repl {
                 None => out(&format!("{}the web page is off (/web on starts it, on port {}){}\n", d, crate::args::WEB_PORT, r)),
             },
             Command::Web(Some(true)) => {
-                let plan = self.web_plan.clone().unwrap_or(WebPlan { port: crate::args::WEB_PORT, plain: false });
+                let plan = self.web_plan.clone().unwrap_or(WebPlan { port: crate::args::WEB_PORT, plain: false, door: crate::web::auth::Door::Pin });
                 self.web_plan = Some(plan.clone());
                 self.web_on(&plan);
             }
