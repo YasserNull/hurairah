@@ -3,6 +3,7 @@
 // cannot show anything (a real run ended that way twice, with its page black on every machine). The script is offered
 // only where the programs it needs are installed.
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 pub const SCRIPT: &str = include_str!("../../include/look.sh");
@@ -17,14 +18,25 @@ fn has(name: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())).unwrap_or(false)
 }
 
-fn can() -> bool {
+pub fn can() -> bool {
+    if own().is_some() {
+        return true;
+    }
     (has("weston") && has("weston-screenshooter")) || (has("xvfb-run") && has("import"))
+}
+
+// a script of the user's own in the place of this one (same arguments, same words in its report)
+fn own() -> Option<String> {
+    std::env::var("HURAIRAH_LOOK").ok().filter(|p| !p.trim().is_empty())
 }
 
 // the script's place, written there when it is not there as it is here; None where it could not run
 fn path() -> Option<String> {
     static P: OnceLock<Option<String>> = OnceLock::new();
     P.get_or_init(|| {
+        if let Some(p) = own() {
+            return Some(p);
+        }
         if !can() {
             return None;
         }
@@ -48,6 +60,114 @@ pub fn note_for(path: &str) -> String {
         "To see what a window or a page shows here, run `sh {0} OUT.png 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} OUT.png 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
         path
     )
+}
+
+// ---- the look hurairah takes itself after a step ----
+
+const BROWSERS: &[&str] = &["firefox", "firefox-esr", "chromium", "chromium-browser", "google-chrome", "xdg-open", "open", "browser", "browser:", "open:"];
+
+fn is_page(w: &str) -> bool {
+    w.contains("://") || [".html", ".htm", ".xhtml", ".svg"].iter().any(|e| w.to_lowercase().ends_with(e))
+}
+
+// what the plan says the user opens, as the script takes it: a page's file or address alone (a plan writes "open
+// index.html in the browser"), or a program's command as it stands
+pub fn target(said: &str) -> Option<String> {
+    let t = said.trim().trim_matches(['`', '"', '\'']).trim();
+    let words: Vec<&str> = t.split_whitespace().map(|w| w.trim_matches(['`', '"', '\'', ',', '(', ')'])).collect();
+    let first = words.first()?;
+    if let Some(p) = words.iter().find(|w| is_page(w)) {
+        if is_page(first) || BROWSERS.contains(&first.to_lowercase().as_str()) || !has(first) && !Path::new(first).exists() {
+            return Some(p.trim_end_matches('.').to_string());
+        }
+    }
+    Some(t.lines().next()?.to_string())
+}
+
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+// the look at it, as a command
+pub fn command(target: &str, out: &str) -> Option<String> {
+    let p = path()?;
+    let plain = target.chars().all(|c| c.is_alphanumeric() || " ._-/=:+,@%".contains(c));
+    let what = if is_page(target) && !target.contains(' ') {
+        quoted(target)
+    } else if plain {
+        target.to_string()
+    } else {
+        format!("sh -c {}", quoted(target))
+    };
+    Some(format!("sh {} {} 4 {}", quoted(&p), quoted(out), what))
+}
+
+// is there something to open yet? A page's file, or a server that answers; a program is only known when it runs
+pub fn there(target: &str) -> bool {
+    if !is_page(target) || target.contains(' ') {
+        return true;
+    }
+    match target.split_once("://") {
+        Some(("file", p)) => Path::new(p).is_file(),
+        Some((_, r)) => {
+            let host = r.split(['/', '?', '#']).next().unwrap_or("");
+            let local = ["localhost", "127.0.0.1", "0.0.0.0"].iter().any(|h| host.split(':').next() == Some(h));
+            let port = host.split(':').nth(1).and_then(|p| p.parse().ok()).unwrap_or(80u16);
+            !local || std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_secs(1)).is_ok()
+        }
+        None => Path::new(target).is_file(),
+    }
+}
+
+// did this command, with this report, open the target as the user does?
+pub fn same(cmd: &str, report: &str, target: &Option<String>) -> bool {
+    let Some(t) = target else { return false };
+    if blank(&format!("\n{}", report)).is_none() {
+        return false;
+    }
+    if !is_page(t) || t.contains(' ') {
+        return cmd.contains(t.as_str());
+    }
+    let end = format!("/{}", t.trim_start_matches("./"));
+    report.contains("\nthe page said") && cmd.split_whitespace().map(|w| w.trim_matches(['"', '\''])).any(|w| w.trim_start_matches("./") == &end[1..] || !w.starts_with("http") && w.ends_with(&end))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    Fine(bool),                // it opens without an error; is something drawn?
+    Bad(String, Vec<String>),  // why it does not work, and the errors it gave
+    Unknown(String),           // the look itself could not be taken: this says nothing of the work
+}
+
+// What a report says of the work. shows: the step changes what is seen; drew: something was drawn before this step;
+// later: files that later steps make (a page that names one already is not wrong yet); known: errors that stood when a
+// step was passed over.
+pub fn judge(report: &str, shows: bool, drew: bool, later: &[String], known: &[String]) -> Seen {
+    let line = |p: &str| report.lines().find(|l| l.starts_with(p));
+    let Some(blank) = blank(&format!("\n{}", report)) else {
+        if let (Some(l), true) = (line("look: there is no program"), shows) {
+            return Seen::Bad(l.trim_start_matches("look: ").to_string(), vec![]);
+        }
+        return Seen::Unknown(line("look: ").unwrap_or("no picture was taken").to_string());
+    };
+    let said = report.split("\nthe page said:\n").nth(1).unwrap_or("");
+    let errors: Vec<String> = said.lines().filter(|l| l.starts_with("error: ") && !known.iter().any(|k| k == l) && (blank || !l.contains("had not loaded when"))).map(|l| l.to_string()).collect();
+    let waits = errors.iter().any(|e| later.iter().any(|f| e.contains(f.as_str())));
+    if !errors.is_empty() && (shows || !waits) {
+        let more = if errors.len() > 1 { format!(" (and {} more)", errors.len() - 1) } else { String::new() };
+        return Seen::Bad(format!("{}{}", errors[0].trim_start_matches("error: "), more), errors);
+    }
+    if let Some(l) = line("the program had ended") {
+        // a program that ended well showed no window: it may be one that has none
+        if l.contains("(exit code 0)") || !(shows || drew) {
+            return Seen::Fine(false);
+        }
+        return Seen::Bad(l.to_string(), vec![]);
+    }
+    if blank && (shows || drew) {
+        return Seen::Bad(if drew { "nothing is drawn any more: the whole picture is one colour, and it was not before this step".into() } else { "nothing is drawn: the whole picture is one colour".into() }, vec![]);
+    }
+    Seen::Fine(!blank)
 }
 
 #[cfg(test)]
@@ -115,6 +235,45 @@ mod tests {
         let (no, yes) = ("x\npicture: a.png, 9x9, 1 colours\nNOTHING IS DRAWN: the", "x\npicture: a.png, 9x9, 700 colours\n#000000");
         assert_eq!((blank(no), blank(yes), blank("ls")), (Some(true), Some(false), None));
         assert_eq!(blank(&format!("{}\n{}", no, yes)), Some(false));
+    }
+
+    #[test]
+    fn what_the_user_opens_is_read_from_the_plans_words() {
+        for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), (" ", "")] {
+            assert_eq!(target(said).unwrap_or_default(), t, "{}", said);
+        }
+        assert!(there("sh run.sh") && !there("nosuch.html") && there("https://example.com/"));
+        if can() {
+            assert!(command("a b.html", "/o.png").unwrap().ends_with(" '/o.png' 4 a b.html"));
+            assert!(command("p's.html", "/o.png").unwrap().ends_with(" 4 'p'\\''s.html'"));
+            assert!(command("make && ./app", "/o.png").unwrap().ends_with(" 4 sh -c 'make && ./app'"));
+        }
+    }
+
+    #[test]
+    fn a_report_is_judged_by_what_the_step_was_to_show() {
+        let r = |colours: usize, said: &str| format!("exit code 0 after 5s\nthe program was still running after 4 seconds\npicture: a.png, 9x9, {} colours\n{}{}", colours, if colours == 1 { "NOTHING IS DRAWN: x\n" } else { "" }, if said.is_empty() { "the page said nothing: no error, no console line".to_string() } else { format!("the page said:\n{}", said) });
+        let bad = |s: Seen| match s { Seen::Bad(w, _) => w, x => format!("{:?}", x) };
+        // a step that draws nothing yet is not failed for it; one that was to show something, or took it away, is
+        assert_eq!(judge(&r(1, ""), false, false, &[], &[]), Seen::Fine(false));
+        assert!(bad(judge(&r(1, ""), true, false, &[], &[])).starts_with("nothing is drawn: "));
+        assert!(bad(judge(&r(1, ""), false, true, &[], &[])).starts_with("nothing is drawn any more"));
+        assert_eq!(judge(&r(9, "console.log: x"), true, true, &[], &[]), Seen::Fine(true));
+        // an error fails any step, but for one that waits for a later step's file or stood before
+        let e = "error: there is no file /p/js/late.js\nerror: f is not defined";
+        assert!(bad(judge(&r(9, e), false, true, &[], &[])).ends_with("late.js (and 1 more)"));
+        assert_eq!(judge(&r(1, e), false, false, &["js/late.js".into()], &[]), Seen::Fine(false));
+        assert_eq!(judge(&r(9, "error: f is not defined"), false, true, &[], &["error: f is not defined".into()]), Seen::Fine(true));
+        assert_eq!(judge(&r(9, "error: http://x/a.js had not loaded when the picture was taken"), true, true, &[], &[]), Seen::Fine(true));
+        // the step's own look counts when it opened the same thing, not a server's address of it
+        let t = Some("index.html".to_string());
+        assert!(same("sh /h/look.sh a.png 4 index.html", &r(9, ""), &t) && same("sh /h/look.sh a.png 4 '/p/index.html'", &r(9, ""), &t));
+        assert!(!same("sh /h/look.sh a.png 4 http://localhost:80/index.html", &r(9, ""), &t) && !same("cat index.html", "<html>", &t));
+        // a program that crashed; one that has no window; a look that could not be taken
+        let ended = |c: i32| format!("the program had ended before the picture was taken (exit code {})\npicture: a.png, 9x9, 1 colours\nNOTHING IS DRAWN: x", c);
+        assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
+        assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
+        assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
     }
 
     #[test]

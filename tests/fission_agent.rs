@@ -98,6 +98,19 @@ fn base(path: &str) -> Option<String> {
 
 // runs hurairah in a folder of its own; gives what it printed and the files asked for, as they are at the end
 fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
+    run_looking(port, lines, read, false)
+}
+
+// a stand-in for include/look.sh: the file it opens says what is seen ("drawn", else one colour; "broken": an error)
+const LOOK: &str = r#"f=$3; echo "$f" >> "$(dirname "$0")/looks"
+[ -f "$f" ] || { echo "look: there is no program $f"; exit 1; }
+echo "the program was still running after $2 seconds"
+if grep -q drawn "$f"; then echo "picture: $1, 9x9, 700 colours"; else echo "picture: $1, 9x9, 1 colours"; echo "NOTHING IS DRAWN: the whole picture is one colour."; fi
+if grep -q broken "$f"; then echo "the page said:"; echo "error: broken is not defined"; else echo "the page said nothing: no error, no console line"; fi
+"#;
+
+// look: the looks after each step are taken with the stand-in (in the output's last line: what it opened)
+fn run_looking(port: u16, lines: &str, read: &[&str], look: bool) -> (String, Vec<String>) {
     let home = std::env::temp_dir().join(format!("hurairah-fission-agent-{}-{}", std::process::id(), port));
     let _ = std::fs::remove_dir_all(&home);
     let work = home.join("work");
@@ -114,6 +127,7 @@ fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hurairah"))
         .args(["--ip", "127.0.0.1", "--port", &port.to_string()])
         .env("HURAIRAH_HOME", &home)
+        .env("HURAIRAH_LOOK", if look { std::fs::write(home.join("fake.sh"), LOOK).unwrap(); home.join("fake.sh") } else { "".into() })
         .current_dir(&work)
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
@@ -124,8 +138,9 @@ fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
     c.stdin.take().unwrap().write_all(lines.as_bytes()).unwrap();
     let o = c.wait_with_output().unwrap();
     let files = read.iter().map(|p| std::fs::read_to_string(work.join(p)).unwrap_or_default()).collect();
+    let looks = std::fs::read_to_string(home.join("looks")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&home);
-    (format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), files)
+    (format!("{}{}\nlooks: {}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr), looks.replace('\n', ",")), files)
 }
 
 // the last user message of a request
@@ -1054,4 +1069,88 @@ fn a_testing_turn_after_the_last_step_was_marked_done_keeps_its_tools() {
     // the line it added as done is what it did, not a step for a worker
     assert!(!out.contains("kept open") && !out.contains("step 2/2"), "{}", out);
     assert!(got.len() >= 9 && !out.contains("not shown to work") && !out.contains("next turn"), "{} {}", got.len(), out);
+}
+
+#[test]
+fn the_result_is_opened_after_each_step_and_a_fault_goes_back_to_the_step_that_made_it() {
+    // a real run's page never drew anything: its steps were looked at through a server of their own or not at all, and
+    // the fault of the first one was found after hours
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let steps = r#""items": [{"text": "the values in v.txt"}, {"text": "the page in page.html", "shows": "a red disc in the middle"}, {"text": "the notes in n.txt"}]"#;
+        match n {
+            1 => sse(&[call("t1", "todo", &format!("{{{}}}", steps)), done("tool_calls")]),
+            2 => sse(&[call("t2", "todo", &format!("{{{}, \"open\": \"open page.html in the browser\"}}", steps)), done("tool_calls")]),
+            3 => sse(&[content("Planned."), done("stop")]),
+            // nothing to open yet, and nothing it was to show: this step ends on its check
+            4 => sse(&[call("w1", "write", r#"{"path": "v.txt", "content": "1\n"}"#), done("tool_calls")]),
+            5 => sse(&[call("c1", "command", r#"{"cmd": "sh -c 'test -f v.txt'"}"#), done("tool_calls")]),
+            // it opens the page its own way, which is no look at what the user opens
+            7 => sse(&[call("w2", "write", r#"{"path": "page.html", "content": "broken\n"}"#), done("tool_calls")]),
+            8 => sse(&[call("c2", "command", r#"{"cmd": "sh -c 'echo looked at http://localhost:1/page.html'"}"#), done("tool_calls")]),
+            10 => sse(&[call("e1", "edit", r#"{"path": "page.html", "old": "broken", "new": "drawn"}"#), done("tool_calls")]),
+            12 => sse(&[call("w3", "write", r#"{"path": "n.txt", "content": "n\n"}"#), done("tool_calls")]),
+            13 => sse(&[call("c3", "command", r#"{"cmd": "sh -c 'test -f n.txt'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, files) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &["page.html"], true);
+    let got = got.lock().unwrap();
+    assert!(asked(&got[1]).contains("exactly as the user will open it") || got[1].contains("exactly as the user will open it"), "{}", out);
+    assert!(out.contains("· opened after each step, as the user does: page.html"), "{}", out);
+    assert!(asked(&got[6]).contains("What must be seen when this step is done: a red disc in the middle."), "{}", asked(&got[6]));
+    assert!(out.contains("· step 2/3: opened page.html: broken is not defined"), "{}", out);
+    let fix = asked(&got[9]);
+    assert!(fix.contains("it does not work: broken is not defined") && fix.contains("NOTHING IS DRAWN") && fix.contains("What must be seen now: a red disc"), "{}", fix);
+    assert!(out.contains("· step 2/3: opened page.html: it shows something and reports no error"), "{}", out);
+    assert!(out.contains("Step 1/3 Completed") && out.contains("Step 2/3 Completed") && out.contains("Step 3/3 Completed"), "{}", out);
+    assert!(out.ends_with("looks: page.html,page.html,page.html,"), "{}", out);
+    assert_eq!(files[0], "drawn\n");
+}
+
+#[test]
+fn a_picture_that_is_right_is_compared_once_with_what_the_step_was_to_show() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the page", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "drawn\n"}"#), done("tool_calls")]),
+            4 => sse(&[call("c1", "command", r#"{"cmd": "sh -c 'test -f page.html'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(asked(&got[5]).contains("Compare the two") && asked(&got[5]).contains("a red disc"), "{}", out);
+    assert!(out.contains("Step 1/1 Completed") && out.ends_with("looks: page.html,"), "{}", out);
+    assert_eq!(got.iter().filter(|b| asked(b).contains("Compare the two")).count(), 1);
+}
+
+#[test]
+fn a_step_whose_result_never_works_does_not_end_well_and_the_request_ends() {
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 || n > 60 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        let tool = msgs(body).last().and_then(|m| m.get("role").and_then(|r| r.as_str()).map(|r| r == "tool")).unwrap_or(false);
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the page", "shows": "a disc"}, {"text": "the rest"}], "open": "page.html"}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            _ if system_of(body).contains("working as a worker on one step") && !tool => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'echo {} >> page.html'"}}"#, n)), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    let n = got.lock().unwrap().len();
+    assert!(out.contains("nothing is drawn: the whole picture is one colour") && out.contains("Step 1/2 Failed"), "{}", out);
+    // three workers of a turn and two to fix it each, and the main agent's turns between them
+    assert!(n < 45 && !out.contains("runaway"), "{} requests\n{}", n, out);
+    assert!(!out.contains("Step 1/2 Completed"), "{}", out);
 }

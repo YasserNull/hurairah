@@ -12,6 +12,8 @@ pub struct Item {
     pub context: String,
     // the thinking level for the step's turn ("low", "medium", ...), from the planner; "" when it gave none
     pub effort: String,
+    // what must be seen when the step is done, for work that shows something ("" when the step changes nothing seen)
+    pub shows: String,
 }
 
 // the list from the call's arguments: {"items": [{"text": ..., "done": ..., "context": ...}]}; plain strings count
@@ -20,17 +22,18 @@ pub fn parse(args: &Json) -> Result<Vec<Item>, String> {
     let list = args.get("items").and_then(|v| v.as_arr()).ok_or("todo needs \"items\": a list of {\"text\", \"done\"}")?;
     let mut v = Vec::new();
     for it in list {
-        let (text, done, context, effort) = match it {
-            Json::Str(s) => (s.clone(), false, String::new(), String::new()),
+        let (text, done, context, effort, shows) = match it {
+            Json::Str(s) => (s.clone(), false, String::new(), String::new(), String::new()),
             _ => (
                 it.get("text").or_else(|| it.get("step")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
                 matches!(it.get("done"), Some(Json::Bool(true))),
                 it.get("context").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
                 it.get("effort").and_then(|t| t.as_str()).unwrap_or("").trim().to_lowercase(),
+                it.get("shows").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
             ),
         };
         if !text.trim().is_empty() {
-            v.push(Item { text: text.trim().to_string(), done, context, effort });
+            v.push(Item { text: text.trim().to_string(), done, context, effort, shows });
         }
     }
     if v.is_empty() {
@@ -249,6 +252,34 @@ pub fn plan_check(items: &[Item], rejected_open: Option<usize>) -> Option<String
     }
 }
 
+// A plan for work that is looked at says how the user opens it (`open`), and one of its first two steps shows
+// something: else the parts are only seen together at the end, with the mistakes of all of them (a real run wrote for
+// hours before its page was opened the way the user does, and nothing had ever been drawn). Asked for once.
+pub fn open_note(items: &[Item], open: Option<&str>) -> Option<String> {
+    let steps: Vec<&Item> = items.iter().filter(|i| !i.done).collect();
+    let page = steps.iter().any(|i| named_files(i).iter().any(|f| f.ends_with(".html") || f.ends_with(".htm")));
+    if steps.is_empty() || open.is_none() && !page || open.is_some() && steps.iter().take(2).any(|i| !i.shows.is_empty()) {
+        return None;
+    }
+    let what = if open.is_none() { "it does not say how the user opens the result, and " } else { "" };
+    Some(format!("not saved: {}none of its first two steps says what it shows. Give the list again with \"open\" next to \"items\" (the page's file or address, or the command that starts the program, exactly as the user will open it) and with \"shows\" on every step that changes what is seen (what must be seen then, in a few words). Make the first step the smallest version that opens and shows something, and let each next step add one piece to it. The application opens the result itself after each step.", what))
+}
+
+// what a step's turn is told of it: how the work is opened, and what must be seen when the step is done
+pub fn shows_note(open: &str, shows: &str, look: &str) -> String {
+    let see = if shows.is_empty() { "This step was not planned to change what is seen; nothing may break.".to_string() } else { format!("What must be seen when this step is done: {}.", shows.trim_end_matches('.')) };
+    format!("\nThe user opens the result this way: {}\n{} Before you end, look at it in exactly this way (not through a server or another program) with `{}`, and compare the picture's report with that. The application opens it itself after your turn: a page that gives an error, or shows nothing where it should, is not done.", open, see, look)
+}
+
+// the look hurairah took after the step's turn, for the worker: it does not work (`why`), or it is to be compared
+pub fn look_prompt(i: usize, total: usize, text: &str, open: &str, shows: &str, why: Option<&str>, report: &str, look: &str) -> String {
+    let must = if shows.is_empty() { String::new() } else { format!("\nWhat must be seen now: {}", shows) };
+    match why {
+        Some(w) => format!("The application opened {} after step {} of {} ({}), as the user does, and it does not work: {}.{}\n\nThe report:\n{}\n\nFind the cause, starting from the errors in the report; when it gives none, log the values the picture depends on and look again. Fix the cause with the edit tool, look again with `{}` until it is right, and end.", open, i + 1, total, text, w, must, report, look),
+        None => format!("The application opened {} after step {} of {} ({}), as the user does.{}\n\nThe report:\n{}\n\nCompare the two. When something is missing, in the wrong place or the wrong size or colour, fix it now with the edit tool and look again with `{}`. When it is all there, answer in one line and change nothing.", open, i + 1, total, text, must, report, look),
+    }
+}
+
 // A list given again without a step's context (to mark one done, say) keeps the context the step had: the same
 // text, and none given now.
 pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
@@ -261,6 +292,9 @@ pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
             // and its thinking level
             if it.effort.is_empty() {
                 it.effort = o.effort.clone();
+            }
+            if it.shows.is_empty() {
+                it.shows = o.shows.clone();
             }
         }
     }
@@ -534,7 +568,7 @@ mod plan_check_tests {
     use super::*;
 
     fn it(t: &str, d: bool) -> Item {
-        Item { text: t.into(), done: d, context: String::new(), effort: String::new() }
+        Item { text: t.into(), done: d, context: String::new(), effort: String::new(), shows: String::new() }
     }
 
     #[test]
@@ -578,7 +612,7 @@ mod split_tests {
     use super::*;
 
     fn it(t: &str, c: &str, d: bool) -> Item {
-        Item { text: t.into(), done: d, context: c.into(), effort: String::new() }
+        Item { text: t.into(), done: d, context: c.into(), effort: String::new(), shows: String::new() }
     }
 
     #[test]
@@ -604,7 +638,7 @@ mod plan_saved_tests {
 
     #[test]
     fn the_step_that_comes_next_is_the_first_open_one() {
-        let it = |t: &str, d: bool| Item { text: t.into(), done: d, context: String::new(), effort: String::new() };
+        let it = |t: &str, d: bool| Item { text: t.into(), done: d, context: String::new(), effort: String::new(), shows: String::new() };
         assert!(plan_saved(&[it("a", false), it("b", false)]).contains("step 1 of 2 (a) comes next"));
         // a list saved again after step 1 was done (the main agent's retry): step 2 comes next
         assert!(plan_saved(&[it("a", true), it("b", false)]).contains("step 2 of 2 (b) comes next"));
@@ -617,7 +651,7 @@ mod scope_tests {
     use super::*;
 
     fn it(t: &str, c: &str) -> Item {
-        Item { text: t.into(), done: false, context: c.into(), effort: String::new() }
+        Item { text: t.into(), done: false, context: c.into(), effort: String::new(), shows: String::new() }
     }
 
     #[test]

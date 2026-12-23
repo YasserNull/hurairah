@@ -70,7 +70,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
   env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!
   sleep "$secs"
-  kill -0 $app 2>/dev/null && alive=yes || alive=no
+  code=; if kill -0 $app 2>/dev/null; then alive=yes; else alive=no; wait $app; code=" (exit code $?)"; fi
   shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null; }
   shoot
   # a slow start (a busy machine, graphics with no card) is not a blank work: once more after a second wait
@@ -87,7 +87,7 @@ else
   [ -e "$d/alive" ] && alive=yes || alive=no
 fi
 
-if [ $alive = yes ]; then echo "the program was still running after $secs seconds"; else echo "the program had ended before the picture was taken"; fi
+if [ $alive = yes ]; then echo "the program was still running after $secs seconds"; else echo "the program had ended before the picture was taken$code"; fi
 [ -s "$out" ] || { echo "look: no picture was taken"; tail -5 "$d/app.log"; exit 1; }
 if command -v convert >/dev/null; then
   c=$(colours "$out")

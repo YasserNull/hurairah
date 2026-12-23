@@ -92,11 +92,29 @@ struct Drive {
     changed: bool, // a file was written or edited after its last check
     wrote: bool,  // a file was written or edited in this step's turns
     unchecked: usize, // lines of code written since a command last ran or built the work (command::PART_LINES at most)
+    looked: bool, // hurairah (or the step itself) opened the result as the user does since the last change, and it was right
+    compared: bool, // the step's picture was compared with what it was to show
+    look_fixes: usize, // turns it had to fix what a look showed (MAX_LOOK_FIXES at most)
     nudged: bool, // it was told once that half of its calls went and nothing was written
     repeated: Option<String>, // the call that came again and again, when that ended its last turn
     firm: bool,   // `check` ran a program or a build after the step wrote something (or in a step tried again): a look at
                   // a file does not replace it
     check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
+}
+
+// the look at the result after a step's turn runs as a tool does, under this name
+const LOOK_STEP: &str = "look at the result";
+const STOPPED_LOOK: &str = "stopped by the user";
+// the turns a step gets to fix what the looks at its result showed
+const MAX_LOOK_FIXES: usize = 2;
+
+fn look_picture() -> String {
+    crate::session::home().join("look.png").display().to_string()
+}
+
+// how the user opens the result, from the to-do call
+fn open_said(call: &Call) -> Option<String> {
+    call.json().and_then(|v| v.get("open").and_then(|o| o.as_str()).and_then(tools::look::target))
 }
 
 // ---------- the / menu (pure, tested) ----------
@@ -1090,6 +1108,11 @@ pub struct Repl {
     result_before: Option<(String, Vec<(String, String)>)>, // the last such result and the files then
     unshown: Option<String>,   // the request ends with its work not shown to work: why
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
+    look_at: Option<String>, // how the user opens the result, from the plan (tools::look::target)
+    open_asked: bool,        // a plan was sent back once for saying nothing of it
+    drew: bool,              // a look showed something drawn, in this request
+    look_errors: Vec<String>, // what the last look that failed a step complained of
+    look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
@@ -1696,6 +1719,11 @@ impl Repl {
             result_rounds: 0,
             result_before: None,
             unshown: None,
+            look_at: None,
+            open_asked: false,
+            drew: false,
+            look_errors: vec![],
+            look_known: vec![],
             split_rejected: None,
             text_code_asked: false,
             part: None,
@@ -2769,6 +2797,11 @@ impl Repl {
         self.result_rounds = 0;
         self.result_before = None;
         self.unshown = None;
+        self.look_at = None;
+        self.open_asked = false;
+        self.drew = false;
+        self.look_errors.clear();
+        self.look_known.clear();
         self.split_rejected = None;
         self.text_code_asked = false;
         self.drive = None;
@@ -4806,32 +4839,7 @@ impl Repl {
                     if let Some(s) = self.plan_turn(tx) {
                         return s;
                     }
-                    if let Some(s) = self.next_step(tx) {
-                        return s;
-                    }
-                    // the planning answer is over and no step came of it (the list was only marked done): the turns
-                    // after it, the testing turns first of all, are no planning and keep their tools
-                    self.plan_only = false;
-                    // /code-reviewer with no step driving the work: the answer's changes are reviewed
-                    if self.drive.is_none() {
-                        if let Some(s) = self.review_part(tx) {
-                            return s;
-                        }
-                    }
-                    if let Some(s) = self.run_turn(tx) {
-                        return s;
-                    }
-                    if let Some(s) = self.test_turn(tx) {
-                        return s;
-                    }
-                    if let Some(s) = self.result_turn(tx) {
-                        return s;
-                    }
-                    self.end_jobs();
-                    if let Some(s) = self.fact_after(tx) {
-                        return s;
-                    }
-                    return Step::Idle;
+                    return self.after_answer(tx);
                 }
                 if self.plan_closing() {
                     // the planning answer's last part still called tools: they are not run, the steps take the work
@@ -5027,6 +5035,14 @@ impl Repl {
                 self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
+            // the result is opened as the user does, before anything else is said of the step: not left to the model,
+            // which looked in another way (through a server of its own) or not at all
+            if !dr.looked {
+                match self.look_step(dr, tx) {
+                    Ok(s) => return Some(s),
+                    Err(back) => dr = *back,
+                }
+            }
             // /code-reviewer: the step's part (its check has run) is reviewed before it is closed; the fix turns
             // are turns of this step, and the review comes back here once it is over
             if self.part.is_some() {
@@ -5045,6 +5061,7 @@ impl Repl {
                 let passed = run.decided(&self.todo);
                 let turns = run.turns;
                 if let Some(p) = passed {
+                    self.look_known.append(&mut self.look_errors);
                     out(&format!("{}· fission: passed over, not completed (its last worker did not end well): {}{}\n", self.c(RED), cut(&p, 100), self.c(RESET)));
                 }
                 turns
@@ -5101,6 +5118,149 @@ impl Repl {
         self.plan_asked = true;
         out(&format!("{}· the planner was used but no to-do list was written: asking for it, so the work goes one step at a time{}\n", self.c(DIM), self.c(RESET)));
         Some(self.submit_now(&todo::plan_prompt(), tx))
+    }
+
+    // a new plan that does not say how its result is opened, or shows nothing in its first steps (asked for once)
+    fn open_missing(&self, call: &Call, items: &[todo::Item]) -> Option<String> {
+        if self.open_asked || !self.sw.command.on() || !tools::look::can() {
+            return None;
+        }
+        todo::open_note(items, open_said(call).or_else(|| self.look_at.clone()).as_deref())
+    }
+
+    // Open the result after a step's turn, on a thread of its own (looked() goes on from what it shows). Err: nothing
+    // to open, or no command may run: the step goes on.
+    fn look_step(&mut self, dr: Drive, tx: &Sender<Ev>) -> Result<Step, Box<Drive>> {
+        let shows = self.shows_of(&dr.text);
+        let at = self.look_at.clone().filter(|_| self.sw.command.on() && (!self.asks() || self.commands_ok) && dr.n < todo::MAX_STEPS);
+        let Some((at, cmd)) = at.and_then(|t| tools::look::command(&t, &look_picture()).map(|c| (t, c))) else { return Err(Box::new(dr)) };
+        // no file or server there yet is only wrong for a step that was to show something
+        if shows.is_empty() && !tools::look::there(&at) {
+            return Err(Box::new(dr));
+        }
+        self.drive = Some(dr);
+        let call = Call { id: "look".into(), name: LOOK_STEP.into(), args: String::new() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2, at2) = (cancel.clone(), tx.clone(), call.clone(), at.clone());
+        thread::spawn(move || {
+            let text = if !tools::look::there(&at2) {
+                format!("look: there is no program or page at {}", at2)
+            } else {
+                match tools::command::run(&cmd, Duration::from_secs(60), &c) {
+                    Ok(ran) => ran.output,
+                    Err(e) => format!("look: {}", e),
+                }
+            };
+            let text = if c.load(Ordering::Relaxed) { STOPPED_LOOK.to_string() } else { text };
+            let _ = tx.send(Ev::ToolEnd(call2, text, String::new()));
+        });
+        let t = ToolRun { call, what: format!("opening {} as the user does", cut(&at, 60)), started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Ok(Step::Tool(t))
+    }
+
+    // what the plan says must be seen when this step is done
+    fn shows_of(&self, step: &str) -> String {
+        self.todo.iter().find(|t| t.text == step).map(|t| t.shows.clone()).unwrap_or_default()
+    }
+
+    // The picture after a step's turn is there: the step goes on when it is right, gets a turn to fix what is wrong or
+    // to compare the picture with what it was to show, and does not end well when it still does not work after those.
+    fn looked(&mut self, report: &str, tx: &Sender<Ev>) -> Step {
+        use tools::look::Seen;
+        let Some(dr) = self.drive.take() else { return self.after_answer(tx) };
+        if report == STOPPED_LOOK {
+            self.stopped_request = true;
+            self.end_jobs();
+            self.save();
+            return Step::Idle;
+        }
+        let (i, total) = (self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0), self.todo.len());
+        let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
+        let cmd = tools::look::command(&at, "OUT.png").unwrap_or_default();
+        let seen = tools::look::judge(report, !shows.is_empty(), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
+        let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
+        let dr = match seen {
+            Seen::Bad(why, errors) => {
+                say(self, true, &why);
+                self.look_errors = errors;
+                if dr.look_fixes < MAX_LOOK_FIXES && dr.n < todo::MAX_STEPS {
+                    let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, Some(&why), report, &cmd);
+                    self.drive = Some(Drive { n: dr.n + 1, look_fixes: dr.look_fixes + 1, compared: true, cut: false, looped: false, resumed: false, repeated: None, ..dr });
+                    return self.submit_now(&prompt, tx);
+                }
+                // still so after its turns: the step did not end well, whatever its own check said
+                self.part = None;
+                if !self.fission_on() {
+                    self.look_known.append(&mut self.look_errors);
+                }
+                let check = crate::fission::Check { cmd: format!("open {} as the user does", at), code: Some(1), tail: why };
+                Drive { check: Some(check), firm: true, looked: true, ..dr }
+            }
+            Seen::Unknown(why) => {
+                say(self, false, &format!("no look was taken ({})", why));
+                Drive { looked: true, ..dr }
+            }
+            Seen::Fine(drawn) => {
+                self.drew |= drawn;
+                say(self, false, if drawn { "it shows something and reports no error" } else { "no error, nothing drawn yet" });
+                if !shows.is_empty() && !dr.compared && dr.n < todo::MAX_STEPS {
+                    let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, None, report, &cmd);
+                    self.drive = Some(Drive { n: dr.n + 1, looked: true, compared: true, ..dr });
+                    return self.submit_now(&prompt, tx);
+                }
+                Drive { looked: true, ..dr }
+            }
+        };
+        self.drive = Some(dr);
+        self.after_answer(tx)
+    }
+
+    // An answer is over (or the look after a step's turn): the next step goes, then the turns that review, run and test
+    // the work; with nothing left the request is over.
+    fn after_answer(&mut self, tx: &Sender<Ev>) -> Step {
+        if let Some(s) = self.next_step(tx) {
+            return s;
+        }
+        // the planning answer is over and no step came of it (the list was only marked done): the turns
+        // after it, the testing turns first of all, are no planning and keep their tools
+        self.plan_only = false;
+        // /code-reviewer with no step driving the work: the answer's changes are reviewed
+        if self.drive.is_none() {
+            if let Some(s) = self.review_part(tx) {
+                return s;
+            }
+        }
+        if let Some(s) = self.run_turn(tx) {
+            return s;
+        }
+        if let Some(s) = self.test_turn(tx) {
+            return s;
+        }
+        if let Some(s) = self.result_turn(tx) {
+            return s;
+        }
+        self.end_jobs();
+        if let Some(s) = self.fact_after(tx) {
+            return s;
+        }
+        Step::Idle
+    }
+
+    // the step's own look counts when it opened the result as the user does (not a server's address of the same page) and
+    // it was right: hurairah does not take it again
+    fn own_look(&mut self, cmd: &str, text: &str) {
+        let Some(at) = self.look_at.clone().filter(|_| cmd.contains("look") && tools::look::same(cmd, text, &self.look_at)) else { return };
+        let Some(step) = self.drive.as_ref().map(|d| d.text.clone()) else { return };
+        let seen = tools::look::judge(text, !self.shows_of(&step).is_empty(), self.drew, &todo::later_files(&self.todo, &step), &self.look_known);
+        crate::debuglog::log("own look", vec![("at", Json::str(&at)), ("seen", Json::str(&format!("{:?}", seen)))]);
+        if let tools::look::Seen::Fine(drawn) = seen {
+            self.drew |= drawn;
+            if let Some(d) = self.drive.as_mut() {
+                d.looked = true;
+                d.compared = true;
+            }
+        }
     }
 
     // /steps: the step that was given is done; the next open one goes
@@ -5185,7 +5345,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, nudged: false, repeated: None, firm: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, looked: false, compared: false, look_fixes: 0, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();
@@ -5223,8 +5383,10 @@ impl Repl {
         // the files later steps create: left to them (a worker for step 1 also wrote step 2's main.c)
         let later = todo::later_files(&self.todo, &item.text);
         let later = if later.is_empty() || fix.is_some() { String::new() } else { format!("\nFiles that later steps create (leave them to those steps; read them only if they exist): {}.", later.join(", ")) };
+        // how the result is opened, and what this step must show there
+        let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, "OUT.png").map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
         if !self.fission_on() {
-            let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text) + &later);
+            let prompt = fix.unwrap_or_else(|| todo::step_prompt(i, total, &item.text) + &later + &seen);
             return self.submit_now(&prompt, tx);
         }
         if self.fission.is_none() {
@@ -5235,7 +5397,7 @@ impl Repl {
         let request = self.request_line.clone().unwrap_or_default();
         let run = self.fission.as_mut().expect("made above");
         let doubt = if run.doubt(&item.text) { crate::fission::doubt_note() } else { String::new() };
-        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports) + &later) + &doubt;
+        let task = fix.unwrap_or_else(|| crate::fission::task_prompt(i, total, &item, &request, &run.reports) + &later + &seen) + &doubt;
         // the main chat waits; the worker starts with the shared prefix alone
         run.main = Some((std::mem::take(&mut self.messages), self.prompt_used));
         // the files as they are now, to say what the step changed (the reviewer's snapshot when it took one)
@@ -5479,6 +5641,7 @@ impl Repl {
         // the steps passed over: the answer at the end of the request says them too
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
         let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
+        let note = note + &self.look_at.as_ref().map(|t| format!("\nThe user opens the result this way: {}. Test it opened exactly so.", t)).unwrap_or_default();
         Some(self.submit_now(&(todo::test_prompt(&changed, self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &note), tx))
     }
 
@@ -5864,11 +6027,18 @@ impl Repl {
                     // /steps: a new plan (not an update of the list there is) whose steps do too much, or that merges
                     // the steps of a plan refused for that, is not saved: it is split into units first (a list sent with
                     // "keep": true is saved as it is). Marking a step done in the list there is is never checked again.
-                    Ok(items) if self.sw.steps && self.sw.todo && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::new_plan(&self.todo, &items) && todo::plan_check(&items, self.split_rejected).is_some() => {
-                        let note = todo::plan_check(&items, self.split_rejected).unwrap_or_default();
-                        self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
-                        self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
-                        self.add_result(&call, &note);
+                    Ok(items) if self.sw.steps && self.sw.todo && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::new_plan(&self.todo, &items) && (todo::plan_check(&items, self.split_rejected).is_some() || self.open_missing(&call, &items).is_some()) => {
+                        // both at once, so that a plan is not sent back twice
+                        let large = todo::plan_check(&items, self.split_rejected);
+                        let open = self.open_missing(&call, &items);
+                        self.open_asked |= open.is_some();
+                        if large.is_some() {
+                            self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
+                            self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
+                        } else {
+                            self.tool_line("todo · not saved: asking for a first step that shows something, and how the result is opened");
+                        }
+                        self.add_result(&call, &large.into_iter().chain(open).collect::<Vec<_>>().join("\n\n"));
                     }
                     Ok(items) => {
                         let items = todo::keep_context(&self.todo, items);
@@ -5912,6 +6082,10 @@ impl Repl {
                         self.todo = items;
                         self.todo_new = true;
                         self.listed = true;
+                        if let Some(t) = open_said(&call).filter(|t| self.look_at.as_ref() != Some(t) && self.sw.steps && tools::look::can()) {
+                            out(&format!("{}· opened after each step, as the user does: {}{}\n", self.c(DIM), cut(&t, 120), self.c(RESET)));
+                            self.look_at = Some(t);
+                        }
                         // the list written outside a step: this turn only plans; the code is written in the steps,
                         // each its own turn (a model can go on writing everything at once after its list)
                         // (a testing turn that only marks steps done goes on with its test)
@@ -6370,6 +6544,7 @@ impl Repl {
                     if let Some(d) = self.drive.as_mut() {
                         d.changed = true;
                         d.wrote = true;
+                        d.looked = false;
                         if crate::review::diff::is_code(path.trim()) {
                             d.unchecked += call.arg("content").map(|t| t.lines().count()).unwrap_or(0);
                         }
@@ -6405,6 +6580,7 @@ impl Repl {
                 if let Some(d) = self.drive.as_mut() {
                     d.changed = true;
                     d.wrote = true;
+                    d.looked = false;
                     if crate::review::diff::is_code(path.trim()) {
                         d.unchecked += e.added.len();
                     }
@@ -6593,6 +6769,9 @@ impl Repl {
             out_term("\r\x1b[2K");
         }
         hub::status("");
+        if call.name == LOOK_STEP {
+            return self.looked(text, tx);
+        }
         self.tool_line(line);
         // a step's last command and how it ended: /fission's report says it from this, not from the model
         if call.name == "command" && !call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false) {
@@ -6606,9 +6785,12 @@ impl Repl {
                 d.unchecked = 0;
             }
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
-                d.wrote |= tools::command::writes_file(&cmd);
+                let wrote = tools::command::writes_file(&cmd);
+                d.wrote |= wrote;
+                d.looked &= !wrote;
                 d.changed = true;
             }
+            self.own_look(&cmd, text);
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
                 if strong || !d.firm {
                     d.check = Some(crate::fission::check_of(&cmd, text));

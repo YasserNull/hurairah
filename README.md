@@ -129,6 +129,15 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   the picture shows (its main colours with the box each fills, and the picture as text) and what the page said: its
   errors, its console, and the scripts the browser refused to load. It needs
   `weston` with `weston-screenshooter`, or `xvfb-run` with ImageMagick's `import`; where neither is there it is not offered.
+- The result is opened after each step (needs what `look.sh` needs, and `/command auto` or a yes for the chat). The
+  plan says how the user opens it (`open` in the to-do list: a page's file or address, or the program's command) and what
+  must be seen after each step that changes it (`shows`); a plan that says neither for work with a page, or shows
+  nothing in its first two steps, is sent back once. After a step's turn hurairah opens it itself, exactly so
+  (`· step 2/5: opened index.html: ...`): a page that reports an error, a program that crashes, or a picture that is
+  blank where something was to be seen or was seen before goes back to the step with the report, twice at most, and
+  then the step did not end well. A picture that is right is given to the step once, to compare with what it was to
+  show. A look the step took itself in the same way since its last change counts. A page that only waits for a later
+  step's file is not failed. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
