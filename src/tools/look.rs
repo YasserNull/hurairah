@@ -7,6 +7,12 @@ use std::sync::OnceLock;
 
 pub const SCRIPT: &str = include_str!("../../include/look.sh");
 
+// what a command's output says of a picture the script took: Some(true) when it is blank, None when it took none
+pub fn blank(output: &str) -> Option<bool> {
+    let at = output.rfind("\npicture: ")?;
+    Some(output[at..].contains("NOTHING IS DRAWN"))
+}
+
 fn has(name: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())).unwrap_or(false)
 }
@@ -64,6 +70,13 @@ mod tests {
         assert_eq!(o.status.code(), Some(1));
         assert!(d.join("a.png").is_file());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_last_picture_counts() {
+        let (no, yes) = ("x\npicture: a.png, 9x9, 1 colours\nNOTHING IS DRAWN: the", "x\npicture: a.png, 9x9, 700 colours\n#000000");
+        assert_eq!((blank(no), blank(yes), blank("ls")), (Some(true), Some(false), None));
+        assert_eq!(blank(&format!("{}\n{}", no, yes)), Some(false));
     }
 
     #[test]

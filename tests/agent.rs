@@ -617,7 +617,7 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
             }
             2 => sse(&[content("Wrote app.py."), done("stop")]),
             3 => sse(&[content("Tested: it prints 1."), done("stop")]),
-            _ => sse(&[content("Ran it with python3 app.py: it printed 1."), done("stop")]),
+            _ => sse(&[content("Ran it with python3 app.py: it printed 1.\nResult: works"), done("stop")]),
         }
     }));
     let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
@@ -625,8 +625,11 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
     let got = got.lock().unwrap();
-    // the testing turn ran nothing: one more turn asks it to run the program
-    assert_eq!(got.len(), 4, "{}", got.len());
+    // the testing turn ran nothing: one more turn asks it to run the program; it says it did and ran nothing again, so
+    // the request goes on once (4), is asked for a run (5), and ends as not shown to work: nothing changed
+    assert_eq!(got.len(), 6, "{}", got.len());
+    assert!(got[4].contains("so the request is not over") && got[4].contains("no command ran the program"), "{}", got[4]);
+    assert!(out.contains("· this work is not shown to work: not shown - no command ran the program"), "{}", out);
     // notes are not what tests are for
     assert!(got[2].contains("You changed these files in this request: app.py.") && got[2].contains("add logs where it fails"), "{}", got[2]);
     assert!(got[2].contains("never say it runs when no run showed it"), "{}", got[2]);
@@ -647,7 +650,7 @@ fn a_testing_turn_that_only_looks_at_the_binary_is_asked_to_run_it() {
             3 => sse(&[cmd_call("c2", r#"{"cmd": "ls -l app.sh && file app.sh"}"#), done("tool_calls")]),
             4 => sse(&[content("It runs successfully."), done("stop")]),
             5 => sse(&[cmd_call("c3", r#"{"cmd": "timeout 10 sh ./app.sh; echo exit $?"}"#), done("tool_calls")]),
-            _ => sse(&[content("Ran it: it printed started, exit 0."), done("stop")]),
+            _ => sse(&[content("Ran it: it printed started, exit 0.\n**Result: works**"), done("stop")]),
         }
     }));
     let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
@@ -675,7 +678,86 @@ fn a_testing_turn_that_runs_the_program_is_not_asked_again_and_one_that_never_do
     }));
     let out = run(port, "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n");
     assert!(out.contains("· tests: no command ran the program, so it is not known to work"), "{}", out);
-    assert_eq!(got.lock().unwrap().len(), 6);
+    assert!(out.contains("· this work is not shown to work"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 8);
+}
+
+// writes app.sh, then `step` answers request n (3 on: the testing turn)
+fn tested_server(step: fn(usize, &str) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
+    server(Box::new(move |path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "printf 'exit 5' > app.sh"}"#), done("tool_calls")]),
+            2 => sse(&[content("Wrote app.sh."), done("stop")]),
+            _ if n > 40 => sse(&[content("runaway"), done("stop")]),
+            _ => step(n, body),
+        }
+    }))
+}
+
+const TESTED: &str = "/command auto\n/code-reviewer off\n/experts off\nwrite the app\n";
+
+#[test]
+fn a_test_that_does_not_show_the_work_working_does_not_end_the_request() {
+    // a real run ended with "never verified. Next turn, to actually finish it: ..." and the user had to say continue
+    let (port, got) = tested_server(|n, _| match n {
+        3 => sse(&[cmd_call("c3", r#"{"cmd": "sh app.sh"}"#), done("tool_calls")]),
+        4 => sse(&[content("Nothing came out. Next turn, to finish it: look why.\nResult: not shown - it prints nothing"), done("stop")]),
+        5 => sse(&[named_call("c5", "edit", r#"{"path": "app.sh", "old": "exit 5", "new": "echo hi"}"#), done("tool_calls")]),
+        6 => sse(&[cmd_call("c6", r#"{"cmd": "sh app.sh; echo ran"}"#), done("tool_calls")]),
+        _ => sse(&[content("It prints hi now.\nResult: works"), done("stop")]),
+    });
+    let out = run(port, TESTED);
+    assert!(out.contains("· tests: the work is not shown to work (not shown - it prints nothing): going on with it (1 of 2)"), "{}", out);
+    assert!(!out.contains("· this work is not shown to work") && out.contains("It prints hi now."), "{}", out);
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 7, "{}", out);
+    assert!(got[4].contains("Suspect the work first") && got[4].contains("there is none"), "{}", got[4]);
+}
+
+#[test]
+fn a_request_goes_on_twice_at_most_and_then_says_that_its_work_is_not_shown() {
+    // each round runs something and changes a file, and it still fails
+    let (port, got) = tested_server(|n, _| match n % 2 {
+        1 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "echo '# {}' >> app.sh; sh app.sh"}}"#, n)), done("tool_calls")]),
+        _ => sse(&[content(&format!("Try {}.\nResult: fails - exit 5", n)), done("stop")]),
+    });
+    let out = run(port, TESTED);
+    assert!(out.contains("(1 of 2)") && out.contains("(2 of 2)") && out.contains("· this work is not shown to work: fails - exit 5"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 8, "{}", out);
+    // the same result with no file changed: once is enough
+    let (port, got) = tested_server(|n, _| match n % 2 {
+        1 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "sh app.sh; echo {}"}}"#, n)), done("tool_calls")]),
+        _ => sse(&[content(&format!("Try {}.\nResult: fails - exit 5", n)), done("stop")]),
+    });
+    let out = run(port, TESTED);
+    assert!(!out.contains("(2 of 2)") && out.contains("· this work is not shown to work: fails - exit 5"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 6, "{}", out);
+}
+
+#[test]
+fn a_missing_result_line_is_asked_for_and_a_blank_picture_is_not_works() {
+    let (port, got) = tested_server(|n, body| match n {
+        3 => sse(&[cmd_call("c3", r#"{"cmd": "sh app.sh; printf 'x\npicture: a.png, 9x9, 1 colours\nNOTHING IS DRAWN: one colour\n'"}"#), done("tool_calls")]),
+        4 => sse(&[content("I ran it and it is fine."), done("stop")]),
+        5 if body.contains("Your answer has no result line") => sse(&[content("Result: works"), done("stop")]),
+        6 => sse(&[cmd_call("c6", r#"{"cmd": "sh app.sh; printf 'x\npicture: a.png, 9x9, 812 colours\n'"}"#), done("tool_calls")]),
+        _ => sse(&[content("Seen.\nResult: works"), done("stop")]),
+    });
+    let out = run(port, TESTED);
+    assert!(out.contains("the answer has no result line: asking for it"), "{}", out);
+    assert!(out.contains("(fails - the last picture taken of it is blank: nothing is drawn): going on with it (1 of 2)"), "{}", out);
+    assert!(!out.contains("· this work is not shown to work") && !out.contains("runaway"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 7, "{}", out);
+}
+
+#[test]
+fn a_testing_turn_that_only_repeats_itself_does_not_end_as_done() {
+    let (port, _got) = tested_server(|n, _| sse(&[cmd_call(&format!("c{}", n), r#"{"cmd": "sh app.sh"}"#), done("tool_calls")]));
+    let out = run(port, TESTED);
+    assert!(out.contains("· this work is not shown to work: not shown - the testing turn stopped before it was over") && !out.contains("runaway"), "{}", out);
 }
 
 #[test]

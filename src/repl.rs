@@ -1079,6 +1079,14 @@ pub struct Repl {
     stopped_request: bool,     // the request ended with Ctrl+C
     tested: bool,              // this request had its testing turn
     run_check: Option<bool>,   // in the testing turn: whether a command ran the program (not only looked at or built it)
+    testing: bool,             // the testing turn (or one that goes on after it) is what runs
+    result: Option<Option<String>>, // the last result line of the testing turns (todo::result_of)
+    result_asked: bool,        // the line was asked for once
+    test_steps: u64,           // the steps done when the last testing turn began
+    blank: bool,               // the last picture a testing turn took of the work shows nothing (tools::look)
+    result_rounds: usize,      // how often the request went on after a test that did not show the work working
+    result_before: Option<(String, Vec<(String, String)>)>, // the last such result and the files then
+    unshown: Option<String>,   // the request ends with its work not shown to work: why
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
@@ -1677,6 +1685,14 @@ impl Repl {
             tested: false,
             run_check: None,
             run_asked: false,
+            testing: false,
+            result: None,
+            result_asked: false,
+            test_steps: 0,
+            blank: false,
+            result_rounds: 0,
+            result_before: None,
+            unshown: None,
             split_rejected: None,
             text_code_asked: false,
             part: None,
@@ -2741,6 +2757,14 @@ impl Repl {
         self.tested = false;
         self.run_check = None;
         self.run_asked = false;
+        self.testing = false;
+        self.result = None;
+        self.result_asked = false;
+        self.test_steps = 0;
+        self.blank = false;
+        self.result_rounds = 0;
+        self.result_before = None;
+        self.unshown = None;
         self.split_rejected = None;
         self.text_code_asked = false;
         self.drive = None;
@@ -4742,7 +4766,7 @@ impl Repl {
                     out_term(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
                     hub::event("stats", stats_json(&stats, self.model.ctx, &self.clock(&a), finish.as_deref(), &line));
                 }
-                if calls.is_empty() && self.repeats.answer_repeats(&text) {
+                if calls.is_empty() && !(self.testing && self.drive.is_none() && todo::result_of(&text).is_some()) && self.repeats.answer_repeats(&text) {
                     self.log_loop("answer", &text, "an earlier answer in this request", if self.backs >= crate::repeat::MAX_BACKS { "the turn ended (the second repeat in a row)" } else { "dropped; asked again with a note that it was about to repeat itself" });
                     return self.go_back("repeat caught · answer: the same answer word for word as earlier in this request", &crate::repeat::answer_note(), tx);
                 }
@@ -4755,6 +4779,10 @@ impl Repl {
                     return Step::Answering(self.ask(tx.clone()));
                 }
                 if calls.is_empty() {
+                    // the testing turns' result, taken when it is said: a review's fix turn can come after it
+                    if self.testing && self.drive.is_none() {
+                        self.result = todo::result_of(&text).or(self.result.take());
+                    }
                     self.repeats.add_answer(&text);
                     self.backs = 0;
                     self.messages.push(with_reasoning(msg("assistant", &text), &a.think, &text));
@@ -4787,6 +4815,9 @@ impl Repl {
                         return s;
                     }
                     if let Some(s) = self.test_turn(tx) {
+                        return s;
+                    }
+                    if let Some(s) = self.result_turn(tx) {
                         return s;
                     }
                     self.end_jobs();
@@ -5403,6 +5434,9 @@ impl Repl {
             if let Some(run) = self.fission.as_ref().filter(|r| !r.passed.is_empty()) {
                 out(&format!("{}· not completed, passed over: {}{}\n", self.c(RED), cut(&run.passed.join("; "), 300), self.c(RESET)));
             }
+            if let Some(why) = self.unshown.take().filter(|_| !self.stopped_request) {
+                out(&format!("{}· this work is not shown to work: {}{}\n", self.c(RED), cut(&why, 300), self.c(RESET)));
+            }
             if self.sum.turns > 0 {
                 out(&format!("{}{}{}\n\n", self.c(DIM), summary_line(&self.sum, t.elapsed().as_secs_f64(), self.stopped_request), self.c(RESET)));
             }
@@ -5431,6 +5465,9 @@ impl Repl {
         // /code-reviewer: what the testing turn changes (its fixes) is reviewed too, once it is over
         self.part_start("test the files this request changed and fix what fails");
         self.run_check = Some(false);
+        self.testing = true;
+        self.result = None;
+        self.test_steps = self.sum.steps;
         // the steps passed over: the answer at the end of the request says them too
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
         let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
@@ -5448,11 +5485,63 @@ impl Repl {
         if self.run_asked {
             self.run_check = None;
             out(&format!("{}· tests: no command ran the program, so it is not known to work{}\n", self.c(DIM), self.c(RESET)));
+            // whatever its result line says, nothing ran
+            self.result = Some(Some("not shown - no command ran the program".into()));
             return None;
         }
         self.run_asked = true;
         out(&format!("{}· tests: the program was only looked at or built, not run: asking for a run{}\n", self.c(DIM), self.c(RESET)));
         Some(self.submit_now(&todo::run_prompt(&tools::look::note()), tx))
+    }
+
+    // The testing turns are over: the request ends when their result is that the work works. Otherwise it goes on, as its
+    // answer would else end it with the work not done and the user has to ask again (a real run did, twice: once with
+    // "next turn, to actually finish it", once with a blank picture). At most MAX_GO_ON times, and not again when the
+    // last time changed no file and ended the same; then the end of the request says that it is not shown to work.
+    fn result_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if !self.testing {
+            return None;
+        }
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        // steps ran since (a failed test's errors become fix steps): what they made is tested again
+        if self.sum.steps > self.test_steps {
+            self.tested = false;
+            self.run_asked = false;
+            if let Some(s) = self.test_turn(tx) {
+                return Some(s);
+            }
+        }
+        let why = match self.result.take() {
+            Some(None) if self.blank => "fails - the last picture taken of it is blank: nothing is drawn".into(),
+            Some(None) => {
+                self.testing = false;
+                return None;
+            }
+            Some(Some(why)) => why,
+            None if !self.result_asked => {
+                self.result_asked = true;
+                out(&format!("{}· tests: the answer has no result line: asking for it{}\n", dim, r));
+                return Some(self.submit_now(todo::RESULT_ASK, tx));
+            }
+            None => "not shown - the test gave no result".into(),
+        };
+        let _ = self.refresh_index();
+        let now = (why.clone(), self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>());
+        if self.result_rounds >= todo::MAX_GO_ON || self.result_before.as_ref() == Some(&now) {
+            self.testing = false;
+            self.unshown = Some(why);
+            return None;
+        }
+        self.result_before = Some(now);
+        self.result_rounds += 1;
+        self.result_asked = false;
+        self.run_check = Some(false);
+        self.run_asked = false;
+        self.went_on = false;
+        crate::debuglog::log("result", vec![("why", Json::str(&cut(&why, 300))), ("round", Json::Num(self.result_rounds as f64))]);
+        out(&format!("{}· tests: the work is not shown to work ({}): going on with it ({} of {}){}\n", dim, cut(&why, 160), self.result_rounds, todo::MAX_GO_ON, r));
+        self.part_start("find why the test did not show the work working, and fix it");
+        Some(self.submit_now(&todo::go_on_prompt(&cut(&why, 400), &tools::look::note()), tx))
     }
 
     // the first message in a project with no index (and the project context on): make one, so the map
@@ -6097,6 +6186,13 @@ impl Repl {
         } else {
             out(&format!("{}· {}: this message ends here{}\n\n", dim, what, r));
         }
+        // a testing turn cut short gave no result: the request does not end as if it had passed
+        if std::mem::take(&mut self.testing) {
+            self.unshown = Some(match self.result.take() {
+                Some(Some(why)) => why,
+                _ => "not shown - the testing turn stopped before it was over".into(),
+            });
+        }
         self.end_jobs();
         Step::Idle
     }
@@ -6418,6 +6514,9 @@ impl Repl {
                     d.firm = strong && (d.wrote || again);
                 }
             }
+        }
+        if let (true, "command", Some(b)) = (self.testing, call.name.as_str(), tools::look::blank(text)) {
+            self.blank = b;
         }
         // a step that only reads: said once, at half of its calls, while there are calls left to write with
         let (used, limit) = (self.turn_calls, self.sw.calls);

@@ -434,7 +434,7 @@ pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
 // `look`: how a window is looked at here (look.rs; "" where it cannot be)
 pub fn run_prompt(look: &str) -> String {
     let s = "Your testing only looked at the files or built them (a listing, `file`, a build): that shows the program exists, not that it works. Run it now with the command tool, with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`), and read its output and exit code. A program that keeps running (a window, a server, a loop) passes only with evidence that it does its work: a server answering, its log lines, or for a window a headless display (`xvfb-run`) and a check that the window exists (`xdotool search --name`, `xwininfo -root -tree`) where those are installed. If it exits at once with an error or shows no sign of working, find the cause and fix it, then run it again. If it cannot be verified here, say so plainly instead of saying it works.";
-    with_look(s, look)
+    with_look(&format!("{}{}", s, RESULT_LINE), look)
 }
 
 // The file names a step's text and context name (main.c, src/app/view.py, include/x.h): words with a file
@@ -637,6 +637,42 @@ mod scope_tests {
     }
 }
 
+// How a testing turn ends: hurairah goes by this line, not by the words before it
+pub const RESULT_LINE: &str = " End your answer with one line of its own that the application reads: `Result: works` only when a run you made showed the work doing what the request asks; `Result: fails - what is wrong` when it does not; `Result: not shown - what is missing` when no run showed it.";
+
+// asked when the testing turn's answer had no such line
+pub const RESULT_ASK: &str = "Your answer has no result line. From what your runs above showed, and nothing else, answer with that one line only: `Result: works`, `Result: fails - what is wrong` or `Result: not shown - what is missing`.";
+
+// after a test that did not show the work working, the request goes on this many times
+pub const MAX_GO_ON: usize = 2;
+
+// The result line of an answer (its last one): None inside for "works", else what is wrong or missing. Read loosely: a
+// model writes it in bold, as a list item, or with other words after "works".
+pub fn result_of(text: &str) -> Option<Option<String>> {
+    let line = text.lines().rev().find_map(|l| {
+        let l = l.trim().trim_start_matches(|c: char| !c.is_alphanumeric());
+        let rest = l.get(..6).filter(|h| h.eq_ignore_ascii_case("result")).map(|_| &l[6..])?;
+        let rest = rest.trim_start_matches(|c: char| c == '*' || c == '`' || c == ' ').strip_prefix(':')?;
+        Some(rest.trim_matches(|c: char| c == '*' || c == '`' || c.is_whitespace()).to_string())
+    })?;
+    let low = line.to_lowercase();
+    // "works, but ..." and "works on paper, not shown" are not "works"
+    let works = low.starts_with("works") && !["but", "not ", "except", "unverified", "fail"].iter().any(|w| low.contains(w));
+    if works {
+        return Some(None);
+    }
+    Some(Some(if line.is_empty() { "no result was given".into() } else { line }))
+}
+
+// The test did not show that the work works, and the request is not over with that: the turn that goes on
+pub fn go_on_prompt(why: &str, look: &str) -> String {
+    let s = format!(
+        "The test did not show that the work does what the request asks ({}), so the request is not over. Go on with it now; do not end with a list for a next turn, there is none.\n1. Suspect the work first. Follow what happens from how the user opens or starts it to the first thing it shows or does: does each file load that way, does an error come up on the way, which values reach the part that should show it? Print them or log them, and look at the values, not at the code alone.\n2. Then suspect the way you tested: try the same way on something tiny that surely works. If that fails too, the way of testing is wrong, not the machine: use another one.\n3. Fix the cause with the edit tool (only the lines that need it), take out what you added to find it, and test again the way the user uses it.{}",
+        why, RESULT_LINE
+    );
+    with_look(&s, look)
+}
+
 fn with_look(s: &str, look: &str) -> String {
     if look.is_empty() { s.to_string() } else { format!("{}\n{}", s, look) }
 }
@@ -648,8 +684,9 @@ pub fn test_prompt(changed: &[String], look: &str) -> String {
         list.push(format!("and {} more", changed.len() - 20));
     }
     let s = format!(
-        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.",
-        list.join(", ")
+        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.{}",
+        list.join(", "),
+        RESULT_LINE
     );
     with_look(&s, look)
 }
@@ -657,6 +694,30 @@ pub fn test_prompt(changed: &[String], look: &str) -> String {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn the_result_line_is_read_loosely_and_a_works_with_a_but_is_not_works() {
+        for t in ["Tested.\nResult: works", "**Result: works**", "- `Result: works`", "**Result:** works", "result: Works.", "Result: fails - x\nfixed it\nResult: works (exit 0)"] {
+            assert_eq!(result_of(t), Some(None), "{}", t);
+        }
+        assert_eq!(result_of("Result: fails - the page is blank"), Some(Some("fails - the page is blank".into())));
+        assert_eq!(result_of("**Result: not shown** - no run"), Some(Some("not shown** - no run".into())));
+        for t in ["Result: works but nothing was seen", "Result: works, not verified in a window", "Result:"] {
+            assert!(matches!(result_of(t), Some(Some(_))), "{}", t);
+        }
+        for t in ["It works.", "The result is good", "", "Résult: works"] {
+            assert_eq!(result_of(t), None, "{}", t);
+        }
+    }
+
+    #[test]
+    fn going_on_names_no_topic_and_asks_for_the_line_again() {
+        let p = go_on_prompt("not shown - x", "LOOK");
+        assert!(p.contains("(not shown - x)") && p.contains("`Result: works`") && p.ends_with("LOOK"), "{}", p);
+        for w in ["game", "webgl", "html", "firefox", "shader"] {
+            assert!(!p.to_lowercase().contains(w), "{}", w);
+        }
+    }
 
     fn it(t: &str, d: bool) -> Item {
         Item { text: t.into(), done: d, ..Item::default() }
