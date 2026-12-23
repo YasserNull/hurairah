@@ -6224,7 +6224,8 @@ impl Repl {
             dr.cut = true;
             return None;
         }
-        if self.went_on {
+        // a test whose answer at the limit says that the work works is over: a new turn would test it all again
+        if self.went_on || (self.testing && matches!(self.result, Some(None)) && !self.blank) {
             return None;
         }
         self.went_on = true;

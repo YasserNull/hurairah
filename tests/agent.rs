@@ -1377,3 +1377,15 @@ fn empty_calls_in_a_text_chat_are_asked_for_again_with_a_reminder() {
     assert!(got[2].contains(note) && got[3].contains(note) && got[3].contains("CALL command {\\\"cmd\\\": ...}"), "{}", got[3]);
     assert!(!got[4].contains(note), "{}", got[4]);
 }
+
+#[test]
+fn a_test_that_shows_the_work_working_at_the_limit_of_calls_is_not_done_again() {
+    let (port, got) = tested_server(|n, _| match n {
+        3..=6 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "sh app.sh; echo {}"}}"#, n)), done("tool_calls")]),
+        7 => sse(&[content("Seen.\nResult: works"), done("stop")]),
+        _ => sse(&[content(&format!("Again {}.\nResult: works", n)), done("stop")]),
+    });
+    let out = run(port, &TESTED.replace("write the app", "/calls 4\nwrite the app"));
+    assert_eq!(got.lock().unwrap().len(), 7, "{}", out);
+    assert!(out.contains("Seen.") && !out.contains("going on in a new turn") && !out.contains("not shown to work"), "{}", out);
+}
