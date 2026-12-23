@@ -4805,6 +4805,9 @@ impl Repl {
                     if let Some(s) = self.next_step(tx) {
                         return s;
                     }
+                    // the planning answer is over and no step came of it (the list was only marked done): the turns
+                    // after it, the testing turns first of all, are no planning and keep their tools
+                    self.plan_only = false;
                     // /code-reviewer with no step driving the work: the answer's changes are reviewed
                     if self.drive.is_none() {
                         if let Some(s) = self.review_part(tx) {
@@ -5876,7 +5879,11 @@ impl Repl {
                             // only for a new plan: on the list there is, a step is done only in its own turn (a
                             // real run's next request marked a stopped step done with no check)
                             let no_code = self.written.is_empty() && self.touched.is_empty() && todo::new_plan(&self.todo, &items);
-                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code, &same)
+                            // every step of this request's list is done: a line added as done says what was just done
+                            // (a check, a look), and is no step to open again (a real run gave "verified by ..." to
+                            // three workers, who did the same check again until their repeats ended them)
+                            let record = self.listed && !self.todo.is_empty() && todo::next_open(&self.todo).is_none();
+                            todo::guard(&self.todo, items, driving.as_ref().map(|(i, t)| (*i, t.as_str())), no_code || record, &same)
                         } else {
                             (items, vec![])
                         };
@@ -5902,7 +5909,8 @@ impl Repl {
                         self.listed = true;
                         // the list written outside a step: this turn only plans; the code is written in the steps,
                         // each its own turn (a model can go on writing everything at once after its list)
-                        if self.drive.is_none() && self.sw.steps && self.sw.todo {
+                        // (a testing turn that only marks steps done goes on with its test)
+                        if self.drive.is_none() && self.sw.steps && self.sw.todo && (!self.testing || todo::next_open(&self.todo).is_some()) {
                             self.plan_only = true;
                             res.push_str(&format!("\n{}", todo::plan_saved(&self.todo)));
                         }

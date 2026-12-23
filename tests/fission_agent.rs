@@ -1021,3 +1021,37 @@ fn tests_that_add_a_step_each_time_do_not_go_on_for_ever() {
     assert_eq!(out.matches("testing them").count(), 3, "{}", out);
     assert!(out.contains("· this work is not shown to work: fails - fault (the last test's result; the steps after it were not tested)"), "{}", out);
 }
+
+#[test]
+fn a_testing_turn_after_the_last_step_was_marked_done_keeps_its_tools() {
+    // a real run: the main agent marked the last step done, the "finish this planning answer in text only, no tool runs"
+    // of that turn stayed on, and the testing turns could run nothing: "Plan, to run next turn: ..." ended the request
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        let testing = n > 0 && msgs(body).iter().any(|m| m.dump().contains("Now test the work before you call it done"));
+        let ran = n > 0 && msgs(body).iter().filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool")).any(|m| m.dump().contains("seen working"));
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            2 => sse(&[content("Planned."), done("stop")]),
+            3 => sse(&[call("c1", "command", r#"{"cmd": "echo 'echo seen working' > app.sh; exit 3"}"#), done("tool_calls")]),
+            4 => sse(&[content("Done."), done("stop")]),
+            5 => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+            6 => sse(&[content("Marked done: it is there."), done("stop")]),
+            // the testing turn puts the list in order first, then runs the program
+            7 if testing => sse(&[call("t3", "todo", r#"{"items": [{"text": "only step", "done": true}, {"text": "tested", "done": true}]}"#), done("tool_calls")]),
+            8 if testing => sse(&[call("c2", "command", r#"{"cmd": "sh app.sh"}"#), done("tool_calls")]),
+            _ if ran => sse(&[content("Seen.\nResult: works"), done("stop")]),
+            _ => sse(&[content(&format!("Plan, to run next turn {}.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    for b in got.iter().filter(|b| b.contains("Now test the work before you call it done")) {
+        assert!(!b.contains("Finish this planning answer now in text only") && tools_of(b).contains("\"command\""), "{}\n{}", b, out);
+    }
+    // the line it added as done is what it did, not a step for a worker
+    assert!(!out.contains("kept open") && !out.contains("step 2/2"), "{}", out);
+    assert!(got.len() >= 9 && !out.contains("not shown to work") && !out.contains("next turn"), "{} {}", got.len(), out);
+}
