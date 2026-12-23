@@ -2081,6 +2081,11 @@ impl Repl {
             }
             // piped mode: take the next line once idle
             if matches!(busy, Step::Idle) && !self.tty {
+                if pending.is_empty() {
+                    if let Some(hub::Input::Line(l)) = web_queue.pop_front() {
+                        pending.push_back(l);
+                    }
+                }
                 if let Some(line) = pending.pop_front() {
                     if line.trim().is_empty() {
                         continue; // an empty line is only an answer to an advisor's question (its recommended option)
@@ -2192,23 +2197,25 @@ impl Repl {
                     continue;
                 }
                 Ev::Web(i) => {
-                    if self.tty {
-                        // a message waits while an answer runs; Stop and an option do not wait behind it
-                        if matches!(i, hub::Input::Line(_)) {
-                            web_queue.push_back(i);
-                        } else {
-                            web_queue.push_front(i);
-                        }
-                    } else {
-                        match i {
-                            hub::Input::Set(_) => {}
-                            hub::Input::Line(l) | hub::Input::Key(l) => pending.push_back(l),
-                            hub::Input::Stop => {
-                                if !matches!(busy, Step::Idle) {
-                                    let _ = tx.send(Ev::WebKeys(vec![0x03]));
-                                }
+                    // whether a message is an answer is settled when it comes: one that was sent before the question
+                    // showed waits for its turn, and never answers it (its first letter could be a yes)
+                    let i = match i {
+                        hub::Input::Line(l) if self.web_answers(&busy, &l) => hub::Input::Key(l),
+                        i => i,
+                    };
+                    match i {
+                        hub::Input::Set(_) => {}
+                        hub::Input::Line(_) => web_queue.push_back(i),
+                        // one answer to one question: a second press must not answer the next one
+                        hub::Input::Key(_) if !Self::is_question(&busy) || web_wait || matches!(web_queue.front(), Some(hub::Input::Key(_))) => {}
+                        hub::Input::Key(l) if !self.tty => pending.push_front(l),
+                        hub::Input::Stop if !self.tty => {
+                            if !matches!(busy, Step::Idle) {
+                                let _ = tx.send(Ev::WebKeys(vec![0x03]));
                             }
                         }
+                        // Stop and an option do not wait behind the messages
+                        _ => web_queue.push_front(i),
                     }
                     continue;
                 }

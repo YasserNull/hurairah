@@ -240,6 +240,17 @@ impl Repl {
         }
     }
 
+    // whether a message written on the page answers the question that waits: where an answer is typed it does; where
+    // one is picked, only the option itself, by its letter or its name
+    pub(super) fn web_answers(&self, busy: &Step, line: &str) -> bool {
+        let l = line.trim();
+        match self.web_ask(busy) {
+            Some((_, _, true)) => !l.starts_with('/'),
+            Some((_, opts, false)) => opts.iter().any(|(name, _, send)| l.eq_ignore_ascii_case(send) || l.eq_ignore_ascii_case(name)),
+            None => false,
+        }
+    }
+
     // keep the page's state in step with the loop's: running or not, the question waiting
     pub(super) fn web_sync(&self, busy: &Step) {
         if self.web.is_none() {
@@ -283,10 +294,6 @@ impl Repl {
                     if idle {
                         queue.pop_front();
                         return Some(typed(&l));
-                    }
-                    if q {
-                        queue.pop_front();
-                        return Some(self.answer_bytes(busy, &l));
                     }
                     return None;
                 }

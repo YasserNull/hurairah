@@ -377,3 +377,43 @@ fn every_setting_of_the_page_can_be_set() {
     thread::sleep(Duration::from_millis(400));
     assert!(get(wport, "/state").starts_with("HTTP/1.1 200"));
 }
+
+// a message sent while an answer runs waits its turn: the question that comes meanwhile is not answered by it, though
+// its first letter is one of the options (a: always)
+#[test]
+fn a_message_that_waits_does_not_answer_a_question() {
+    let (mport, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = model(path) {
+            return r;
+        }
+        if n == 1 {
+            thread::sleep(Duration::from_millis(600));
+            let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"cmd\": \"touch ran-it\"}"}}]}}]}"#;
+            sse(&[call.to_string(), done("tool_calls")])
+        } else {
+            sse(&[content(&format!("answer {}", n)), done("stop")])
+        }
+    }));
+    let wport = free_port();
+    let run = start(mport, &["--web", &wport.to_string(), "--web-plain", "--no-password"], "waits");
+    wait_for(&run.out, "no password (--no-password)", 20);
+    let events = listen(wport);
+    let send = |p: &str, t: &str| assert!(post(wport, p, &format!("{{\"text\":\"{}\"}}", t), None).starts_with("HTTP/1.1 204"));
+    send("/set", "/approval off");
+    send("/send", "what does it print?");
+    wait_for(&events, "\ndata: true", 10);
+    send("/send", "and what about the next one?");
+    wait_for(&events, "event: ask\n", 20);
+    send("/send", "also this?"); // sent while the question waits: not an option, so it waits too
+    thread::sleep(Duration::from_millis(500));
+    let s = events.lock().unwrap().clone();
+    assert!(!s.contains("event: ask_end") && !s.contains("event: tool\n"), "{}", s);
+    assert_eq!(got.lock().unwrap().len(), 1);
+    // two presses are one answer
+    send("/key", "n");
+    send("/key", "y");
+    let s = wait_for(&events, "answer 4", 20);
+    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("no {:?} in {}", w, s));
+    assert!(at("and what about the next one?") < at("answer 3") && at("answer 3") < at("also this?"), "{}", s);
+    assert!(!s.contains("exit 0"), "{}", s);
+}
