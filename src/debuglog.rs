@@ -17,11 +17,13 @@ pub fn log(event: &str, fields: Vec<(&str, Json)>) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut kv = vec![("time", Json::Num(now as f64)), ("event", Json::str(event))];
     kv.extend(fields);
-    let line = Json::obj(kv).dump();
+    // the line and its end in one write: threads and other hurairah processes write here too, and two writes for a
+    // line let another's come between them
+    let line = Json::obj(kv).dump() + "\n";
     let dir = crate::session::home();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("debug.log")) {
-        let _ = writeln!(f, "{}", line);
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
