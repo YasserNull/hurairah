@@ -180,7 +180,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             ],
         ),
         "write" => (
-            "Write a new file, or one that is empty. A file that exists and has text is not written again: change it with the edit tool. Write a new file in parts: one call for each part of at most about 150 lines (the first part, then the next ones with append true, which adds to the file this request started), and check each part (run it, or read it back) before you write the next; a whole file at once is slow to write and hard to fix when one part is wrong. Folders on the path are made.",
+            "Write a new file, or one that is empty. A file that exists and has text is not written again: change it with the edit tool. Write a new file in parts: one call for each part of at most about 80 lines (the first part, then the next ones with append true, which adds to the file this request started), and check each part (run it, or read it back) before you write the next; a whole file at once is slow to write and hard to fix when one part is wrong. Folders on the path are made.",
             vec![
                 ("path", "string", "the file's path from the folder you work in"),
                 ("content", "string", "the text of the file, or of this part of it"),

@@ -139,7 +139,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   `· the plan is saved: the calls in this answer wait for their steps`), and step 1 starts by itself, so no code is
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
-  already is checked, tested and reviewed. A step's turn writes at most 150 lines at a time: a write, an edit's new
+  already is checked, tested and reviewed. A step's turn writes at most 80 lines at a time, and no more than 80 lines of code without a check between them: a write, an edit's new
   text or a command that writes a code file over that is refused before anything is written
   (`write big.py · not run: 200 lines at once (at most 150 in a step)`), and the model writes a part, checks it and
   adds the next. What the planning turn marks done before any code is written (its
@@ -308,7 +308,7 @@ then the call is drawn the same way.
   takes them out). The model gets back a short diff and the new lines around the change with their numbers
   (`· Edited src/a.rs · lines 12-14 → 3 lines`). Paths stay inside the folder. Asked about like a command (the
   diff shows first); `/command auto` or `/approval on` does not ask.
-- `write` (with `/command` on): writes a new or empty file, in parts of about 150 lines (the next parts with
+- `write` (with `/command` on): writes a new or empty file, in parts of about 80 lines (the next parts with
   `append`, which adds only to a file this request started). A file that exists is refused with `/edit-only` on.
   Asked about like a command.
 - `research`: the deep research below; its report goes back to the model, which writes the answer.

@@ -91,6 +91,7 @@ struct Drive {
     told: bool,   // it was told once that its check passed, so it ends (todo::finish_prompt)
     changed: bool, // a file was written or edited after its last check
     wrote: bool,  // a file was written or edited in this step's turns
+    unchecked: usize, // lines of code written since a command last ran or built the work (command::PART_LINES at most)
     nudged: bool, // it was told once that half of its calls went and nothing was written
     repeated: Option<String>, // the call that came again and again, when that ended its last turn
     firm: bool,   // `check` ran a program or a build after the step wrote something (or in a step tried again): a look at
@@ -5181,7 +5182,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, nudged: false, repeated: None, firm: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.plan_only = false;
@@ -5928,6 +5929,12 @@ impl Repl {
                     self.tool_line(&format!("{} {} · not run: {} lines at once (at most {} in a step)", name, cut(call.arg("path").unwrap_or_default().trim(), 60), n, tools::command::PART_LINES));
                     self.add_result(&call, &tools::command::part_refusal(if name == "write" { "write" } else { "edit" }, n));
                 }
+                // and the parts together: past that many lines with no run or build in between, a check comes first
+                "edit" | "write" if self.unchecked_over(&call) > 0 => {
+                    let (n, u) = (self.unchecked_over(&call), self.drive.as_ref().map(|d| d.unchecked).unwrap_or(0));
+                    self.tool_line(&format!("{} {} · not run: {} lines not checked yet, a check comes first", name, cut(call.arg("path").unwrap_or_default().trim(), 60), u));
+                    self.add_result(&call, &tools::command::unchecked_refusal(u, n));
+                }
                 "edit" | "write" if !self.named_first().is_empty() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
                     let first = self.named_first();
                     self.tool_line(&format!("{} · not run: first {}", name, first.join(", ")));
@@ -6329,6 +6336,17 @@ impl Repl {
         Some((rel.clone(), todo::later_note(&rel, j, &text)))
     }
 
+    // a step's write or edit that would leave more than PART_LINES lines of code unchecked: its lines, else 0. The first
+    // part after a check always goes, and so does everything where no command may run.
+    fn unchecked_over(&self, call: &Call) -> usize {
+        let Some(d) = self.drive.as_ref().filter(|d| d.unchecked > 0 && self.sw.command.on()) else { return 0 };
+        if !call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) {
+            return 0;
+        }
+        let n = call.arg(if call.name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0);
+        if n > 0 && d.unchecked + n > tools::command::PART_LINES { n } else { 0 }
+    }
+
     // edit: the change is made in the folder hurairah runs in (where commands run), and the result goes back
     fn file_tool(&mut self, call: &Call) {
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -6343,6 +6361,9 @@ impl Repl {
                     if let Some(d) = self.drive.as_mut() {
                         d.changed = true;
                         d.wrote = true;
+                        if crate::review::diff::is_code(path.trim()) {
+                            d.unchecked += call.arg("content").map(|t| t.lines().count()).unwrap_or(0);
+                        }
                     }
                     self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
                     // placeholder data (a table of zeros) is said at once, while the step can still fill it in
@@ -6374,6 +6395,9 @@ impl Repl {
                 if let Some(d) = self.drive.as_mut() {
                     d.changed = true;
                     d.wrote = true;
+                    if crate::review::diff::is_code(path.trim()) {
+                        d.unchecked += e.added.len();
+                    }
                 }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
                 self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
@@ -6523,6 +6547,9 @@ impl Repl {
             let strong = tools::command::runs_or_builds(&cmd);
             // a step tried again has to show that it works, also when its new worker wrote nothing
             let again = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) > 0)).unwrap_or(false);
+            if let (Some(d), true) = (self.drive.as_mut(), strong) {
+                d.unchecked = 0;
+            }
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
                 d.wrote |= tools::command::writes_file(&cmd);
                 d.changed = true;

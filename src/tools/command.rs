@@ -48,7 +48,7 @@ impl Ran {
     }
 }
 
-// lines of one command past which it is a whole file written at once (the parts asked for are ~150 lines)
+// lines of one command past which it is a whole file written at once (the parts asked for are ~80 lines)
 pub const LONG_LINES: usize = 200;
 
 // A command that writes a long file in one go (a here-document or a redirect over LONG_LINES lines) gets a
@@ -80,14 +80,24 @@ pub fn lookup_note(cmd: &str) -> Option<String> {
 // the note itself (the write tool gives it too, for a long part)
 pub fn parts_text(lines: usize) -> String {
     format!(
-        "(That was {} lines at once. Write a new file in parts: one write call for each part of at most about 150 lines (the first part, then the next ones with append true), and check each part before you write the next. A file that exists is changed with the edit tool.)",
+        "(That was {} lines at once. Write a new file in parts: one write call for each part of at most about 80 lines (the first part, then the next ones with append true), and check each part before you write the next. A file that exists is changed with the edit tool.)",
         lines
     )
 }
 
 // In a step's turn, the most lines one write, one edit's new text or one command that writes a file may hold: more is
 // refused before anything is written (a note after the write left the worker writing large parts all the same)
-pub const PART_LINES: usize = 150;
+// (150 before: in a real run the steps that wrote 309, 116 and 84 lines before their first check were the ones that
+// had to be done again, and those that went well wrote under 60)
+pub const PART_LINES: usize = 80;
+
+// The same number is the most code a step has written and not checked: past it the next part waits for a check
+pub fn unchecked_refusal(unchecked: usize, lines: usize) -> String {
+    format!(
+        "not done: this step has written {} lines of code since its last check, and this part has {} more: at most {} go unchecked. Nothing was written. Run what is there now with the command tool (the smallest run or test that reaches the lines just written), fix what it shows, then write this part.",
+        unchecked, lines, PART_LINES
+    )
+}
 
 // what a write, an edit or a command over PART_LINES gets back in a step's turn (nothing was written)
 pub fn part_refusal(what: &str, lines: usize) -> String {
