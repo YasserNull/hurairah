@@ -112,7 +112,7 @@ pub fn list(all: &[Session]) -> Json {
                 let turns = c.archive.iter().filter_map(|p| p.as_arr()).flatten().chain(c.messages.iter()).filter(|m| text(m, "role") == "user" && !crate::compact::is_summary(m)).count();
                 Json::obj(vec![
                     ("id", Json::str(&id_of(&c.file))),
-                    ("title", Json::str(&c.title)),
+                    ("title", Json::str(c.title.split(" (The user named").next().unwrap_or(""))), // a chat saved before titles left the note out
                     ("model", Json::str(&c.model)),
                     ("updated", Json::Num(c.updated as f64)),
                     ("turns", Json::Num(turns as f64)),

@@ -80,7 +80,8 @@ pub fn title_of(messages: &[Json]) -> String {
     // a compacted chat: its first request is kept in the summary message
     let kept = first.and_then(|m| m.get(crate::compact::KEY)).and_then(|c| c.get("first")).and_then(Json::as_str);
     let text = kept.or_else(|| first.and_then(|m| m.get("content")).and_then(Json::as_str)).unwrap_or("");
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // as it was typed: the note an @ word or a skill adds to the message is not part of its title
+    let line = crate::web::view::asked(text).split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 70 {
         line.chars().take(69).collect::<String>() + "…"
     } else {

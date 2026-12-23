@@ -108,3 +108,12 @@ fn a_compacted_chat_keeps_its_archive_and_its_first_question_as_title() {
     assert!(plain.to_json().get("archive").is_none());
     let _ = fs::remove_dir_all(&root);
 }
+
+// an @ word adds a note for the model to the message: the chat's title is only what was typed
+#[test]
+fn a_title_leaves_out_the_note_an_at_word_adds() {
+    let m = |c: &str| vec![Json::obj(vec![("role", Json::str("user")), ("content", Json::str(c))])];
+    let t = hurairah::session::title_of(&m("@search a question\n\n(The user named the search tool: call it.)"));
+    assert_eq!(t, "@search a question");
+    assert_eq!(hurairah::session::title_of(&m("two\nlines (The user is me)")), "two lines (The user is me)");
+}
