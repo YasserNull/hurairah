@@ -322,6 +322,25 @@ fn segments(cmd: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+// Does a command install or download a program or a library? The planner only looks at what is here: a real one fetched
+// two browsers into the user's /tmp to see a page that `look` shows without them. (what it installs with, for the line)
+pub fn installs(cmd: &str) -> Option<String> {
+    segments(cmd).iter().find_map(|seg| {
+        let (name, args) = first(seg);
+        let has = |w: &[&str]| args.iter().filter(|a| !a.starts_with('-')).take(3).any(|a| w.contains(&a.as_str()));
+        let yes = match name.as_str() {
+            "npm" | "pnpm" | "yarn" | "bun" => has(&["install", "i", "add", "ci"]),
+            "npx" | "pnpx" | "bunx" => has(&["install"]),
+            "pip" | "pip3" | "pipx" | "uv" | "gem" | "cargo" | "go" | "brew" | "snap" | "flatpak" | "conda" | "playwright" => has(&["install", "add"]),
+            "apt" | "apt-get" | "dnf" | "yum" | "zypper" | "apk" => has(&["install", "add"]),
+            "pacman" => args.iter().any(|a| a.starts_with("-S") && !a.starts_with("-Ss") && !a.starts_with("-Si")),
+            n if n.starts_with("python") => args.windows(3).any(|w| w[0] == "-m" && w[1] == "pip" && w[2] == "install"),
+            _ => false,
+        };
+        yes.then_some(name)
+    })
+}
+
 // commands that only move around, set up or write: a segment made of these checks nothing
 const NOT_CHECKS: &[&str] = &["cd", "pushd", "popd", "export", "set", "unset", "source", ".", "mkdir", "touch", "chmod", "cp", "mv", "rm", "ln", "echo", "printf", "tee", "git", "sleep", "kill", "pkill", "clear"];
 
@@ -400,6 +419,21 @@ pub fn git_change(cmd: &str) -> Option<String> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::installs;
+
+    #[test]
+    fn what_installs_is_told_from_what_looks() {
+        for c in ["cd /tmp && timeout 60 npm install puppeteer-core 2>&1 | tail -3", "npx @puppeteer/browsers install chrome@stable", "sudo apt-get install -y x", "python3 -m pip install y", "cargo install z", "pacman -S q"] {
+            assert!(installs(c).is_some(), "{}", c);
+        }
+        for c in ["npm ls", "npm run build", "pip list", "cargo build", "grep -n install README.md", "which npm pip", "pacman -Ss q", "echo npm install"] {
+            assert_eq!(installs(c), None, "{}", c);
+        }
+    }
 }
 
 #[cfg(test)]

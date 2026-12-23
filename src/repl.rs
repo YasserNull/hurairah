@@ -5144,6 +5144,21 @@ impl Repl {
         self.plan_only && self.drive.is_none() && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
     }
 
+    // the request is being planned: the planner's instructions are in, and there is no step yet
+    fn planning(&self) -> bool {
+        self.sw.steps && self.sw.todo && self.planner_used && !self.listed && !self.testing && self.drive.is_none() && !self.fission.as_ref().map(|f| f.working()).unwrap_or(false)
+    }
+
+    // the planner's instructions, with how a page or a window is looked at here: a planner that did not know of it went
+    // looking for a browser of its own to install
+    fn planner_text(&self) -> String {
+        let look = if self.sw.command.on() { tools::look::note() } else { String::new() };
+        let p = crate::fission::planner(self.fission_on());
+        if look.is_empty() { p } else { format!("{}
+
+{}", p, look) }
+    }
+
     // /steps: the planner was brought in for this request but the answer ended with no to-do list (a model can
     // follow the plan in its head and write everything at once): one turn asks for the list, so the work then
     // goes one step, one unit of code, at a time. Once per request.
@@ -5974,7 +5989,7 @@ impl Repl {
                         Some(t) if name == "programmer" && !self.planner_used && self.sw.steps && self.sw.todo => {
                             self.planner_used = true;
                             self.tool_line("Expert programmer · its instructions, with the planner's (code work is planned first)");
-                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", crate::fission::planner(self.fission_on()), t));
+                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", self.planner_text(), t));
                         }
                         Some(t) => {
                             if name == "planner" {
@@ -5986,11 +6001,11 @@ impl Repl {
                             if name == "planner" && self.sw.steps && self.sw.todo {
                                 self.tool_line("Expert planner · its instructions, with the programmer's (code is planned as units)");
                                 let p = crate::experts::text("programmer").unwrap_or_default();
-                                self.add_result(&call, &format!("The planner expert's instructions. Follow them for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions, for the code parts (its units are the plan's steps):\n\n{}", crate::fission::planner(self.fission_on()), p));
+                                self.add_result(&call, &format!("The planner expert's instructions. Follow them for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions, for the code parts (its units are the plan's steps):\n\n{}", self.planner_text(), p));
                                 continue;
                             }
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
-                            let t = if name == "planner" { crate::fission::planner(self.fission_on()) } else { t.to_string() };
+                            let t = if name == "planner" { self.planner_text() } else { t.to_string() };
                             self.add_result(&call, &format!("The {} expert's instructions. Follow them for this request:\n\n{}", name, t));
                         }
                         None => {
@@ -6299,6 +6314,15 @@ impl Repl {
                             let n = cmd.lines().count();
                             self.tool_line(&format!("Did not run {} · {} lines at once (at most {} in a step)", cut(&cmd, 60), n, tools::command::PART_LINES));
                             self.add_result(&call, &tools::command::part_refusal("command", n));
+                            continue;
+                        }
+                    }
+                    // the planning only looks at what is here: it installs nothing, unless the request asks for it
+                    if self.planning() {
+                        let asked = self.request_line.as_deref().map(|l| ["install", "download", "ثبت", "نزل"].iter().any(|w| l.to_lowercase().contains(w))).unwrap_or(false);
+                        if let (Some(w), false) = (tools::command::installs(&cmd), asked) {
+                            self.tool_line(&format!("Did not run {} · {} installs, and this is the planning", cut(&cmd, 60), w));
+                            self.add_result(&call, &todo::install_note(&w));
                             continue;
                         }
                     }
@@ -6972,7 +6996,7 @@ impl Repl {
         }
         self.fix_known.extend(errs.into_iter().map(|e| (e, cmd.clone())));
         // the planner's instructions come with the errors when this request has not had them yet
-        let planner = if self.planner_used { None } else { Some(crate::fission::planner(self.fission_on())) };
+        let planner = if self.planner_used { None } else { Some(self.planner_text()) };
         self.planner_used = true;
         self.plan_asked = true;
         self.drive = None;

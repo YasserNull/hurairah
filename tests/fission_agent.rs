@@ -1290,3 +1290,24 @@ fn a_plan_that_leaves_module_files_in_a_page_opened_from_disk_is_sent_back() {
     assert!(out.contains("todo · not saved: the page is opened from disk, and it loads module files"), "{}", out);
     assert!(got[2].contains("Make the first step change that") && out.contains("· step 1/1: a.js as a plain script"), "{}", out);
 }
+
+#[test]
+fn the_planning_installs_nothing_and_knows_how_a_page_is_looked_at() {
+    // a real planner downloaded two browsers to see a page that the look script shows without them
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("x1", "expert", r#"{"name": "planner"}"#), done("tool_calls")]),
+            2 => sse(&[call("c1", "command", r#"{"cmd": "cd /tmp && npm install nosuch-package-here"}"#), done("tool_calls")]),
+            3 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the one part"}]}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(got[1].contains("To see what a window or a page shows here, run"), "{}", out);
+    assert!(out.contains("Did not run cd /tmp && npm install nosuch-package-here · npm installs, and this is the planning"), "{}", out);
+    assert!(got[2].contains("installing it is the user's choice"), "{}", out);
+}

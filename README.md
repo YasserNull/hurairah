@@ -141,6 +141,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   show. A look the step took itself in the same way since its last change counts. A page that only waits for a later
   step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour). While
   nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
+- While a request is planned nothing is installed or downloaded with a package manager (`· Did not run ... · npm installs,
+  and this is the planning`), unless the request speaks of it: the plan says what is missing, and it is your choice.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it

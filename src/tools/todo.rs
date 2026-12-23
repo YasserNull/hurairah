@@ -280,6 +280,11 @@ pub fn module_note(items: &[Item], page: &str) -> Option<String> {
     (!known).then(|| format!("not saved: the user opens {} from disk, and it loads its scripts as modules now (type=\"module\" with src, or an import map). A browser refuses those from disk, so nothing of this plan would run. Make the first step change that: plain script tags in the order they depend on each other, a build of each library that sets a global, and no import or export in the project's own files (say so in the context of every step that writes or changes one).", page))
 }
 
+// the planning turn does not install anything
+pub fn install_note(with: &str) -> String {
+    format!("not run: this is the planning, and it installs or downloads nothing (`{}`). Plan with what is on this machine; when the work cannot do without something that is missing, say so in the plan, because installing it is the user's choice. A page or a window is looked at with the script your instructions name, which needs nothing more.", with)
+}
+
 // what a step's turn is told of it: how the work is opened, and what must be seen when the step is done
 pub fn shows_note(open: &str, shows: &str, look: &str) -> String {
     let see = if shows.is_empty() { "This step was not planned to change what is seen; nothing may break.".to_string() } else { format!("What must be seen when this step is done: {}.", shows.trim_end_matches('.')) };
