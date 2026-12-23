@@ -692,11 +692,24 @@ Open the address on a phone or another computer on the same network and type the
 so the PIN is typed once per device per run. `/web` shows the address and PIN again, `/web on` starts the page
 while hurairah runs (port 8765) and `/web off` stops it. It works the same in Termux on a phone.
 
+- **What it shows.** Answers with their markdown, tables and coloured code; each tool call as a small terminal with its
+  command, how it ended and its output; the thinking folded under one line. While the model works, a line above the
+  message box shows the prompt being read (tokens, speed, a bar) and then the writing speed; under each answer are the
+  same numbers the terminal prints, and at the top how full the context is.
+- **The drawer.** The saved chats, with a search. Pressing one only shows it; **Load** opens it in place of the current
+  chat, as `/resume` does (once the current answer ends).
+- **The ⋮ button.** Next to the message box: deep research, web search, a plan first or the programmer expert for the
+  next message, then new chat, compact, learn the project, and Settings. Nothing needs a `/` command, though typing `/`
+  still lists them.
+- **Settings.** From ⋮ or the drawer: the theme (the system's, light, dark or black) and a slider for the accent colour,
+  kept in that browser; and every switch the `/` commands set, kept in `~/.hurairah/settings`. One changed while an
+  answer runs applies when it ends.
 - **One chat, two places.** The page and the terminal show the same chat, and you can type in either. A message
   sent from the page while an answer runs waits its turn. On a terminal, the page's input goes in as the keys a
   person would press (a line it sends clears what is half typed on the terminal's line). Questions (run this
-  command?, save this lesson?, the advisor's questions, go on after the server stopped?) show as buttons; an answer
-  can also be typed. Stop is Ctrl+C. Thinking is folded under one line; the `/` menu is the terminal's.
+  command?, save this lesson?, the advisor's questions, go on after the server stopped?) show as buttons, and a
+  question that takes text can be answered in the message box. A message that waits never answers a question that
+  comes after it. Stop is Ctrl+C.
 - **No terminal.** Started with no terminal (a pipe, `nohup`), hurairah keeps running for the page after its
   input ends, and commands that need a yes ask the page.
 - **The PIN.** Six digits, new each run, shown only in the terminal. Five wrong PINs lock the door for a minute,
@@ -754,7 +767,8 @@ It speaks the OpenAI chat completions API that both serve:
   for word, the new chat; `src/repl/compact_ui.rs` when it runs and the request to the server.
 - `src/repl/replay.rs`: the whole saved chat drawn again by `/resume`.
 - `src/web/`: the web page: `server.rs` the routes and the event stream, `hub.rs` what the page shows (the chat's
-  events, the status, the question waiting) and its input, `auth.rs` the PIN and cookie, `http.rs` HTTP/1.1,
+  events, the status, the question waiting) and its input, `auth.rs` the PIN, the password and the cookie, `view.rs` a
+  saved chat as the page's events, `http.rs` HTTP/1.1,
   `tls.rs` TLS 1.3, `cert.rs` the certificate authority and the server certificate, `crypto/` SHA-256, HMAC,
   HKDF, ChaCha20-Poly1305, X25519, P-256 and ECDSA; `include/web/index.html` the page; `src/repl/web_ui.rs` the
   page in the REPL.
