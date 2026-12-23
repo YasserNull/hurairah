@@ -1073,6 +1073,7 @@ pub struct Repl {
     init_then: Option<String>, // an automatic /init is running for the project: this message goes once it is done
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
     touched: std::collections::HashMap<PathBuf, (usize, usize)>, // /edit-only: per file, its lines when this step first edited it and the lines its edits replaced or took out
+    libs: Arc<Mutex<tools::libs::Shelf>>, // the libraries' sources read for what is written (tools::libs)
     written: std::collections::HashSet<PathBuf>, // the files this request started with the write tool (append may add to them)
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     sum: Summary,             // this request's numbers, for the line at its end
@@ -1679,6 +1680,7 @@ impl Repl {
             at_start: vec![],
             written: Default::default(),
             touched: Default::default(),
+            libs: Default::default(),
             jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
             sum: Summary::default(),
             sum_from: None,
@@ -2749,6 +2751,7 @@ impl Repl {
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.written.clear();
         self.touched.clear();
+        self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();
         self.fix_known.clear();
         self.fix_planning = None;
         self.fix_rounds = 0;
@@ -5185,6 +5188,7 @@ impl Repl {
         self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
+        self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();
         self.plan_only = false;
         self.part_start(&text);
         // a fix step: its errors and only the lines around them, as they are now
@@ -5975,7 +5979,9 @@ impl Repl {
                         self.show_choice(&format!("{}{}?{} {}", self.c(BOLD), name, r, what), &RUN_CHOICES);
                         return Step::Confirm(call);
                     }
-                    self.file_tool(&call);
+                    if let Some(s) = self.file_tool(&call, tx) {
+                        return s;
+                    }
                 }
                 "command" if self.plan_only && self.drive.is_none() => {
                     self.tool_line("command · not run now: the plan is saved, this goes in its step");
@@ -6284,8 +6290,10 @@ impl Repl {
         if call.name == "command" {
             return self.start_command(call, cmd, tx);
         }
-        self.file_tool(&call);
-        self.next_call(tx)
+        match self.file_tool(&call, tx) {
+            Some(s) => s,
+            None => self.next_call(tx),
+        }
     }
 
     // the edit a file tool would make, as the diff it gives back, without writing anything (for the question)
@@ -6348,7 +6356,8 @@ impl Repl {
     }
 
     // edit: the change is made in the folder hurairah runs in (where commands run), and the result goes back
-    fn file_tool(&mut self, call: &Call) {
+    // (after what it wrote was looked up in the libraries it uses: Some(the step that waits for that))
+    fn file_tool(&mut self, call: &Call, tx: &Sender<Ev>) -> Option<Step> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let args = call.json().unwrap_or(Json::Null);
         let path = call.arg("path").unwrap_or_default();
@@ -6365,20 +6374,21 @@ impl Repl {
                             d.unchecked += call.arg("content").map(|t| t.lines().count()).unwrap_or(0);
                         }
                     }
-                    self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
+                    let line = format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines);
                     // placeholder data (a table of zeros) is said at once, while the step can still fill it in
                     let zeros = std::fs::read_to_string(&w.path).ok().and_then(|t| tools::write::zero_run(&t));
-                    match zeros {
-                        Some(n) => self.add_result(call, &format!("{}\n\n{}", w.text, tools::write::zero_note(n))),
-                        None => self.add_result(call, &w.text),
-                    }
+                    let text = match zeros {
+                        Some(n) => format!("{}\n\n{}", w.text, tools::write::zero_note(n)),
+                        None => w.text.clone(),
+                    };
+                    return self.written_result(call, &text, &line, tx);
                 }
                 Err(e) => {
                     self.tool_line(&format!("Write {} · {}", cut(path.trim(), 60), cut(&e, 100)));
                     self.add_result(call, &format!("not written: {}", e));
                 }
             }
-            return;
+            return None;
         }
         let mut checked = None;
         let got = tools::edit::run_checked(&cwd, &args, |p, e| {
@@ -6400,14 +6410,59 @@ impl Repl {
                     }
                 }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
-                self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
-                self.add_result(call, &text);
+                let line = format!("Edited {} · {}", cut(path.trim(), 60), what);
+                return self.written_result(call, &text, &line, tx);
             }
             Err(e) => {
                 self.tool_line(&format!("Edit {} · {}", cut(path.trim(), 60), cut(&e, 100)));
                 self.add_result(call, &format!("not edited: {}", e));
             }
         }
+        None
+    }
+
+    // What a write or an edit gives back. The calls in the new text are first looked up in the source of the libraries
+    // the project names (tools::libs), on a thread of its own; with nothing to look up the result is given at once.
+    fn written_result(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Option<Step> {
+        let new = call.arg(if call.name == "write" { "content" } else { "new" }).unwrap_or_default();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let path = call.arg("path").and_then(|p| tools::edit::resolve(&cwd, p.trim()).ok());
+        let place = self.project_root().zip(path).and_then(|(r, p)| p.strip_prefix(&r).ok().map(|x| x.to_string_lossy().to_string()).map(|x| (r.clone(), x)));
+        let Some((root, rel)) = place.filter(|(_, rel)| !tools::libs::family(rel).is_empty() && !new.trim().is_empty()) else {
+            self.tool_line(line);
+            self.add_result(call, text);
+            return None;
+        };
+        let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
+        // the index is from the request's start: what was written since is added
+        for p in self.written.iter().chain(self.touched.keys()).filter_map(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).chain([rel.clone()]) {
+            if !files.contains(&p) {
+                files.push(p);
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2, shelf, web) = (cancel.clone(), tx.clone(), call.clone(), self.libs.clone(), self.sw.search);
+        let (text, line) = (text.to_string(), line.to_string());
+        thread::spawn(move || {
+            let cache = crate::session::home().join("libs");
+            // a panic in here must not leave the turn waiting: the write itself is done
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shelf.lock().unwrap_or_else(|e| e.into_inner()).look(&root, &files, &rel, &new, &cache, web, &c))).ok().flatten();
+            let (text, line) = match got {
+                Some(f) => {
+                    let what = match (f.names, f.wrong) {
+                        (0, _) => "a library's source could not be read".to_string(),
+                        (n, 0) => format!("looked up {} function{}", n, if n == 1 { "" } else { "s" }),
+                        (n, w) => format!("looked up {} function{}, {} called wrongly", n, if n == 1 { "" } else { "s" }, w),
+                    };
+                    (format!("{}\n\n{}", text, f.text), format!("{} · {}", line, what))
+                }
+                None => (text, line),
+            };
+            let _ = tx.send(Ev::ToolEnd(call2, text, line));
+        });
+        let t = ToolRun { call: call.clone(), what: "looking up the functions it calls".into(), started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Some(Step::Tool(t))
     }
 
     fn start_command(&mut self, call: Call, cmd: String, tx: &Sender<Ev>) -> Step {

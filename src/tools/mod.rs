@@ -12,6 +12,7 @@ pub mod command;
 pub mod edit;
 pub mod errors;
 pub mod jobs;
+pub mod libs;
 pub mod look;
 pub mod search;
 pub mod todo;

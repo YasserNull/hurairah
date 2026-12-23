@@ -401,3 +401,27 @@ fn a_step_writes_at_most_80_lines_at_a_time_and_checks_them_before_more() {
     assert!(got[5].contains("this step has written 60 lines of code since its last check, and this part has 50 more"), "{}", out);
     assert!(got[3].contains("not done: that write holds 200 lines") && got[3].contains("Nothing was written"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
 }
+
+#[test]
+fn the_calls_just_written_are_looked_up_in_the_librarys_own_source() {
+    // a real run gave a library's method two arguments that takes one: nothing said so, and nothing was drawn. The
+    // write's own result says what the source has, before the step goes on
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("c1", "command", r#"{"cmd": "mkdir -p node_modules/vec && printf 'export class V {\n\tcross( v ) {\n\t\treturn this.crossOf( this, v );\n\t}\n\tcrossOf( a, b ) {\n\t\treturn 1;\n\t}\n}\n' > node_modules/vec/index.js; echo '{}' > node_modules/vec/package.json"}"#), done("tool_calls")]),
+            2 => sse(&[call("w1", "write", r#"{"path": "main.js", "content": "import { V } from 'vec';\nconst r = new V();\nr.cross(a, b);\n"}"#), done("tool_calls")]),
+            3 => sse(&[call("e1", "edit", r#"{"path": "main.js", "old": "r.cross(a, b);", "new": "r.crossOf(a, b);"}"#), done("tool_calls")]),
+            4 => sse(&[call("w2", "write", r#"{"path": "notes.md", "content": "call r.cross(a, b)\n"}"#), done("tool_calls")]),
+            _ => sse(&[content("Done."), done("stop")]),
+        }
+    }));
+    let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/steps off\nmake it\n", &["main.js"]);
+    assert!(files[0].contains("r.crossOf(a, b);"), "{}", out);
+    assert!(out.contains("Wrote main.js · 3 lines · looked up 1 function, 1 called wrongly"), "{}", out);
+    assert!(out.contains("Edited main.js") && out.contains("looked up 1 function\n") && out.contains("Wrote notes.md · 1 lines\n"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains("`r.cross(a, b)` gives 2 arguments, and it takes 1 there: V.cross(v)") && got[2].contains("There is also V.crossOf(a, b)"), "{}", &got[2][got[2].len().saturating_sub(900)..]);
+}

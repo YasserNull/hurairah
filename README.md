@@ -302,6 +302,10 @@ then the call is drawn the same way.
   `a`; Always is for the rest of the chat); `/command auto` or `/approval on` stops asking,
   `/command off` takes the tool away. Ctrl+C stops a running command. Without a terminal nobody can answer the
   question, so a command only runs with `/command auto`.
+- what `write` and `edit` put in is looked up: the calls in the new text are found in the source of the libraries the
+  project names itself (script addresses in its files, fetched once into `~/.hurairah/libs` with `/search` on;
+  `node_modules`; python modules; crates; system headers), and the definitions go back with the result. A call with more
+  arguments than the function takes is said first, with what was probably meant.
 - `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
   the file exactly once; 0 or several matches is an error that says how many and at which lines) or `start`,
   `end` and `new` (those lines, from 1, become the new lines; `end` = `start` - 1 puts lines in, an empty `new`
