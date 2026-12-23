@@ -143,8 +143,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   In a request that named its experts, an answer that writes the program as code blocks in its text before any plan
   (15 lines or more) is dropped once and asked for the plan. A step's check builds the project when it has a way to build. An answer that writes the same
   piece again and again while it streams, spaces aside (a copy one level deeper counts), is stopped, dropped and
-  asked again (`repeat caught · text: ...`). Ctrl+C stops; at
-  most 40 steps for one request. Off, the model works through the list in one go.
+  asked again (`repeat caught · text: ...`). A turn outside a step that makes the same call three times in a row does
+  not end there: those calls leave the chat and the model is asked to go on; the next time, for its final answer
+  with no tools. Ctrl+C stops; at most 40 steps for one request. Off, the model works through the list in one go.
 - `/fission on|off`: on by default (needs `/steps` and `/todo` on). Each step of `/steps` runs as a worker: the
   same model with messages of its own, so the chat does not grow with every step's turns. See Fission below.
 - `/code-reviewer on|off`: on by default (needs `/command` on). Each part of code written is read by the code

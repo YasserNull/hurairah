@@ -2,7 +2,9 @@
 // change its result has run since, and the same answer word for word.
 // - A repeated call is not run: it gets the result the earlier call had, with a line saying it already ran, so
 //   the model sees what came back and goes on (a model often repeats a call whose result it did not take in).
-//   Only MAX_RUN repeated calls in a row, with no new call between, end the turn.
+//   After MAX_RUN repeated calls in a row, with no new call between, they are taken out of the chat (the model
+//   copies them) and a message asks it to go on, RESCUES times; then it is asked for its final answer, with no
+//   tools. Only a call in place of that answer ends the turn. A step has its own way out (Repl::next_step).
 // - A repeated answer: hurairah goes back to before it and tells the model it was about to write it again
 //   (greedy answers give the same tokens for the same context, so the context must change).
 //
@@ -15,8 +17,12 @@ use crate::json::{self, Json};
 // times in a row hurairah goes back to before a repeated answer; one more repeat after that ends the turn
 pub const MAX_BACKS: usize = 1;
 
-// repeated calls in a row (each answered with its earlier result) that end the turn
+// repeated calls in a row (each answered with its earlier result) that stop the turn's way of going on
 pub const MAX_RUN: usize = 3;
+
+// how many times in one turn the model is asked to go on after that, before it is asked for its final answer (with
+// two, a real testing turn went on with checks of the same thing for minutes)
+pub const RESCUES: usize = 1;
 
 // how much of the earlier result a repeated call gets back
 pub const RESULT_CHARS: usize = 4000;
@@ -140,9 +146,34 @@ pub fn answer_note() -> String {
     "(You were about to write the same answer, word for word, as earlier in this request. Do not repeat it: do this step's own work, or say plainly that it is already done.)".to_string()
 }
 
+const NOT_RUN: &str = "Not run again:";
+
+// takes the answers at the end of the chat whose calls were all repeats out of it, with their results: the call
+// they repeat stays, with its own result
+pub fn drop_repeats(messages: &mut Vec<Json>) {
+    let is = |m: &Json, role: &str| m.get("role").and_then(Json::as_str) == Some(role);
+    loop {
+        let repeats = messages.iter().rev().take_while(|m| is(m, "tool") && m.get("content").and_then(Json::as_str).map(|c| c.starts_with(NOT_RUN)).unwrap_or(false)).count();
+        match messages.len().checked_sub(repeats + 1) {
+            Some(i) if repeats > 0 && is(&messages[i], "assistant") => messages.truncate(i),
+            _ => return,
+        }
+    }
+}
+
+// what the model reads after that: to go on, or (`last`) to write its answer with no tools
+pub fn stuck_note(call: &str, last: bool) -> String {
+    let head = format!("(You made the same call {} times in a row. It already ran, nothing has changed since, and its result is above:\n{}\n", MAX_RUN, call);
+    if last {
+        format!("{}No tool runs again in this turn: do not call any. Write your final answer now, from the results above: what is done, what was checked and what came out, and what is not done or not checked.)", head)
+    } else {
+        format!("{}Do not make it again. If something is left to do or to check, do that now with a different call. If nothing is left, write your final answer, and say what was not done or not checked.)", head)
+    }
+}
+
 // the result a repeated call gets: the earlier call's result, said to be that, and what to do now
 pub fn result_text(n: usize, earlier: Option<&str>) -> String {
-    let head = format!("Not run again: this is the same call with the same arguments as call {} of this request, and nothing has changed since, so the result is the same.", n);
+    let head = format!("{} this is the same call with the same arguments as call {} of this request, and nothing has changed since, so the result is the same.", NOT_RUN, n);
     let tail = "Use this result and go on with the next part of the task; do not make this call again.";
     match earlier {
         Some(e) => {

@@ -1047,7 +1047,9 @@ pub struct Repl {
     repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
     backs: usize,             // times in a row hurairah went back to before a repeat
     repeat_run: usize,        // repeated calls in a row in this turn (each got its earlier result)
-    stuck: bool,              // that run reached repeat::MAX_RUN: the turn ends once the queue is done
+    stuck: bool,              // that run reached repeat::MAX_RUN: seen to once the queue is done (unstick)
+    rescues: usize,           // times this turn was asked to go on after such a run
+    last_words: bool,         // and then asked for its final answer: no tools are offered
     told_loop: bool,          // the user was told once where loop.md is
     skill_ok: bool,           // this message asked for a skill by name (@experts/skills): designing one is allowed
     skills_yes: Vec<String>,  // skills the user said yes to making (the advisor's review): saved without asking again
@@ -1619,6 +1621,8 @@ impl Repl {
             backs: 0,
             repeat_run: 0,
             stuck: false,
+            rescues: 0,
+            last_words: false,
             told_loop: false,
             skill_ok: false,
             skills_yes: vec![],
@@ -1727,6 +1731,8 @@ impl Repl {
         self.went_on = false;
         self.repeat_run = 0;
         self.stuck = false;
+        self.rescues = 0;
+        self.last_words = false;
         self.as_text = false;
         self.bare_run = 0;
         self.empty_calls = 0;
@@ -2705,6 +2711,8 @@ impl Repl {
         self.capped = false;
         self.repeat_run = 0;
         self.stuck = false;
+        self.rescues = 0;
+        self.last_words = false;
         self.as_text = false;
         self.bare_run = 0;
         self.empty_calls = 0;
@@ -3916,7 +3924,7 @@ impl Repl {
         let (note, worker_defs) = self.chat_parts();
         let full = self.cut_old();
         // the last answer's calls came without their arguments: this one request takes them as CALL lines
-        let as_text = std::mem::take(&mut self.as_text) && self.turn_calls < self.sw.calls && !self.plan_closing();
+        let as_text = std::mem::take(&mut self.as_text) && self.turn_calls < self.sw.calls && !self.last_words && !self.plan_closing();
         let mode = if as_text { Mode::Text } else { self.mode };
         let note = match (as_text, worker_defs.is_some()) {
             (false, _) => note,
@@ -3945,7 +3953,7 @@ impl Repl {
         let defs = match worker_defs {
             _ if as_text => Json::Arr(vec![]),
             Some(d) => d,
-            None if self.mode == Mode::Native && self.turn_calls < self.sw.calls && !closing => tools::defs(&self.sw),
+            None if self.mode == Mode::Native && self.turn_calls < self.sw.calls && !closing && !self.last_words => tools::defs(&self.sw),
             None => Json::Arr(vec![]),
         };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
@@ -4692,6 +4700,13 @@ impl Repl {
                     let wanted = calls.first().map(|c| crate::looplog::call_text(&c.name, &c.args)).unwrap_or_default();
                     return self.end_turn("call limit", &what, &wanted, if said.is_empty() { "(stopped: the tool call limit for this message was reached)" } else { &said }, tx);
                 }
+                if self.last_words {
+                    // asked for its answer with no tools, it still called one
+                    let said = a.content.trim().to_string();
+                    let what = format!("repeat caught · tool call: {} calls in a row repeated earlier ones, and one more came in place of the final answer", crate::repeat::MAX_RUN);
+                    let wanted = calls.first().map(|c| crate::looplog::call_text(&c.name, &c.args)).unwrap_or_default();
+                    return self.end_turn("tool call", &what, &wanted, if said.is_empty() { "(stopped: it kept repeating calls it had already made)" } else { &said }, tx);
+                }
                 self.backs = 0;
                 // Calls without any of their arguments run nothing, and one kept in the chat is copied by the next
                 // answer until the repeats end the turn (a real run: 51 of 226 calls, nine turns ended). Such an
@@ -5384,6 +5399,7 @@ impl Repl {
         loop {
             let call = match self.queue.pop_front() {
                 Some(c) => c,
+                None if self.stuck && self.drive.is_none() && !self.fission.as_ref().map(|f| f.working()).unwrap_or(false) => return self.unstick(tx),
                 None if self.stuck => {
                     let what = format!("repeat caught · tool call: {} calls in a row repeated earlier ones", crate::repeat::MAX_RUN);
                     let last = self.repeats.last_call().map(|k| crate::looplog::key_text(&k)).unwrap_or_default();
@@ -5873,6 +5889,25 @@ impl Repl {
     fn tool_line(&self, l: &str) {
         crate::debuglog::log("tool", vec![("line", crate::debuglog::text(l))]);
         out(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
+    }
+
+    // Repeated calls in a row, outside a step: taken out of the chat and the model asked to go on, then asked for its
+    // final answer with no tools. Ending there left the request with no answer at all: a real testing turn ran 20
+    // checks, wrote the last one again three times and said nothing of what it had found.
+    fn unstick(&mut self, tx: &Sender<Ev>) -> Step {
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        let call = self.repeats.last_call().map(|k| crate::looplog::key_text(&k)).unwrap_or_default();
+        self.stuck = false;
+        self.repeat_run = 0;
+        self.last_words = self.rescues >= crate::repeat::RESCUES;
+        self.rescues += 1;
+        crate::repeat::drop_repeats(&mut self.messages);
+        self.messages.push(msg("user", &crate::repeat::stuck_note(&cut(&call, 400), self.last_words)));
+        crate::debuglog::log("unstick", vec![("last", Json::Bool(self.last_words))]);
+        let how = if self.last_words { "asked for its final answer, with no tools" } else { "taken out of the chat, asked to go on" };
+        out(&format!("{}· {} calls in a row repeated earlier ones: {}{}\n", dim, crate::repeat::MAX_RUN, how, r));
+        self.save();
+        self.request(tx)
     }
 
     // A repeat (see repeat.rs): the answer is not kept, the model gets a note at the end of the request saying

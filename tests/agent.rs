@@ -353,23 +353,67 @@ fn the_same_command_again_gets_its_earlier_result_back() {
     assert!(got[2].matches("repeat-me\\n").count() >= 2, "{}", got[2]);
 }
 
+// a model that writes the same call whatever it gets back: asked to go on once, then for its answer with no
+// tools; a call in place of that answer ends the turn
 #[test]
-fn three_repeated_calls_in_a_row_end_the_turn() {
-    // a model that writes the same call whatever it gets back: three repeats, then the turn ends
+fn a_model_that_only_repeats_a_call_ends_its_turn() {
     let (port, got) = server(Box::new(|path, _body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
         }
-        if n > 10 {
+        if n > 20 {
             return sse(&[content("runaway"), done("stop")]);
         }
         sse(&[command_call(n, "echo stuck"), done("tool_calls")])
     }));
     let out = run(port, "/steps off\n/command auto\ngo\n");
-    assert!(out.contains("3 calls in a row repeated earlier ones: this message ends here"), "{}", out);
+    assert_eq!(out.matches("taken out of the chat, asked to go on").count(), 1, "{}", out);
+    assert!(out.contains("asked for its final answer, with no tools") && out.contains("in place of the final answer: this message ends here"), "{}", out);
     assert!(!out.contains("runaway"), "{}", out);
     assert_eq!(out.matches("Ran echo stuck").count(), 1, "{}", out);
-    assert_eq!(got.lock().unwrap().len(), 4);
+    // the call, then 3 repeats twice, then the one in place of the answer
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 8);
+    assert!(got[6].contains(r#""tools":[{"#) && !got[7].contains(r#""tools":[{"#), "{}", got[7]);
+}
+
+// the repeated calls are gone from the chat, the call they repeat stays with its result, and the turn goes on to
+// new work and its answer
+#[test]
+fn a_turn_that_repeats_a_call_goes_on_and_answers() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1..=4 => sse(&[command_call(n, "echo first-check"), done("tool_calls")]),
+            5 => sse(&[command_call(n, "echo second-check"), done("tool_calls")]),
+            _ => sse(&[content("Both checks passed."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/steps off\n/command auto\ngo\n");
+    assert!(out.contains("Ran echo second-check") && out.contains("Both checks passed."), "{}", out);
+    assert!(!out.contains("this message ends here"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(!got[4].contains("Not run again:") && got[4].contains("first-check\\n") && got[4].contains("You made the same call 3 times in a row"), "{}", got[4]);
+    assert_eq!(got[4].matches(r#""tool_calls""#).count(), 1, "{}", got[4]);
+}
+
+// a model that keeps repeating while it has tools still gives its answer once it has none
+#[test]
+fn a_turn_that_keeps_repeating_a_call_still_gives_its_answer() {
+    let (port, _got) = server(Box::new(|path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if body.contains(r#""tools":[{"#) {
+            return sse(&[command_call(n, "echo stuck"), done("tool_calls")]);
+        }
+        sse(&[content("The check passed; nothing else was checked."), done("stop")])
+    }));
+    let out = run(port, "/steps off\n/command auto\ngo\n");
+    assert!(out.contains("The check passed; nothing else was checked."), "{}", out);
+    assert!(!out.contains("this message ends here"), "{}", out);
 }
 
 #[test]
@@ -1167,7 +1211,7 @@ fn a_model_that_only_sends_empty_calls_ends_its_turn() {
     }));
     let out = run(port, "/command auto\n/experts off\nrun it\n");
     assert!(out.contains("calls in a row repeated earlier ones"), "{}", out);
-    assert!(got.lock().unwrap().len() <= 10, "{}", got.lock().unwrap().len());
+    assert!(got.lock().unwrap().len() <= 40, "{}", got.lock().unwrap().len());
 }
 
 fn think_piece(t: &str) -> String {
