@@ -5503,8 +5503,19 @@ impl Repl {
             return None;
         }
         let (dim, r) = (self.c(DIM), self.c(RESET));
-        // steps ran since (a failed test's errors become fix steps): what they made is tested again
+        // steps ran since (a failed test's errors become fix steps): what they made is tested again. It counts as going
+        // on: each test can add a step again, and the request would never end
         if self.sum.steps > self.test_steps {
+            if self.result_rounds >= todo::MAX_GO_ON {
+                self.testing = false;
+                self.unshown = Some(match self.result.take() {
+                    Some(Some(why)) => format!("{} (the last test's result; the steps after it were not tested)", why),
+                    _ => "not shown - the steps after the last test were not tested".into(),
+                });
+                return None;
+            }
+            self.result_rounds += 1;
+            self.result_asked = false;
             self.tested = false;
             self.run_asked = false;
             if let Some(s) = self.test_turn(tx) {

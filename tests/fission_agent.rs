@@ -966,3 +966,58 @@ fn a_worker_that_repeats_itself_with_no_proof_is_not_done() {
         assert!(log.contains("Failed (its worker's turns were cut short twice") && !log.contains("- Status: Completed"), "{}: {}", check, log);
     }
 }
+
+// a testing turn that finds a fault adds a step for it: `more` tells whether every test does, or the first alone
+fn tests_that_add_steps(more: bool) -> (String, usize) {
+    let (port, got) = server(Box::new(move |path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 || n > 60 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        let last = msgs(body).last().map(|m| m.dump()).unwrap_or_default();
+        let worker = system_of(body).contains("working as a worker on one step");
+        let tests = body.matches("Now test the work before you call it done").count();
+        match n {
+            1 => return sse(&[call("t1", "todo", r#"{"items": [{"text": "write it"}]}"#), done("tool_calls")]),
+            2 => return sse(&[content("Planned."), done("stop")]),
+            _ => {}
+        }
+        let answers_a_tool = msgs(body).last().and_then(|m| m.get("role").and_then(|r| r.as_str()).map(|r| r == "tool")).unwrap_or(false);
+        if worker {
+            return match answers_a_tool {
+                false => sse(&[call(&format!("w{}", n), "command", &format!(r#"{{"cmd": "echo 'echo {}' >> app.sh; sh app.sh"}}"#, n)), done("tool_calls")]),
+                true => sse(&[content(&format!("Step done {}.", n)), done("stop")]),
+            };
+        }
+        if last.contains("Now test the work before you call it done") && !answers_a_tool {
+            return sse(&[call(&format!("r{}", n), "command", &format!(r#"{{"cmd": "sh app.sh; echo test {}"}}"#, n)), done("tool_calls")]);
+        }
+        if answers_a_tool && (more || tests == 1) && !msgs(body).iter().rev().take(2).any(|m| m.dump().contains("fix fault")) {
+            return sse(&[call(&format!("a{}", n), "todo", &format!(r#"{{"items": [{{"text": "write it", "done": true}}, {{"text": "fix fault {}"}}]}}"#, n)), done("tool_calls")]);
+        }
+        if more || tests == 1 {
+            return sse(&[content(&format!("Fault {}.\nResult: fails - fault", n)), done("stop")]);
+        }
+        sse(&[content("All seen.\nResult: works"), done("stop")])
+    }));
+    let (out, _) = run(port, "/command auto\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let n = got.lock().unwrap().len();
+    (out, n)
+}
+
+#[test]
+fn steps_a_test_adds_are_tested_again_and_a_test_that_shows_them_working_ends_the_request() {
+    let (out, n) = tests_that_add_steps(false);
+    assert_eq!(out.matches("testing them").count(), 2, "{}", out);
+    assert!(out.contains("Completed: fix fault") && out.contains("All seen.") && !out.contains("not shown to work"), "{} {}", n, out);
+}
+
+#[test]
+fn tests_that_add_a_step_each_time_do_not_go_on_for_ever() {
+    let (out, n) = tests_that_add_steps(true);
+    assert!(!out.contains("runaway") && n < 40, "{} {}", n, out);
+    assert_eq!(out.matches("testing them").count(), 3, "{}", out);
+    assert!(out.contains("· this work is not shown to work: fails - fault (the last test's result; the steps after it were not tested)"), "{}", out);
+}
