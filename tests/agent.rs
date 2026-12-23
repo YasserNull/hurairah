@@ -731,6 +731,35 @@ fn a_dev_server_runs_as_a_job_and_is_stopped_when_the_answer_ends() {
     assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err(), "the server still runs");
 }
 
+#[test]
+fn waiting_for_a_job_is_not_a_repeat() {
+    // a real run's step was ended for reading a job three times while its command still ran
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let read = |n: usize| {
+            let a = hurairah::json::Json::str(r#"{"action": "read", "id": 1}"#).dump();
+            format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"r{}","type":"function","function":{{"name":"job","arguments":{}}}}}]}}}}]}}"#, n, a)
+        };
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "for i in 1 2 3 4 5; do sleep 0.8; echo part $i; done; echo finished; exit 3", "background": true}"#), done("tool_calls")]),
+            // reads until the job is over, then three more
+            _ if n < 30 && !_body.contains("ended with exit code 3") => sse(&[read(n), done("tool_calls")]),
+            _ if !_body.contains("Not run again:") => sse(&[read(n), done("tool_calls")]),
+            _ => sse(&[content("The job is over."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/tests off\n/code-reviewer off\nrun the long thing\n");
+    assert!(out.contains("The job is over.") && !out.contains("in a row repeated earlier ones"), "{}", out);
+    let got = got.lock().unwrap();
+    let last = got.last().unwrap();
+    assert!(last.contains("part 5") && last.contains("finished") && last.contains("ended with exit code 3"), "{}", last);
+    // each read waited for something new, so few were needed; one after the end is a repeat
+    assert!(got.len() <= 10, "{}", got.len());
+    assert_eq!(out.matches("repeat caught · tool call").count(), 1, "{}", out);
+}
+
 // a to-do list of two parts, then whatever `step` gives for request n (3 on)
 fn two_step_server(step: fn(usize) -> String) -> (u16, Arc<Mutex<Vec<String>>>) {
     server(Box::new(move |path, _body, n| {

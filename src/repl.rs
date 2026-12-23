@@ -70,6 +70,15 @@ pub fn changed_files(before: &[(String, String)], after: &[(String, String)]) ->
     v
 }
 
+// the job a job call is about, as a number or as text ("1", "job 1")
+fn job_id(call: &Call) -> usize {
+    call.json().and_then(|v| v.get("id").cloned()).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches("job").trim().parse().ok()))).map(|n| n as usize).unwrap_or(0)
+}
+
+fn job_read(call: &Call) -> Option<usize> {
+    (call.arg("action").unwrap_or_default().trim() == "read").then(|| job_id(call))
+}
+
 // /steps: the step the model is on
 struct Drive {
     text: String, // the step, as the to-do list has it
@@ -5544,9 +5553,11 @@ impl Repl {
                 self.add_result(&call, "the arguments were not valid JSON. Call again with a JSON object.");
                 continue;
             }
-            // a call that repeats an earlier one of this request (other calls of its answer are new): not run
-            // a call that repeats an earlier one of this request: not run, it gets the earlier result back
-            if let Some(n) = self.repeats.earlier(&name, &call.args) {
+            // a call that repeats an earlier one of this request: not run, it gets the earlier result back. Reading a
+            // job again is waiting for it, not a repeat, while it has something new to say (a real run's step was
+            // ended for asking three times after a command of a minute)
+            let waiting = name == "job" && job_read(&call).map(|id| self.jobs.lock().unwrap().news(id)).unwrap_or(false);
+            if let Some(n) = self.repeats.earlier(&name, &call.args).filter(|_| !waiting) {
                 self.repeat_run += 1;
                 if self.repeat_run >= crate::repeat::MAX_RUN {
                     self.stuck = true;
@@ -5618,8 +5629,11 @@ impl Repl {
                     continue;
                 }
                 "job" => {
-                    let action = call.json().and_then(|v| v.get("action").and_then(Json::as_str).map(String::from)).unwrap_or_default();
-                    let id = call.json().and_then(|v| v.get("id").cloned()).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches("job").trim().parse().ok()))).map(|n| n as usize).unwrap_or(0);
+                    if job_read(&call).map(|id| self.jobs.lock().unwrap().quiet(id)).unwrap_or(false) {
+                        return self.wait_job(call, tx);
+                    }
+                    let action = call.arg("action").unwrap_or_default();
+                    let id = job_id(&call);
                     let (text, line) = {
                         let mut j = self.jobs.lock().unwrap();
                         match action.trim() {
@@ -6274,6 +6288,24 @@ impl Repl {
             let _ = tx.send(Ev::ToolEnd(call2, text, line));
         });
         let t = ToolRun { call, what, started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Step::Tool(t)
+    }
+
+    // a read of a job that has nothing new: it waits for output or the job's end, on its own thread, so a model that
+    // waits for a job does not spend its calls on asking
+    fn wait_job(&mut self, call: Call, tx: &Sender<Ev>) -> Step {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2, jobs, id) = (cancel.clone(), tx.clone(), call.clone(), self.jobs.clone(), job_id(&call));
+        thread::spawn(move || {
+            let t = Instant::now();
+            while t.elapsed() < tools::jobs::READ_WAIT && !c.load(Ordering::Relaxed) && jobs.lock().unwrap().quiet(id) {
+                thread::sleep(Duration::from_millis(100));
+            }
+            let text = jobs.lock().unwrap().read(id);
+            let _ = tx.send(Ev::ToolEnd(call2, text, format!("Job {} · read", id)));
+        });
+        let t = ToolRun { call, what: format!("waiting for job {}", id), started: Instant::now(), cancel };
         self.tool_status(&t);
         Step::Tool(t)
     }

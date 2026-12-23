@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub const KEEP_JOB: usize = 65536; // output kept per job
 pub const READ_MAX: usize = 4096; // given back by one read
 pub const MAX_JOB: Duration = Duration::from_secs(600);
+pub const READ_WAIT: Duration = Duration::from_secs(10); // how long a read of a job that runs waits for something new
 pub const FIRST_WAIT: Duration = Duration::from_secs(3); // how long a start waits for the first output
 
 #[derive(Default)]
@@ -31,6 +32,7 @@ pub struct Job {
     buf: Arc<Mutex<Buf>>,
     started: Instant,
     pub code: Option<Option<i32>>, // Some once it ended (None inside: by a signal)
+    told: bool, // a read said that it ended
 }
 
 #[derive(Default)]
@@ -62,6 +64,11 @@ impl Job {
             Some(Some(c)) => format!("ended with exit code {}", c),
             Some(None) => "ended (stopped)".to_string(),
         }
+    }
+
+    fn unread(&self) -> bool {
+        let b = self.buf.lock().unwrap();
+        b.read < b.dropped + b.text.len()
     }
 
     // the output since the last read (its end, past READ_MAX)
@@ -134,7 +141,7 @@ impl Jobs {
         });
         self.next += 1;
         let id = self.next;
-        let mut job = Job { id, cmd: cmd.to_string(), pid, child, buf, started: Instant::now(), code: None };
+        let mut job = Job { id, cmd: cmd.to_string(), pid, child, buf, started: Instant::now(), code: None, told: false };
         let t = Instant::now();
         while t.elapsed() < FIRST_WAIT && job.running() {
             thread::sleep(Duration::from_millis(50));
@@ -144,10 +151,22 @@ impl Jobs {
         Ok((id, text))
     }
 
+    // Can a read of this job say something the last one did not: it runs, it ended since, or it has output not read yet?
+    // Such a read is no repeat of the one before it, though the call is the same.
+    pub fn news(&mut self, id: usize) -> bool {
+        self.list.iter_mut().find(|j| j.id == id).map(|j| j.running() || !j.told || j.unread()).unwrap_or(false)
+    }
+
+    // it has nothing to say yet: it runs, and there is no output since the last read
+    pub fn quiet(&mut self, id: usize) -> bool {
+        self.list.iter_mut().find(|j| j.id == id).map(|j| j.running() && !j.unread()).unwrap_or(false)
+    }
+
     pub fn read(&mut self, id: usize) -> String {
         match self.list.iter_mut().find(|j| j.id == id) {
             Some(j) => {
                 let st = j.state();
+                j.told = j.code.is_some();
                 let new = j.take_new();
                 format!("job {} ({}): {}\nnew output:\n{}", id, j.cmd, st, if new.trim().is_empty() { "(none)".to_string() } else { new })
             }

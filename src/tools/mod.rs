@@ -187,7 +187,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             ],
         ),
         "job" => (
-            "The jobs started with the command tool's background flag (servers and other commands that do not end on their own). Action \"read\" with id: its new output since the last read, and whether it still runs. Action \"stop\" with id: stop it and get its last output. Action \"list\": the jobs. Every job is stopped when your answer to this message ends, so stop one yourself as soon as you are done with it.",
+            "The jobs started with the command tool's background flag (servers and other commands that do not end on their own). Action \"read\" with id: its new output since the last read, and whether it still runs (it waits up to 10 seconds for something new). Action \"stop\" with id: stop it and get its last output. Action \"list\": the jobs. Every job is stopped when your answer to this message ends, so stop one yourself as soon as you are done with it.",
             vec![("action", "string", "read, stop or list"), ("id", "integer?", "read and stop: the job's id")],
         ),
         "map" => (
