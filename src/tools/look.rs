@@ -45,7 +45,7 @@ pub fn note() -> String {
 
 pub fn note_for(path: &str) -> String {
     format!(
-        "To see what a window or a page shows here, run `sh {} OUT.png 8 COMMAND ARGUMENTS`: it runs the command on a hidden display (a browser with the page's address as the user opens it, or the program itself), takes a picture after 8 seconds, stops it, and prints how many colours the picture has, its colours by area, and what the program printed. One colour means nothing was drawn: the work fails. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
+        "To see what a window or a page shows here, run `sh {0} OUT.png 8 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} OUT.png 8 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 8 seconds, stops it, and prints how many colours the picture has, its colours by area, and what the program printed. One colour means nothing was drawn: the work fails. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
         path
     )
 }
@@ -64,11 +64,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("hurairah-look-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         // a program that shows no window: the picture is one colour, its output is in the report, the exit code says it
-        let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 sh -c 'echo no window from me; sleep 20'", d.display(), env!("CARGO_MANIFEST_DIR")));
+        let o = sh(&format!("cd {} && LOOK_AGAIN=1 sh {}/include/look.sh a.png 1 sh -c 'echo no window from me; sleep 20'", d.display(), env!("CARGO_MANIFEST_DIR")));
         let t = String::from_utf8_lossy(&o.stdout).to_string();
-        assert!(t.contains("still running after 1s") && t.contains("1 colours") && t.contains("NOTHING IS DRAWN") && t.contains("program: no window from me"), "{}", t);
+        assert!(t.contains("still running after 1 and again after 1 more seconds") && t.contains("1 colours") && t.contains("NOTHING IS DRAWN") && t.contains("program: no window from me"), "{}", t);
         assert_eq!(o.status.code(), Some(1));
         assert!(d.join("a.png").is_file());
+        // a page is told from a program: no browser has to be named, and a wrong name is said
+        let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 nosuchprogram x", d.display(), env!("CARGO_MANIFEST_DIR")));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("there is no program nosuchprogram"), "{:?}", o);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -82,7 +85,7 @@ mod tests {
     #[test]
     fn the_note_names_the_script_and_no_topic() {
         let n = note_for("/h/look.sh");
-        assert!(n.contains("sh /h/look.sh OUT.png 8 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
+        assert!(n.contains("sh /h/look.sh OUT.png 8 PAGE") && n.contains("sh /h/look.sh OUT.png 8 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
         assert!(note().is_empty() || can());
     }
 }
