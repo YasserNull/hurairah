@@ -699,10 +699,9 @@ while hurairah runs (port 8765) and `/web off` stops it. It works the same in Te
 - **The drawer.** The saved chats, with a search. Pressing one only shows it; **Load** opens it in place of the current
   chat, as `/resume` does (once the current answer ends).
 - **The ⋮ button.** Next to the message box: deep research, web search, a plan first or the programmer expert for the
-  next message, then new chat, compact, learn the project, and Settings. Nothing needs a `/` command, though typing `/`
-  still lists them.
+  next message, a correction or a topic to learn, then new chat, compact, learn the project, and Settings. Typing `/` still lists every command.
 - **Settings.** From ⋮ or the drawer: the theme (the system's, light, dark or black) and a slider for the accent colour,
-  kept in that browser; and every switch the `/` commands set, kept in `~/.hurairah/settings`. One changed while an
+  kept in that browser; and the switches the `/` commands set, kept in `~/.hurairah/settings`. One changed while an
   answer runs applies when it ends.
 - **One chat, two places.** The page and the terminal show the same chat, and you can type in either. A message
   sent from the page while an answer runs waits its turn. On a terminal, the page's input goes in as the keys a

@@ -107,6 +107,7 @@ a{color:var(--acc);text-underline-offset:3px}
 
 /* the chat */
 .user{margin:26px 0 20px auto;width:fit-content;max-width:min(88%,640px);background:var(--soft);color:var(--soft-ink);border-radius:18px 18px 5px 18px;padding:10px 16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.tag{display:block;width:fit-content;font-size:13px;font-weight:600;color:var(--acc)}
 .user.wait{opacity:.6}
 .user.wait::after{content:"Waits for the current answer";display:block;font-size:13px;margin-top:2px}
 .clip{position:relative;max-height:260px;overflow:hidden}
@@ -150,6 +151,7 @@ pre{margin:0;font:13.5px/1.6 var(--mono);tab-size:4}
 .tool>button .i{width:17px;height:17px;color:oklch(.72 .015 var(--h))}
 .tool>button b{font:600 13px/1.5 var(--sans);color:oklch(.8 .1 var(--h));flex:none}
 .tool>button .sum{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tool .sum,.tool pre{unicode-bidi:plaintext}
 .tool .st{font:500 13px/1.5 var(--sans);font-variant-numeric:tabular-nums;flex:none;color:oklch(.72 .015 var(--h));max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tool .st::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-inline-end:7px;vertical-align:1px}
 .tool.ok .st{color:oklch(.8 .14 150)}.tool.bad .st{color:oklch(.76 .14 25)}.tool.warn .st{color:oklch(.83 .12 80)}
@@ -373,7 +375,7 @@ const touch=matchMedia("(pointer:coarse)").matches,wide=matchMedia("(min-width:9
 function inline(s){
   const keep=[];const hold=h=>{keep.push(h);return `\x00${keep.length-1}\x00`};
   s=s.replace(/\x00/g,"");
-  s=s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g,(m,t,c)=>hold(`<code>${esc(c.replace(/^ (.*) $/,"$1"))}</code>`));
+  s=s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g,(m,t,c)=>hold(`<code dir="ltr">${esc(c.replace(/^ (.*) $/,"$1"))}</code>`));
   s=s.replace(/!?\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)[^)]*\)/g,(m,t,u)=>hold(`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a>`));
   s=s.replace(/https?:\/\/[^\s<>()"'`]+[^\s<>()"'`.,;:!?]/g,u=>hold(`<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`));
   s=esc(s);
@@ -398,9 +400,11 @@ function paintCode(t,lang){
 const fence=(lang,t)=>`<div class="code"><header><span>${esc(lang||"code")}</span><button type="button" data-copy>Copy</button></header><pre dir="ltr">${paintCode(t,lang.toLowerCase())}</pre></div>`;
 const cells=l=>l.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(c=>c.trim().replace(/\\\|/g,"|"));
 const ITEM=/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
-function markdown(src){
+// `bare`: inside a list or a quote, whose own direction (its first letters') holds for all of it
+function markdown(src,bare){
+  const dir=bare?"":' dir="auto"';
   const L=src.replace(/\r/g,"").split("\n");let out="",i=0,p=[];
-  const flush=()=>{if(p.length){out+=`<p dir="auto">${p.map(inline).join("<br>")}</p>`;p=[]}};
+  const flush=()=>{if(p.length){out+=`<p${dir}>${p.map(inline).join("<br>")}</p>`;p=[]}};
   while(i<L.length){
     const l=L[i];let m;
     if((m=/^(\s*)(```+|~~~+)\s*([^\s`]*)/.exec(l))){
@@ -409,14 +413,16 @@ function markdown(src){
       i++;out+=fence(m[3],b.join("\n"));continue;
     }
     if(!l.trim()){flush();i++;continue}
-    if((m=/^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(l))){flush();const n=Math.min(m[1].length,4);out+=`<h${n} dir="auto">${inline(m[2])}</h${n}>`;i++;continue}
+    if((m=/^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(l))){flush();const n=Math.min(m[1].length,4);out+=`<h${n}${dir}>${inline(m[2])}</h${n}>`;i++;continue}
     if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)){flush();out+="<hr>";i++;continue}
     if(l.includes("|")&&i+1<L.length&&/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(L[i+1])&&L[i+1].includes("-")&&L[i+1].includes("|")){
       flush();const h=cells(l);i+=2;let r="";
-      while(i<L.length&&L[i].includes("|")&&L[i].trim()){const c=cells(L[i++]);r+="<tr>"+h.map((_,k)=>`<td dir="auto">${inline(c[k]||"")}</td>`).join("")+"</tr>"}
-      out+=`<div class="tw"><table><thead><tr>${h.map(c=>`<th dir="auto">${inline(c)}</th>`).join("")}</tr></thead><tbody>${r}</tbody></table></div>`;continue;
+      // the table goes the way its first header reads; each cell's own text goes the way it reads itself
+      const s=/[A-Za-z\u00c0-\u024f\u0590-\u08ff]/.exec(l),way=s&&s[0]>="\u0590"?"rtl":"ltr";
+      while(i<L.length&&L[i].includes("|")&&L[i].trim()){const c=cells(L[i++]);r+="<tr>"+h.map((_,k)=>`<td><bdi>${inline(c[k]||"")}</bdi></td>`).join("")+"</tr>"}
+      out+=`<div class="tw"><table dir="${way}"><thead><tr>${h.map(c=>`<th><bdi>${inline(c)}</bdi></th>`).join("")}</tr></thead><tbody>${r}</tbody></table></div>`;continue;
     }
-    if(/^\s{0,3}>/.test(l)){flush();const b=[];while(i<L.length&&/^\s{0,3}>/.test(L[i]))b.push(L[i++].replace(/^\s{0,3}>\s?/,""));out+=`<blockquote>${markdown(b.join("\n"))}</blockquote>`;continue}
+    if(/^\s{0,3}>/.test(l)){flush();const b=[];while(i<L.length&&/^\s{0,3}>/.test(L[i]))b.push(L[i++].replace(/^\s{0,3}>\s?/,""));out+=`<blockquote dir="auto">${markdown(b.join("\n"),true)}</blockquote>`;continue}
     if(ITEM.test(l)){flush();const [h,n]=list(L,i);out+=h;i=n;continue}
     p.push(l.trim());i++;
   }
@@ -436,13 +442,13 @@ function list(L,i){
       body.push(L[i].slice(Math.min(sp,pad)));i++;
     }
     const t=/^\[([ xX])\]\s+/.exec(body[0]);if(t)body[0]=body[0].slice(t[0].length);
-    let inner=markdown(body.join("\n"));
-    if(/^<p dir="auto">/.test(inner)&&inner.indexOf("<p",3)<0)inner=inner.replace(/^<p dir="auto">([\s\S]*?)<\/p>/,"$1");
-    h+=`<li dir="auto"${t?` class="task${t[1]===" "?"":" x"}"`:""}>${inner}</li>`;
+    let inner=markdown(body.join("\n"),true);
+    if(/^<p>/.test(inner)&&inner.indexOf("<p>",3)<0)inner=inner.replace(/^<p>([\s\S]*?)<\/p>/,"$1");
+    h+=`<li${t?` class="task${t[1]===" "?"":" x"}"`:""}>${inner}</li>`;
     let k=i;while(k<L.length&&!L[k].trim())k++;
     const nx=k<L.length&&ITEM.exec(L[k]);if(k>i&&nx&&nx[1].length>=ind&&nx[1].length<ind+2&&/\d/.test(nx[2])===ord)i=k;
   }
-  return [ord?`<ol start="${parseInt(first[2])||1}">${h}</ol>`:`<ul>${h}</ul>`,i];
+  return [ord?`<ol dir="auto" start="${parseInt(first[2])||1}">${h}</ol>`:`<ul dir="auto">${h}</ul>`,i];
 }
 
 /* ---- the program's own lines: a terminal's text with its colours ---- */
@@ -470,6 +476,8 @@ function sgr(t){
 
 /* ---- a chat, drawn from its events: the one that runs, or a saved one ---- */
 const TOOL={command:["Command","term"],edit:["Edit","file"],write:["Write","file"],search:["Search","find"],research:["Research","deep"],todo:["To-do","plan"],expert:["Expert","book"],skill:["Skill","book"],job:["Job","term"],map:["Map","find"],jasosa:["Jasosa","mind"]};
+// what a message asks for with an @ word, and its own text (whose direction it then has)
+const split=t=>{const r=/^Research this on the web: ([\s\S]+)$/.exec(t);if(r)return ["Deep research",r[1]];const m=/^(@[\w/-]+)\s+([\s\S]+)$/.exec(t);if(!m)return ["",t];const k=MODES.find(v=>v[0]===m[1]);return [k?k[1]:m[1],m[2]]};
 class Thread{
   constructor(box){this.box=box;this.clear()}
   clear(){this.box.replaceChildren();this.cur=this.th=this.note=null;this.calls=[];this.fresh=false;this.waits=[]}
@@ -517,7 +525,7 @@ class Thread{
       if(!c.told){c.el.className="tool ok";c.st.textContent="done";const x=/exit(?: code)?:? (\d+)/i.exec(d);if(x&&x[1]!=="0"){c.el.className="tool bad";c.st.textContent="exit "+x[1]}}
       c.out.textContent=d.trim();c.inp.scrollTop=0;c.out.classList.toggle("cutoff",c.out.scrollHeight>c.out.clientHeight+4);
     }else if(k==="stats"){
-      this.shut();this.fresh=true;const s=[],b=v=>`<b>${num(v)}</b>`,sp=v=>num(v>=100?Math.round(v):v);
+      this.shut();this.fresh=true;for(const c of this.calls)if(!c.told)c.st.textContent="running";const s=[],b=v=>`<b>${num(v)}</b>`,sp=v=>num(v>=100?Math.round(v):v);
       if(d.read!=null)s.push(`<span title="Prompt read">${icon("down")}Read ${b(d.read)} tok${d.read_s?` · ${sp(d.read_s)} tok/s`:""}</span>`);
       if(d.cached)s.push(`<span title="Already held by the server">${num(d.cached)} cached</span>`);
       if(d.wrote)s.push(`<span title="Written">${icon("up")}Wrote ${b(d.wrote)} tok${d.write_s?` · <b>${sp(d.write_s)}</b> tok/s`:""}</span>`);
@@ -533,7 +541,7 @@ class Thread{
     }
   }
   bubble(t,wait){
-    const e=el("div","user"+(wait?" wait":""));e.dir="auto";e.textContent=t;
+    const e=el("div","user"+(wait?" wait":""));e.dir="auto";const [k,x]=split(t);e.textContent=x;if(k){const g=el("span","tag",esc(k));g.dir="ltr";e.prepend(g)}
     if(wait){e.dataset.t=t.trim();this.box.appendChild(e);this.waits.push(e)}else this.add(e);
     if(e.scrollHeight>340){e.classList.add("clip");const m=el("button","more","Show all");m.type="button";m.onclick=()=>{e.classList.toggle("clip");m.textContent=e.classList.contains("clip")?"Show all":"Show less"};e.after(m)}
   }
@@ -588,7 +596,6 @@ function drawProg(){
     else if(l.phase==="wait")h=`<span class="w">Waiting for the model</span><span class="t">${s}</span>`;
     else h=`<span class="w">${l.phase==="think"?"Thinking":"Writing"}</span><span class="t"><b>${num(l.tok)}</b> tok${l.rate?` · <b>${Number(l.rate).toFixed(1)}</b> tok/s`:""} · ${s}</span>`;
   }else if(st.busy)h=`<span class="w">${st.status?"Running":"Working"}</span><span class="t">${esc(st.status.replace(/^·\s*/,"").replace(/\s*\(ctrl\+c stops it\)/,""))}</span>`;
-  else if(st.status)h=`<span class="t">${esc(st.status.replace(/^·\s*/,""))}</span>`;
   p.innerHTML=h;p.hidden=!h;follow();
 }
 function setAsk(a){
@@ -633,13 +640,13 @@ function drawChats(){
   const v=st.chats.filter(c=>!q||(c.title+" "+c.model).toLowerCase().includes(q));
   for(const c of v){
     const d=day(c.updated);if(d!==g){g=d;box.appendChild(el("h3","",d))}
-    const b=el("button","chat"+(c.id===st.chat?" now":"")+(st.look&&st.look.id===c.id?" look":""),`<b dir="auto">${esc(c.title||"Untitled")}</b><small><span>${when(c.updated)}</span><span>${c.turns} ${c.turns===1?"message":"messages"}</span>${c.id===st.chat?"<span>open now</span>":c.cut?"<span>cut off</span>":""}</small>`);
+    const b=el("button","chat"+(c.id===st.chat?" now":"")+(st.look&&st.look.id===c.id?" look":""),`<b dir="auto">${esc(split(c.title||"Untitled")[1])}</b><small><span>${when(c.updated)}</span><span>${c.turns} ${c.turns===1?"message":"messages"}</span>${c.id===st.chat?"<span>open now</span>":c.cut?"<span>cut off</span>":""}</small>`);
     b.type="button";b.onclick=()=>c.id===st.chat?unlook():lookAt(c);box.appendChild(b);
   }
   if(!v.length)box.appendChild(el("p","none",q?"No chat matches.":"Your chats are kept here."));
   title();
 }
-function title(){const c=st.look||st.chats.find(c=>c.id===st.chat);const t=c?c.title||"Untitled":"New chat";$("title").textContent=t;document.title=c?`${t} · hurairah`:"hurairah"}
+function title(){const c=st.look||st.chats.find(c=>c.id===st.chat);const t=c?split(c.title||"Untitled")[1]:"New chat";$("title").textContent=t;document.title=c?`${t} · hurairah`:"hurairah"}
 async function lookAt(c){
   let v;try{v=await get("/session?id="+encodeURIComponent(c.id))}catch(e){return}
   st.look=c;setRing();$("live").hidden=true;$("talk").hidden=true;$("jump").hidden=true;$("old").hidden=false;$("peek").hidden=false;
@@ -651,12 +658,13 @@ function unlook(){st.look=null;setRing();$("live").hidden=false;$("talk").hidden
 $("back").onclick=unlook;
 $("load").onclick=async()=>{const c=st.look;if(c&&await post("/send","/resume "+c.id)){st.stick=true;unlook()}};
 $("q").oninput=drawChats;
+wide.addEventListener("change",()=>{let o="1";try{o=localStorage.getItem("drawer")||"1"}catch(e){}$("app").classList.toggle("shut",!(wide.matches&&o==="1"))});
 function drawer(o){$("app").classList.toggle("shut",!o);if(wide.matches)try{localStorage.setItem("drawer",o?"1":"0")}catch(e){}if(o)loadChats()}
 $("burger").onclick=()=>drawer($("app").classList.contains("shut"));$("shut").onclick=$("shade").onclick=()=>drawer(false);
 $("new").onclick=()=>{unlook();run("/new")};
 
 /* ---- the message box ---- */
-const MODES=[["@research","Deep research","Many sources, checked against each other","deep"],["@search","Web search","One quick search for this message","find"],["@experts/planner","Plan first","A plan with steps before any work","plan"],["@experts/programmer","Programmer","The coding expert's instructions","code"]];
+const MODES=[["@research","Deep research","Many sources, checked against each other","deep"],["@search","Web search","One quick search for this message","find"],["@experts/planner","Plan first","A plan with steps before any work","plan"],["@experts/programmer","Programmer","The coding expert's instructions","code"],["@learn","Correct or teach","What it got wrong, or a topic to learn","mind"]];
 function setMode(m){
   st.mode=m;const b=$("mode");b.hidden=!m;if(m){b.innerHTML=`${icon(m[3])}${esc(m[1])}${icon("x")}`;b.setAttribute("aria-label",`${m[1]}, remove`)}
   inp.placeholder=m&&m[0]==="@research"?"What should be researched?":"Message hurairah";ready();inp.focus();

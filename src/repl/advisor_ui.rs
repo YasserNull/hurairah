@@ -209,9 +209,9 @@ impl Repl {
             let at = p.qs[p.idx].recommended.unwrap_or(0);
             self.show_choice_at(&head, &as_refs(&rows), at);
         } else {
-            out(&format!("{}\n", head));
+            out_term(&format!("{}\n", head));
             for (n, w) in &rows {
-                out(&format!("  {} {}\n", n, w));
+                out_term(&format!("  {} {}\n", n, w));
             }
         }
         Step::AdviseAsk(Box::new(p))
@@ -220,6 +220,8 @@ impl Repl {
     // an answer, picked or typed: the next question, or the end of this layer or round
     fn advise_answered(&mut self, mut p: AdvisePending, answer: String, tx: &Sender<Ev>) -> Step {
         let q = p.qs[p.idx].text.clone();
+        // the page's question goes away with its buttons: what was asked and answered stays in its chat
+        hub::text(&format!("{}{}{}\n{}\n", BOLD, q, RESET, answer));
         p.answers.push((q, answer));
         p.idx += 1;
         if p.idx < p.qs.len() {
@@ -409,7 +411,9 @@ impl Repl {
     // the prompt that would go, and the choice: it, or the one as typed; a yes also lets the missing skills be saved
     fn advise_review(&mut self, mut p: AdvisePending, fixed: String) -> Step {
         let (d, b, r) = (self.c(DIM), self.c(BOLD), self.c(RESET));
-        out(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
+        out_term(&format!("{}new prompt:{}\n{}\n", b, r, fixed));
+        hub::text(&format!("{}New prompt{}\n", BOLD, RESET));
+        hub::md(&format!("{}\n", fixed));
         let miss = self.missing_skills(&p);
         if !miss.is_empty() {
             let named: Vec<String> = miss.iter().map(|n| format!("{} ({})", n, if p.skills.iter().any(|s| &s.name == n && s.project) && self.project_root().is_some() { "this project" } else { "every project" })).collect();
@@ -418,7 +422,7 @@ impl Repl {
         if self.tty {
             self.show_choice(&format!("{}send the new prompt?{}", b, r), &SEND_CHOICES);
         } else {
-            out("send the new prompt? [Y/n] ");
+            out_term("send the new prompt? [Y/n] ");
         }
         p.fixed = Some(fixed);
         Step::AdviseReview(Box::new(p))

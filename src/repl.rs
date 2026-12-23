@@ -2803,7 +2803,7 @@ impl Repl {
                 hub::set_chat("");
                 self.reset();
                 let cleared = if self.erase_server_cache() { " · the server's prompt cache is cleared" } else { "" };
-                out(&format!("{}new chat (the last one is in /resume){}{}\n\n", d, cleared, r));
+                out_term(&format!("{}new chat (the last one is in /resume){}{}\n\n", d, cleared, r));
             }
             Command::Resume(arg) => return self.resume(arg, _tx),
             Command::AutoScroll(on) => {
@@ -3845,6 +3845,7 @@ impl Repl {
             rs.status = s.to_string();
         }
         if !self.tty {
+            hub::status(&format!("{} {}", s, rs.model.part()));
             return;
         }
         let line = status_line(s, &rs.model.part(), self.cols.max(2) - 1);
@@ -3944,20 +3945,24 @@ impl Repl {
         let question = if rs.question.is_empty() { o.report.display().to_string() } else { rs.question.clone() };
         let mut text = String::new();
         if o.found {
-            out(&format!("{}answer{}\n{}\n", b, r, o.answer.trim()));
+            out_term(&format!("{}answer{}\n{}\n", b, r, o.answer.trim()));
+            hub::md(&format!("{}\n", o.answer.trim()));
             text.push_str(o.answer.trim());
             if !o.sources.is_empty() {
-                out(&format!("\n{}sources{}\n", b, r));
+                out_term(&format!("\n{}sources{}\n", b, r));
+                hub::md(&format!("\n**Sources**\n\n{}\n", o.sources.iter().map(|s| format!("{}\n", s)).collect::<String>()));
                 text.push_str("\n\nSources:");
                 for s in &o.sources {
-                    out(&format!("{}\n", s));
+                    out_term(&format!("{}\n", s));
                     text.push_str(&format!("\n{}", s));
                 }
             }
         } else {
             out(&format!("{}not found yet: {}{}\n", b, o.reason, r));
             if !o.answer.trim().is_empty() {
-                out(&format!("{}best answer so far (not checked):{}\n{}\n", d, r, o.answer.trim()));
+                out_term(&format!("{}best answer so far (not checked):{}\n{}\n", d, r, o.answer.trim()));
+                hub::text("best answer so far (not checked):\n");
+                hub::md(&format!("{}\n", o.answer.trim()));
                 text.push_str(&format!("Not checked against the sources yet: {}", o.answer.trim()));
             }
         }
@@ -6439,7 +6444,7 @@ impl Repl {
     pub(super) fn show_choice_at(&mut self, question: &str, opts: &[(&str, &str)], pick: usize) {
         self.choice_q = Some((question.to_string(), opts.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()));
         self.pick = pick.min(opts.len().saturating_sub(1));
-        out(&format!("{}\n", question));
+        out_term(&format!("{}\n", question)); // the page asks it itself, with buttons
         self.draw_choice(opts, false);
     }
 
