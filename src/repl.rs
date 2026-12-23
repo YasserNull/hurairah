@@ -5315,6 +5315,8 @@ impl Repl {
         let note = tools::system_note_for(&wsw, self.mode, &crate::fission::HIDDEN_TOOLS);
         let skills = tools::skills_note(&self.sw, self.project_root().as_deref());
         let note = if skills.is_empty() { note } else { format!("{}\n\n{}", note, skills) };
+        let look = if self.sw.command.on() { tools::look::note() } else { String::new() };
+        let note = if look.is_empty() { note } else { format!("{}\n\n{}", note, look) };
         let defs = if self.mode == Mode::Native { tools::defs(&wsw) } else { Json::Arr(vec![]) };
         crate::fission::prefix(SYSTEM, &self.project_block, &note, defs)
     }
@@ -5432,7 +5434,7 @@ impl Repl {
         // the steps passed over: the answer at the end of the request says them too
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
         let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
-        Some(self.submit_now(&(todo::test_prompt(&changed) + &note), tx))
+        Some(self.submit_now(&(todo::test_prompt(&changed, &tools::look::note()) + &note), tx))
     }
 
     // /tests: the testing turn is over and no command in it ran the program, only looked at the files or built
@@ -5450,7 +5452,7 @@ impl Repl {
         }
         self.run_asked = true;
         out(&format!("{}· tests: the program was only looked at or built, not run: asking for a run{}\n", self.c(DIM), self.c(RESET)));
-        Some(self.submit_now(&todo::run_prompt(), tx))
+        Some(self.submit_now(&todo::run_prompt(&tools::look::note()), tx))
     }
 
     // the first message in a project with no index (and the project context on): make one, so the map

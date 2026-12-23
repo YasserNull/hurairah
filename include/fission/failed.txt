@@ -2,4 +2,5 @@
 - retry: leave the step open as it is, or give it a better context when the worker lacked something it needed (a path, a name, a signature, a format);
 - revise: change the step's text, or split it into smaller steps in its place (do this when the server failed or went silent during the step, or its worker was cut short by repeats: a step that writes too much at once is the usual cause);
 - skip: mark it done, when it is not needed or is done already; say why in your answer.
+Do not put into a step's context that something cannot be checked or cannot run on this machine because one way of trying it failed: it then holds back every worker after it. Say which way failed, and name another to try.
 Do not write or change code yourself: the step goes to a new worker. Then say in a line what you chose.

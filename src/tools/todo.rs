@@ -431,8 +431,10 @@ pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
 
 // the testing turn ran nothing but commands that look at files or build them (`ls`, `file`, a compiler): one more
 // turn asks it to run the program, since a binary that exists and builds can still do nothing when it runs
-pub fn run_prompt() -> String {
-    "Your testing only looked at the files or built them (a listing, `file`, a build): that shows the program exists, not that it works. Run it now with the command tool, with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`), and read its output and exit code. A program that keeps running (a window, a server, a loop) passes only with evidence that it does its work: a server answering, its log lines, or for a window a headless display (`xvfb-run`) and a check that the window exists (`xdotool search --name`, `xwininfo -root -tree`) where those are installed. If it exits at once with an error or shows no sign of working, find the cause and fix it, then run it again. If it cannot be verified here, say so plainly instead of saying it works.".to_string()
+// `look`: how a window is looked at here (look.rs; "" where it cannot be)
+pub fn run_prompt(look: &str) -> String {
+    let s = "Your testing only looked at the files or built them (a listing, `file`, a build): that shows the program exists, not that it works. Run it now with the command tool, with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`), and read its output and exit code. A program that keeps running (a window, a server, a loop) passes only with evidence that it does its work: a server answering, its log lines, or for a window a headless display (`xvfb-run`) and a check that the window exists (`xdotool search --name`, `xwininfo -root -tree`) where those are installed. If it exits at once with an error or shows no sign of working, find the cause and fix it, then run it again. If it cannot be verified here, say so plainly instead of saying it works.";
+    with_look(s, look)
 }
 
 // The file names a step's text and context name (main.c, src/app/view.py, include/x.h): words with a file
@@ -635,16 +637,21 @@ mod scope_tests {
     }
 }
 
+fn with_look(s: &str, look: &str) -> String {
+    if look.is_empty() { s.to_string() } else { format!("{}\n{}", s, look) }
+}
+
 // the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
-pub fn test_prompt(changed: &[String]) -> String {
+pub fn test_prompt(changed: &[String], look: &str) -> String {
     let mut list: Vec<String> = changed.iter().take(20).cloned().collect();
     if changed.len() > 20 {
         list.push(format!("and {} more", changed.len() - 20));
     }
-    format!(
+    let s = format!(
         "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.",
         list.join(", ")
-    )
+    );
+    with_look(&s, look)
 }
 
 #[cfg(test)]

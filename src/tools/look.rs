@@ -1,0 +1,75 @@
+// A look at a window or a page on a display the user does not see (include/look.sh), for the turns that test the work.
+// Without it a model tries a program's own headless mode, gets a blank picture, and takes the machine for one that
+// cannot show anything (a real run ended that way twice, with its page black on every machine). The script is offered
+// only where the programs it needs are installed.
+
+use std::sync::OnceLock;
+
+pub const SCRIPT: &str = include_str!("../../include/look.sh");
+
+fn has(name: &str) -> bool {
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())).unwrap_or(false)
+}
+
+fn can() -> bool {
+    (has("weston") && has("weston-screenshooter")) || (has("xvfb-run") && has("import"))
+}
+
+// the script's place, written there when it is not there as it is here; None where it could not run
+fn path() -> Option<String> {
+    static P: OnceLock<Option<String>> = OnceLock::new();
+    P.get_or_init(|| {
+        if !can() {
+            return None;
+        }
+        let p = crate::session::home().join("look.sh");
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(SCRIPT) {
+            std::fs::create_dir_all(p.parent()?).ok()?;
+            std::fs::write(&p, SCRIPT).ok()?;
+        }
+        Some(p.display().to_string())
+    })
+    .clone()
+}
+
+// what the model is told of it ("" where it cannot run)
+pub fn note() -> String {
+    path().map(|p| note_for(&p)).unwrap_or_default()
+}
+
+pub fn note_for(path: &str) -> String {
+    format!(
+        "To see what a window or a page shows here, run `sh {} OUT.png 8 COMMAND ARGUMENTS`: it runs the command on a hidden display (a browser with the page's address as the user opens it, or the program itself), takes a picture after 8 seconds, stops it, and prints how many colours the picture has, its colours by area, and what the program printed. One colour means nothing was drawn: the work fails. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
+        path
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_script_says_when_nothing_is_drawn_and_leaves_nothing_running() {
+        let sh = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).output().unwrap();
+        assert!(sh(&format!("sh -n {}/include/look.sh", env!("CARGO_MANIFEST_DIR"))).status.success());
+        if !can() || !has("convert") {
+            return; // needs a hidden display on this machine
+        }
+        let d = std::env::temp_dir().join(format!("hurairah-look-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // a program that shows no window: the picture is one colour, its output is in the report, the exit code says it
+        let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 sh -c 'echo no window from me; sleep 20'", d.display(), env!("CARGO_MANIFEST_DIR")));
+        let t = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(t.contains("still running after 1s") && t.contains("1 colours") && t.contains("NOTHING IS DRAWN") && t.contains("program: no window from me"), "{}", t);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(d.join("a.png").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_note_names_the_script_and_no_topic() {
+        let n = note_for("/h/look.sh");
+        assert!(n.contains("sh /h/look.sh OUT.png 8 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
+        assert!(note().is_empty() || can());
+    }
+}
