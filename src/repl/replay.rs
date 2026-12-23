@@ -31,11 +31,8 @@ pub fn replay(messages: &[Json], md: bool, color: bool, thinking: bool, cols: us
         }
         match text(m, "role").as_str() {
             "user" => {
-                let mut t = text(m, "content");
                 // the note an @mention added is not what was typed
-                if let Some(i) = ["\n\n(The user named", "\n\n(The work needs skills", "\n\n(Load the saved skills"].iter().filter_map(|m| t.find(m)).min() {
-                    t.truncate(i);
-                }
+                let t = crate::web::view::asked(&text(m, "content")).to_string();
                 if !out.is_empty() && !out.ends_with("\n\n") {
                     out.push('\n');
                 }

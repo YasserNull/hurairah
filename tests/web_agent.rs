@@ -151,6 +151,33 @@ fn pin(out: &str) -> String {
     out[i..i + 6].to_string()
 }
 
+fn get(port: u16, path: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", path, port).as_bytes()).unwrap();
+    let mut r = String::new();
+    let _ = s.read_to_string(&mut r);
+    r
+}
+
+fn listen(port: u16) -> Arc<Mutex<String>> {
+    let events = Arc::new(Mutex::new(String::new()));
+    let ev = events.clone();
+    thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut b = [0u8; 8192];
+        while let Ok(n) = s.read(&mut b) {
+            if n == 0 {
+                break;
+            }
+            ev.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+    });
+    wait_for(&events, "event: state", 10);
+    events
+}
+
 fn post(port: u16, path: &str, body: &str, cookie: Option<&str>) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -249,4 +276,104 @@ fn the_page_over_https_with_its_own_authority() {
     // the page itself
     let o = Command::new("curl").args(["-sS", "--cacert"]).arg(&pem_file).arg(format!("{}/", base)).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stdout).contains("<title>hurairah</title>"));
+}
+
+// each part of an answer comes as an event of its own kind, with the speeds as numbers
+#[test]
+fn an_answer_comes_as_text_a_call_its_result_and_its_speed() {
+    let (mport, _got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = model(path) {
+            return r;
+        }
+        if n == 1 {
+            let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"cmd\": \"echo part-ok\"}"}}]}}]}"#;
+            sse(&[content("**Running** it."), call.to_string(), done("tool_calls")])
+        } else {
+            sse(&[content("Done."), done("stop")])
+        }
+    }));
+    let wport = free_port();
+    let _run = start(mport, &["--web", &wport.to_string(), "--web-plain", "--no-password"], "parts");
+    wait_for(&_run.out, "no password (--no-password)", 20);
+    let events = listen(wport);
+    assert!(post(wport, "/set", "{\"text\":\"/approval on\"}", None).starts_with("HTTP/1.1 204"));
+    assert!(post(wport, "/send", "{\"text\":\"what does it print?\"}", None).starts_with("HTTP/1.1 204"));
+    let s = wait_for(&events, "data: \"Done.\"", 20);
+    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("no {:?} in {}", w, s));
+    assert!(at("event: md\ndata: \"**Running** it.\"") < at("event: call\ndata: {\"name\":\"command\"}"), "{}", s);
+    assert!(at("event: call\n") < at("event: args\ndata: \"echo part-ok\"") && at("event: args\n") < at("event: stats\n"), "{}", s);
+    assert!(at("event: tool\ndata: \"Ran echo part-ok") < at("event: result\n") && s[at("event: result\n")..].contains("part-ok"), "{}", s);
+    let s = wait_for(&events, "\"busy\"", 5);
+    let stats = &s[s.find("event: stats\ndata: ").unwrap()..];
+    assert!(stats.contains("\"wrote\":") && stats.contains("\"write_s\":") && stats.contains("\"secs\":"), "{}", stats);
+    // the setting changed with no line in the chat, and it held: no question came
+    assert!(s.contains("event: settings") && !s.contains("event: ask\n") && !s.contains("/approval on\"\n"), "{}", s);
+}
+
+// the drawer: the saved chats, one looked at without opening it, then loaded
+#[test]
+fn a_saved_chat_is_looked_at_and_loaded() {
+    let (mport, got) = server(Box::new(|path, _body, _n| model(path).unwrap_or_else(|| sse(&[content("fine"), done("stop")]))));
+    let wport = free_port();
+    let run = start(mport, &["--web", &wport.to_string(), "--web-plain", "--no-password"], "chats");
+    wait_for(&run.out, "no password (--no-password)", 20);
+    let chat = r#"{"title":"old question","model":"m","created":1,"updated":2,"messages":[{"role":"system","content":"secret system"},{"role":"user","content":"old question"},{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"command","arguments":"{\"cmd\":\"ls\"}"}}],"reasoning":"hm"},{"role":"tool","tool_call_id":"a","content":"a.txt"},{"role":"assistant","content":"one file"}]}"#;
+    std::fs::create_dir_all(run.home.join("sessions")).unwrap();
+    std::fs::write(run.home.join("sessions/20260101-0101.json"), chat).unwrap();
+    std::fs::write(run.home.join("secret.json"), chat).unwrap();
+    let l = get(wport, "/sessions");
+    assert!(l.contains(r#""id":"20260101-0101""#) && l.contains(r#""title":"old question""#) && l.contains(r#""turns":1"#), "{}", l);
+    let v = get(wport, "/session?id=20260101-0101");
+    assert!(v.contains(r#"[["user","old question"],["think","hm"],["think_end",null],["call",{"name":"command"}],["args","ls"],["result","a.txt"],["md","one file"]]"#), "{}", v);
+    for bad in ["../secret", "..%2Fsecret", "", "nope"] {
+        assert!(get(wport, &format!("/session?id={}", bad)).starts_with("HTTP/1.1 404"), "{}", bad);
+    }
+    assert_eq!(got.lock().unwrap().len(), 0);
+    let events = listen(wport);
+    assert!(post(wport, "/send", "{\"text\":\"/resume 20260101-0101\"}", None).starts_with("HTTP/1.1 204"));
+    let s = wait_for(&events, "data: \"one file\"", 20);
+    let s = &s[s.find("event: clear").expect("clear")..];
+    assert!(s.contains("event: chat\ndata: \"20260101-0101\"") && s.contains("event: user\ndata: \"old question\""), "{}", s);
+    // the chat goes on from there
+    assert!(post(wport, "/send", "{\"text\":\"and now?\"}", None).starts_with("HTTP/1.1 204"));
+    wait_for(&events, "data: \"fine\"", 20);
+    let got = got.lock().unwrap();
+    assert!(got[0].contains("old question") && got[0].contains("one file") && got[0].contains("and now?"), "{}", got[0]);
+}
+
+// every row of the settings panel: each value it offers is taken by its command and kept in the settings file
+#[test]
+fn every_setting_of_the_page_can_be_set() {
+    use hurairah::json::{self, Json};
+    let (mport, _got) = server(Box::new(|path, _body, _n| model(path).unwrap_or_default()));
+    let wport = free_port();
+    let run = start(mport, &["--web", &wport.to_string(), "--web-plain", "--no-password"], "set");
+    wait_for(&run.out, "no password (--no-password)", 20);
+    let rows = || -> Vec<Json> {
+        let r = get(wport, "/state");
+        let v = json::parse(&r[r.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        v.get("settings").and_then(Json::as_arr).unwrap().to_vec()
+    };
+    let s = |j: &Json, k: &str| j.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+    let all = rows();
+    assert!(all.len() >= 20, "{}", all.len());
+    for row in all {
+        let cmd = s(&row, "cmd");
+        let mut values: Vec<String> = row.get("options").and_then(Json::as_arr).unwrap_or(&[]).iter().filter_map(|o| o.as_str().map(|o| o.to_string())).collect();
+        if values.is_empty() {
+            values = vec!["42".into(), "7".into()];
+        }
+        for v in values {
+            assert!(post(wport, "/set", &format!("{{\"text\":\"{} {}\"}}", cmd, v), None).starts_with("HTTP/1.1 204"));
+            let end = Instant::now() + Duration::from_secs(5);
+            while rows().iter().find(|r| s(r, "cmd") == cmd).map(|r| s(r, "value")) != Some(v.clone()) {
+                assert!(Instant::now() < end, "{} {} was not taken", cmd, v);
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    // a command that is no setting does not run this way
+    assert!(post(wport, "/set", "{\"text\":\"/exit\"}", None).starts_with("HTTP/1.1 204"));
+    thread::sleep(Duration::from_millis(400));
+    assert!(get(wport, "/state").starts_with("HTTP/1.1 200"));
 }

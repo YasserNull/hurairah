@@ -7,7 +7,9 @@ use super::auth::{self, Auth, Refused};
 use super::http::{self, write_response, Conn, Request};
 use super::hub::{self, Input};
 use super::tls::{self, Identity};
+use super::view;
 use crate::json::{self, Json};
+use crate::session;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -163,14 +165,24 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
                     }
                 }
             }
-            (_, "/state" | "/events" | "/send" | "/key" | "/stop") if !authed => reply(401, "application/json", &[], Json::obj(vec![("login", Json::Bool(true)), ("kind", Json::str(kind))]).dump().as_bytes()),
+            (_, "/state" | "/events" | "/send" | "/key" | "/stop" | "/set" | "/sessions" | "/session") if !authed => reply(401, "application/json", &[], Json::obj(vec![("login", Json::Bool(true)), ("kind", Json::str(kind))]).dump().as_bytes()),
             ("GET", "/state") => reply(200, "application/json", &[], hub::state().dump().as_bytes()),
+            // the saved chats, read from their files here: looking at one changes nothing in the chat that runs
+            ("GET", "/sessions") => reply(200, "application/json", &[], view::list(&session::list(&session::root())).dump().as_bytes()),
+            ("GET", "/session") => {
+                let id = r.param("id").unwrap_or_default();
+                let found = if view::id_ok(&id) { session::Session::load(&session::root().join(format!("{}.json", id))).ok() } else { None };
+                match found {
+                    Some(s) => reply(200, "application/json", &[], view::to_json(view::chat(&s)).dump().as_bytes()),
+                    None => reply(404, "text/plain", &[], b"no such chat\n"),
+                }
+            }
             ("GET", "/events") => {
                 let since = r.header("last-event-id").and_then(|v| v.parse().ok()).or_else(|| r.param("since").and_then(|v| v.parse().ok())).unwrap_or(0u64);
                 events(&mut c.stream, since, sh);
                 return;
             }
-            ("POST", "/send" | "/key" | "/stop") => {
+            ("POST", "/send" | "/key" | "/stop" | "/set") => {
                 if !same_origin(&r) {
                     reply(403, "text/plain", &[], b"not from this page\n")
                 } else {
@@ -179,6 +191,7 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
                     let input = match r.path.as_str() {
                         "/send" => Input::Line(text),
                         "/key" => Input::Key(text),
+                        "/set" => Input::Set(text),
                         _ => Input::Stop,
                     };
                     if hub::input(input) {
@@ -188,7 +201,7 @@ fn serve<S: Read + Write>(mut c: Conn<S>, sh: &Shared, _peer: Option<SocketAddr>
                     }
                 }
             }
-            (_, "/" | "/ca.crt" | "/login" | "/state" | "/events" | "/send" | "/key" | "/stop") => reply(405, "text/plain", &[], b"method not allowed\n"),
+            (_, "/" | "/ca.crt" | "/login" | "/state" | "/events" | "/send" | "/key" | "/stop" | "/set" | "/sessions" | "/session") => reply(405, "text/plain", &[], b"method not allowed\n"),
             _ => reply(404, "text/plain", &[], b"not found\n"),
         };
         if ok.is_err() || !keep {
@@ -203,7 +216,7 @@ fn events<S: Read + Write>(w: &mut S, mut since: u64, sh: &Shared) {
     if w.write_all(&http::sse_head()).is_err() {
         return;
     }
-    let first = hub::since(since, "", Duration::ZERO);
+    let first = hub::since(since, "", "", Duration::ZERO);
     let mut s = String::new();
     if since == 0 || first.gap {
         s.push_str(&http::sse_event(first.last, "reset", "null"));
@@ -214,6 +227,7 @@ fn events<S: Read + Write>(w: &mut S, mut since: u64, sh: &Shared) {
     s.push_str(&http::sse_event(first.last, "state", &hub::state().dump()));
     since = first.last;
     let mut status = first.status;
+    let mut live = first.live;
     if w.write_all(s.as_bytes()).and_then(|_| w.flush()).is_err() {
         return;
     }
@@ -221,7 +235,7 @@ fn events<S: Read + Write>(w: &mut S, mut since: u64, sh: &Shared) {
         if sh.stop.load(Ordering::Relaxed) {
             return;
         }
-        let got = hub::since(since, &status, Duration::from_secs(15));
+        let got = hub::since(since, &status, &live, Duration::from_secs(15));
         let mut s = String::new();
         if got.gap {
             s.push_str(&http::sse_event(got.last, "reset", "null"));
@@ -233,6 +247,10 @@ fn events<S: Read + Write>(w: &mut S, mut since: u64, sh: &Shared) {
         if got.status != status {
             s.push_str(&http::sse_event(got.last, "status", &Json::str(&got.status).dump()));
             status = got.status;
+        }
+        if got.live != live {
+            s.push_str(&http::sse_event(got.last, "live", if got.live.is_empty() { "null" } else { &got.live }));
+            live = got.live;
         }
         if s.is_empty() {
             s.push_str(http::SSE_PING);

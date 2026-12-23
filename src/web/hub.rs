@@ -5,6 +5,7 @@
 
 use crate::json::Json;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ pub enum Input {
     Line(String), // a message, a / command, or a typed answer to a question
     Key(String),  // a question's option (its letter)
     Stop,         // as Ctrl+C
+    Set(String),  // a setting's / command: run once nothing else is, with no line of its own in the chat
 }
 
 type Sink = Box<dyn Fn(Input) + Send>;
@@ -32,21 +34,30 @@ struct Hub {
     bytes: usize,
     next: u64,
     status: String,
+    live: String, // JSON: how far the reading or the writing of an answer is ("" when there is none)
     ask: Option<String>, // JSON: {question, options:[{label, desc, send}], typed}
     busy: bool,
     info: String,    // JSON: model, context, host
     menu: String,    // JSON: [{text, desc}]
+    settings: String, // JSON: the settings panel (web_ui::settings)
+    chat: String,     // the saved chat this one is kept in (its id)
     sink: Option<Sink>,
     gen: u64, // bumps on every change, for the streams' wait
 }
 
 static HUB: Mutex<Option<Hub>> = Mutex::new(None);
 static CHANGED: Condvar = Condvar::new();
+static MUTE: AtomicBool = AtomicBool::new(false);
+
+// a setting changed from the page: what the terminal says about it is not part of the page's chat
+pub fn mute(on: bool) {
+    MUTE.store(on, Ordering::Relaxed);
+}
 
 pub fn start() {
     let mut h = HUB.lock().unwrap_or_else(|e| e.into_inner());
     if h.is_none() {
-        *h = Some(Hub { log: VecDeque::new(), bytes: 0, next: 1, status: String::new(), ask: None, busy: false, info: "{}".into(), menu: "[]".into(), sink: None, gen: 0 });
+        *h = Some(Hub { log: VecDeque::new(), bytes: 0, next: 1, status: String::new(), live: String::new(), ask: None, busy: false, info: "{}".into(), menu: "[]".into(), settings: "[]".into(), chat: String::new(), sink: None, gen: 0 });
     }
 }
 
@@ -80,7 +91,7 @@ fn push(h: &mut Hub, kind: &str, data: String) {
 }
 
 pub fn event(kind: &str, data: Json) {
-    if !on() {
+    if !on() || MUTE.load(Ordering::Relaxed) {
         return;
     }
     let d = data.dump();
@@ -154,6 +165,48 @@ pub fn status_now() -> String {
     HUB.lock().ok().and_then(|h| h.as_ref().map(|h| h.status.clone())).unwrap_or_default()
 }
 
+// how far an answer is, in place as the status is. At most a few times a second, unless it goes away.
+pub fn live(j: Option<Json>) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if !on() {
+        return;
+    }
+    if let Ok(mut l) = LAST.lock() {
+        if j.is_some() && l.map(|t| t.elapsed() < Duration::from_millis(200)).unwrap_or(false) {
+            return;
+        }
+        *l = j.as_ref().map(|_| std::time::Instant::now());
+    }
+    let d = j.map(|j| j.dump()).unwrap_or_default();
+    let mut g = HUB.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h) = g.as_mut().filter(|h| h.live != d) {
+        h.live = d;
+        h.gen += 1;
+        CHANGED.notify_all();
+    }
+}
+
+// the answer's text as the model wrote it: the page draws the markdown
+pub fn md(s: &str) {
+    event("md", Json::str(s));
+}
+
+// events made elsewhere (view.rs), in order
+pub fn parts(v: Vec<(String, Json)>) {
+    for (k, d) in v {
+        event(&k, d);
+    }
+}
+
+// the chat starts over (/new, /resume): what was drawn goes, on the page and in the log
+pub fn clear() {
+    with(|h| {
+        h.log.clear();
+        h.bytes = 0;
+        push(h, "clear", "null".into());
+    });
+}
+
 pub fn think(s: &str) {
     event("think", Json::str(s));
 }
@@ -216,6 +269,25 @@ pub fn set_menu(j: Json) {
     with(|h| h.menu = d);
 }
 
+pub fn set_settings(j: Json) {
+    let d = j.dump();
+    let new = with(|h| {
+        let new = h.settings != d;
+        h.settings = d.clone();
+        new
+    });
+    if new == Some(true) {
+        with(|h| push(h, "settings", d));
+    }
+}
+
+pub fn set_chat(id: &str) {
+    if with(|h| h.chat != id) == Some(true) {
+        with(|h| h.chat = id.to_string());
+        with(|h| push(h, "chat", Json::str(id).dump()));
+    }
+}
+
 pub fn set_sink(f: Sink) {
     with(|h| h.sink = Some(f));
 }
@@ -237,26 +309,27 @@ pub struct Since {
     pub gap: bool,   // the log no longer reaches back that far
     pub last: u64,   // the last event's id
     pub status: String,
+    pub live: String,
 }
 
-// What a browser that has seen up to `since` (and has the status `status`) should get: the events after it
-// (runs of text and thinking joined, so a reload is fast) and the status. Waits up to `wait` when neither
+// What a browser that has seen up to `since` (and has the status `status` and the progress `live`) should get: the events after it
+// (runs of text and thinking joined, so a reload is fast), the status and the progress. Waits up to `wait` when neither
 // changed.
-pub fn since(since: u64, status: &str, wait: Duration) -> Since {
+pub fn since(since: u64, status: &str, live: &str, wait: Duration) -> Since {
     let mut g = HUB.lock().unwrap_or_else(|e| e.into_inner());
     let deadline = std::time::Instant::now() + wait;
     loop {
         let h = match g.as_ref() {
             Some(h) => h,
-            None => return Since { events: Vec::new(), gap: false, last: since, status: String::new() },
+            None => return Since { events: Vec::new(), gap: false, last: since, status: String::new(), live: String::new() },
         };
         let last = h.next - 1;
         let now = std::time::Instant::now();
-        if last > since || h.status != status || now >= deadline {
+        if last > since || h.status != status || h.live != live || now >= deadline {
             let first = h.log.front().map(|e| e.id).unwrap_or(h.next);
             let gap = last > since && since + 1 < first;
             let new: Vec<Event> = h.log.iter().filter(|e| e.id > since).cloned().collect();
-            return Since { events: if new.len() > 1 { join(new) } else { new }, gap, last, status: h.status.clone() };
+            return Since { events: if new.len() > 1 { join(new) } else { new }, gap, last, status: h.status.clone(), live: h.live.clone() };
         }
         g = CHANGED.wait_timeout(g, deadline - now).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
     }
@@ -267,7 +340,7 @@ pub fn join(evs: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
     for e in evs {
         if let Some(prev) = out.last_mut() {
-            if prev.kind == e.kind && (e.kind == "text" || e.kind == "think") {
+            if prev.kind == e.kind && matches!(e.kind.as_str(), "text" | "think" | "md" | "args") {
                 if let (Ok(Json::Str(a)), Ok(Json::Str(b))) = (crate::json::parse(&prev.data), crate::json::parse(&e.data)) {
                     prev.data = Json::Str(a + &b).dump();
                     prev.id = e.id;
@@ -289,6 +362,9 @@ pub fn state() -> Json {
             ("busy", Json::Bool(h.busy)),
             ("ask", h.ask.as_deref().and_then(|a| crate::json::parse(a).ok()).unwrap_or(Json::Null)),
             ("info", crate::json::parse(&h.info).unwrap_or(Json::Null)),
+            ("live", crate::json::parse(&h.live).unwrap_or(Json::Null)),
+            ("settings", crate::json::parse(&h.settings).unwrap_or(Json::Null)),
+            ("chat", Json::str(&h.chat)),
             ("menu", crate::json::parse(&h.menu).unwrap_or(Json::Arr(vec![]))),
         ]),
         None => Json::Null,

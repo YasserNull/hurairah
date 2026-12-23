@@ -46,7 +46,7 @@ fn hub_text_status_and_join() {
     hub::text("world\n");
     hub::text("\r\x1b[2K\x1b[2mreading the prompt 10%\x1b[0m");
     hub::text("\r\x1b[2K· a tool line\n");
-    let got = hub::since(0, "", Duration::ZERO);
+    let got = hub::since(0, "", "", Duration::ZERO);
     assert!(!got.gap);
     let kinds: Vec<&str> = got.events.iter().map(|e| e.kind.as_str()).collect();
     // the status line in between is not in the log, so the two texts join
@@ -56,16 +56,16 @@ fn hub_text_status_and_join() {
     assert_eq!(got.status, "");
     hub::text("\r\x1b[2K\x1b[2mreading the prompt 10%\x1b[0m");
     let last = got.last;
-    let got = hub::since(last, "", Duration::from_millis(50));
+    let got = hub::since(last, "", "", Duration::from_millis(50));
     assert!(got.events.is_empty());
     assert_eq!(got.status, "reading the prompt 10%");
     // nothing new: waits, then gives nothing
-    let got = hub::since(last, "reading the prompt 10%", Duration::from_millis(50));
+    let got = hub::since(last, "reading the prompt 10%", "", Duration::from_millis(50));
     assert!(got.events.is_empty());
     hub::ask("run it? ls", &[("Yes".into(), "run it".into(), "y".into())], false);
     hub::ask("run it? ls", &[("Yes".into(), "run it".into(), "y".into())], false); // same: no second event
     hub::ask_end();
-    let evs = hub::since(last, "reading the prompt 10%", Duration::ZERO).events;
+    let evs = hub::since(last, "reading the prompt 10%", "", Duration::ZERO).events;
     assert_eq!(evs.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), vec!["ask", "ask_end"]);
     hub::reset();
 }
@@ -141,6 +141,10 @@ fn plain_server_door_stream_and_input() {
     assert!(post(port, "/stop", "{}", Some(&tok), None).starts_with("HTTP/1.1 204"));
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Input::Stop);
     assert!(post(port, "/send", "{\"text\":\"x\"}", Some("bad"), None).starts_with("HTTP/1.1 401"));
+    assert!(post(port, "/set", "{\"text\":\"/approval on\"}", None, None).starts_with("HTTP/1.1 401"));
+    for p in ["/sessions", "/session?id=20260101-0101"] {
+        assert!(req(port, &format!("GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", p)).starts_with("HTTP/1.1 401"), "{}", p);
+    }
     let no_json = format!("POST /send HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: text/plain\r\nCookie: hurairah={}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi", port, tok);
     assert!(req(port, &no_json).starts_with("HTTP/1.1 403"));
     run.stop();

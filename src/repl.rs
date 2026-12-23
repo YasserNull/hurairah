@@ -1107,6 +1107,7 @@ pub struct Repl {
     choice_q: Option<(String, Vec<(String, String)>)>, // the approval list shown last (its question and rows), for the web page's buttons
     web_tx: Option<Sender<Ev>>, // where the web page's input goes into the loop
     web: Option<web_ui::Web>,   // the web page's server, while it runs
+    web_quiet: bool,          // the line that runs now is a setting the web page changed: not shown in its chat
     web_plan: Option<web_ui::Plan>, // --web: how to start it when the loop starts
 }
 
@@ -1584,6 +1585,29 @@ pub fn stats_line(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<
     parts.join(" · ")
 }
 
+// the same for the web page, as numbers; `line` is the whole of it as text
+pub fn stats_json(st: &api::Stats, ctx: Option<u64>, ck: &Clock, finish: Option<&str>, line: &str) -> Json {
+    let num = |v: Option<f64>| v.filter(|v| v.is_finite()).map(|v| Json::Num((v * 10.0).round() / 10.0)).unwrap_or(Json::Null);
+    let int = |v: Option<u64>| v.map(|v| Json::Num(v as f64)).unwrap_or(Json::Null);
+    let read = st.read();
+    let read_s = st.read_per_s.or_else(|| rate(read?, st.prompt_ms? / 1000.0)).or_else(|| rate(read?, ck.first?));
+    let wrote = st.tokens.unwrap_or(ck.chunks);
+    let write_s = st.write_per_s.or_else(|| rate(wrote, st.write_ms? / 1000.0)).or_else(|| rate(wrote, ck.writing?));
+    Json::obj(vec![
+        ("read", int(read)),
+        ("read_s", num(read_s)),
+        ("cached", int(st.cached.filter(|c| *c > 0))),
+        ("wrote", int(Some(wrote).filter(|w| *w > 0))),
+        ("write_s", num(write_s)),
+        ("think", int(Some(ck.think_chunks).filter(|t| *t > 0))),
+        ("used", int(st.prompt.map(|p| p + st.tokens.unwrap_or(0)))),
+        ("ctx", int(ctx)),
+        ("secs", num(Some(ck.total))),
+        ("cut", Json::Bool(finish == Some("length"))),
+        ("line", Json::str(line)),
+    ])
+}
+
 impl Repl {
     pub fn new(ep: Endpoint, model: Model, build: Option<String>) -> Repl {
         let sw = Switches::load(&settings::file());
@@ -1680,6 +1704,7 @@ impl Repl {
             choice_q: None,
             web_tx: None,
             web: None,
+            web_quiet: false,
             web_plan: None,
         };
         r.reset();
@@ -1802,6 +1827,7 @@ impl Repl {
             return;
         }
         let file = self.chat.get_or_insert_with(|| session::new_file(&session::root())).clone();
+        hub::set_chat(&crate::web::view::id_of(&file));
         // a worker's answer is not the main chat's: it is not kept with it
         let pending = if self.fission.as_ref().and_then(|f| f.main.as_ref()).is_some() { None } else { self.pending.clone() };
         let s = session::Session {
@@ -1895,6 +1921,8 @@ impl Repl {
         };
         let c = match arg.parse::<usize>() {
             Ok(n) if n >= 1 && n <= list.len() => list[n - 1].clone(),
+            // the web page names a chat by its file, since a number changes as chats are saved
+            _ if list.iter().any(|c| crate::web::view::id_of(&c.file) == arg) => list.iter().find(|c| crate::web::view::id_of(&c.file) == arg).cloned().unwrap(),
             _ => {
                 out(&format!("{}there is no saved chat {} (/resume lists {}){}\n", d, arg, list.len(), r));
                 return Step::Idle;
@@ -1918,31 +1946,34 @@ impl Repl {
         self.archive = c.archive.clone();
         // the whole chat drawn again on a clear screen, as if it had never stopped
         if self.tty {
-            out("\x1b[H\x1b[2J\x1b[3J");
+            out_term("\x1b[H\x1b[2J\x1b[3J");
         }
+        hub::clear();
+        hub::set_chat(&crate::web::view::id_of(&c.file));
         let turns = self.messages.iter().filter(|m| m.get("role").and_then(Json::as_str) == Some("user")).count();
         out(&format!("{}resumed{} {}{} · {} question{} · {}{}\n", b, r, d, c.title, turns, if turns == 1 { "" } else { "s" }, session::ago(c.updated, now), r));
         if !c.model.is_empty() && c.model != self.model.id {
             out(&format!("{}it was with {}; the model now is {}{}\n", d, c.model, self.model.id, r));
         }
-        out("\n");
+        out_term("\n");
+        hub::parts(crate::web::view::chat(&c));
         // a compacted chat: the parts before each compaction first, then the chat as it goes on now
         for part in self.archive.iter().filter_map(|p| p.as_arr()) {
-            out(&replay(part, !self.sw.raw, self.tty, self.show_thinking, cols));
+            out_term(&replay(part, !self.sw.raw, self.tty, self.show_thinking, cols));
         }
-        out(&replay(&self.messages, !self.sw.raw, self.tty, self.show_thinking, cols));
-        out("\n");
+        out_term(&replay(&self.messages, !self.sw.raw, self.tty, self.show_thinking, cols));
+        out_term("\n");
         // the chat's last answer was cut off (the server or hurairah stopped while it was written): what it had is
         // shown, and it can go on from there with the request it was sent with
         let Some(p) = c.pending.clone() else { return Step::Idle };
         self.pending = Some(p.clone());
         if !p.think.is_empty() && self.show_thinking {
-            out(&format!("{}{}{}\n\n", d, p.think.trim_end(), r));
+            out_term(&format!("{}{}{}\n\n", d, p.think.trim_end(), r));
         }
         if !p.content.is_empty() {
-            out(&format!("{}\n", p.content.trim_end()));
+            out_term(&format!("{}\n", p.content.trim_end()));
         }
-        out(&format!("{}· this answer was cut off while it was written{}\n", d, r));
+        out_term(&format!("{}· this answer was cut off while it was written{}\n", d, r));
         let cut = Cut { think: p.think, content: p.content, resume_id: p.resume_id, req: p.req, why: String::new(), live: None, as_text: false };
         if !self.sw.cont.on() {
             return self.give_up(Box::new(cut), tx);
@@ -2010,6 +2041,7 @@ impl Repl {
     fn event_loop(&mut self, tx: Sender<Ev>, rx: Receiver<Ev>) {
         self.web_begin(&tx);
         let mut web_queue: VecDeque<hub::Input> = VecDeque::new(); // the web page's input not taken yet (terminal)
+        let mut web_sets: VecDeque<String> = VecDeque::new(); // settings changed on the page, for when nothing runs
         let mut web_wait = false; // a web input went in as key bytes and has not been taken yet
         let mut ed = Editor::default();
         if self.tty {
@@ -2025,6 +2057,21 @@ impl Repl {
         }
         loop {
             self.web_sync(&busy);
+            // a setting the page changed: run between two requests, so none of it moves under an answer
+            if matches!(busy, Step::Idle) {
+                if let Some(l) = web_sets.pop_front() {
+                    if self.tty {
+                        screen.clear_menu(&ed);
+                        out_term("\n");
+                    }
+                    self.web_set(&l, &tx);
+                    if self.tty {
+                        screen = Screen::default();
+                        screen.draw(&ed, &[]);
+                    }
+                    continue;
+                }
+            }
             // the web page's input, on a terminal: one at a time, as the keys a person would press
             if self.tty && !web_wait {
                 if let Some(bytes) = self.web_next(&busy, &mut web_queue) {
@@ -2140,11 +2187,21 @@ impl Repl {
                     web_wait = false;
                     Ev::Bytes(b)
                 }
+                Ev::Web(hub::Input::Set(l)) => {
+                    web_sets.push_back(l);
+                    continue;
+                }
                 Ev::Web(i) => {
                     if self.tty {
-                        web_queue.push_back(i);
+                        // a message waits while an answer runs; Stop and an option do not wait behind it
+                        if matches!(i, hub::Input::Line(_)) {
+                            web_queue.push_back(i);
+                        } else {
+                            web_queue.push_front(i);
+                        }
                     } else {
                         match i {
+                            hub::Input::Set(_) => {}
                             hub::Input::Line(l) | hub::Input::Key(l) => pending.push_back(l),
                             hub::Input::Stop => {
                                 if !matches!(busy, Step::Idle) {
@@ -2620,7 +2677,9 @@ impl Repl {
     }
 
     fn submit(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
-        hub::user(line);
+        if !self.web_quiet {
+            hub::user(line);
+        }
         if let Some(c) = command(line) {
             return self.run_command(c, tx);
         }
@@ -2731,8 +2790,10 @@ impl Repl {
             // /new and /clear are the same: the screen is cleared and a new chat starts
             Command::New | Command::Clear => {
                 if self.tty {
-                    out("\x1b[H\x1b[2J\x1b[3J");
+                    out_term("\x1b[H\x1b[2J\x1b[3J");
                 }
+                hub::clear();
+                hub::set_chat("");
                 self.reset();
                 let cleared = if self.erase_server_cache() { " · the server's prompt cache is cleared" } else { "" };
                 out(&format!("{}new chat (the last one is in /resume){}{}\n\n", d, cleared, r));
@@ -3717,6 +3778,7 @@ impl Repl {
     // the switches to the settings file, so the next run starts with them
     fn save_switches(&mut self) {
         let f = settings::file();
+        self.web_settings();
         match self.sw.save_changes(&self.sw_saved, &f) {
             Ok(()) => self.sw_saved = self.sw.clone(),
             Err(e) => out(&format!("{}could not save the switches ({}): {}{}\n", self.c(DIM), f.display(), e, self.c(RESET))),
@@ -4049,7 +4111,31 @@ impl Repl {
         }
     }
 
+    // the same for the web page, as numbers: what is being read or written, how much and how fast
+    fn web_live(&self, a: &Answer) {
+        if !hub::on() {
+            return;
+        }
+        let secs = a.started.elapsed().as_secs_f64();
+        let n = |v: u64| Json::Num(v as f64);
+        let mut kv = match (a.first_at, a.progress) {
+            (Some(f), _) if a.echo.is_none() => {
+                let took = f.elapsed().as_secs_f64();
+                let phase = if a.in_reasoning || a.hidden_thinking { "think" } else { "write" };
+                vec![("phase", Json::str(phase)), ("tok", n(a.chunks)), ("rate", rate(a.chunks, took).filter(|_| took > 0.5).map(|r| Json::Num((r * 10.0).round() / 10.0)).unwrap_or(Json::Null))]
+            }
+            (_, Some((done, total, cache))) if total > cache => {
+                let (d, t) = (done.saturating_sub(cache).min(total - cache), total - cache);
+                vec![("phase", Json::str("read")), ("tok", n(d)), ("total", n(t)), ("cached", n(cache))]
+            }
+            _ => vec![("phase", Json::str("wait"))],
+        };
+        kv.push(("secs", Json::Num((secs * 10.0).round() / 10.0)));
+        hub::live(Some(Json::obj(kv)));
+    }
+
     fn draw_live(&self, a: &mut Answer) {
+        self.web_live(a);
         if !self.tty || holding() {
             if hub::on() {
                 hub::status(&self.live_text(a).unwrap_or_default());
@@ -4091,6 +4177,7 @@ impl Repl {
 
     fn show_delta(&self, a: &mut Answer, d: Delta) {
         let dim = self.c(DIM);
+        self.web_live(a);
         // /continue: the text already on screen comes again first; what matches is taken in, not drawn again
         if a.echo.is_some() {
             match &d {
@@ -4171,12 +4258,12 @@ impl Repl {
                 self.end_thinking(a);
                 // the answer drawn as markdown on a terminal; raw, or a pipe, gets the text as it is
                 if self.sw.raw || !self.tty {
-                    out(&t);
+                    out_term(&t);
                 } else {
-                    // the page gets the text as written and draws it itself
                     out_term(&a.md.feed(&t));
-                    hub::text(&t);
                 }
+                // the page gets the text as written and draws it itself
+                hub::md(&t);
                 a.content.push_str(&t);
                 a.any_output = true;
                 a.ends_nl = t.ends_with('\n');
@@ -4311,9 +4398,10 @@ impl Repl {
                 }
             }
             if a.any_output && !a.ends_nl {
-                out("\n");
+                out_term("\n");
             }
-            out(&format!("{}· writing {}{}\n", dim, name.unwrap_or("a tool call"), r));
+            out_term(&format!("{}· writing {}{}\n", dim, name.unwrap_or("a tool call"), r));
+            hub::event("call", Json::obj(vec![("name", Json::str(name.unwrap_or("")))]));
             a.view = tools::ArgView::default();
             a.view_at = Some(index);
             a.held = 0;
@@ -4322,7 +4410,8 @@ impl Repl {
         }
         let t = a.view.feed(args);
         if !t.is_empty() {
-            out(&format!("{}{}{}", dim, t, r));
+            out_term(&format!("{}{}{}", dim, t, r));
+            hub::event("args", Json::str(&t));
             a.ends_nl = t.ends_with('\n');
         }
     }
@@ -4624,7 +4713,8 @@ impl Repl {
                 // an answer that only asked for tools gets no stats line: the tool line follows
                 if calls.is_empty() || a.any_output {
                     let line = stats_line(&stats, self.model.ctx, &self.clock(&a), finish.as_deref());
-                    out(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
+                    out_term(&format!("{}{}{}\n{}", dim, line, r, if calls.is_empty() { "\n" } else { "" }));
+                    hub::event("stats", stats_json(&stats, self.model.ctx, &self.clock(&a), finish.as_deref(), &line));
                 }
                 if calls.is_empty() && self.repeats.answer_repeats(&text) {
                     self.log_loop("answer", &text, "an earlier answer in this request", if self.backs >= crate::repeat::MAX_BACKS { "the turn ended (the second repeat in a row)" } else { "dropped; asked again with a note that it was about to repeat itself" });
@@ -5888,7 +5978,8 @@ impl Repl {
 
     fn tool_line(&self, l: &str) {
         crate::debuglog::log("tool", vec![("line", crate::debuglog::text(l))]);
-        out(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
+        out_term(&format!("{}·{} {}\n", self.c(DIM), self.c(RESET), l));
+        hub::event("tool", Json::str(&hub::strip_ansi(l)));
     }
 
     // Repeated calls in a row, outside a step: taken out of the chat and the model asked to go on, then asked for its
@@ -6004,6 +6095,7 @@ impl Repl {
 
     fn add_result(&mut self, call: &Call, text: &str) {
         self.repeats.result(&call.id, text);
+        hub::event("result", Json::str(&crate::web::view::result_text(text)));
         self.messages.push(tools::result(call, text));
     }
 
@@ -6236,8 +6328,9 @@ impl Repl {
 
     fn tool_done(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Step {
         if self.tty {
-            out("\r\x1b[2K");
+            out_term("\r\x1b[2K");
         }
+        hub::status("");
         self.tool_line(line);
         // a step's last command and how it ended: /fission's report says it from this, not from the model
         if call.name == "command" && !call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false) {

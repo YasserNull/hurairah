@@ -8,3 +8,4 @@ pub mod http;
 pub mod hub;
 pub mod server;
 pub mod tls;
+pub mod view;
