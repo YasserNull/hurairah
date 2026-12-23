@@ -106,6 +106,17 @@ pub fn from_disk(request: &str) -> Option<(String, bool)> {
     Some((page.to_string(), sure))
 }
 
+// Does this page load module files (a script with type="module" and src, an import map)? From disk a browser refuses them.
+pub fn loads_modules(html: &str) -> bool {
+    let low = html.to_lowercase();
+    // (what a comment says is no tag)
+    let bare: String = low.split("<!--").enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once("-->").map(|x| x.1).unwrap_or("") }).collect();
+    bare.split("<script").skip(1).filter_map(|t| t.split('>').next()).any(|t| {
+        let t: String = t.chars().filter(|c| !matches!(c, '"' | '\'' | ' ' | '\n' | '\t')).collect();
+        t.contains("type=importmap") || t.contains("type=module") && t.contains("src=")
+    })
+}
+
 // the plan says it is opened in another way than the user does: a server for a page on the disk
 pub fn against(request: &str, target: &str) -> Option<String> {
     from_disk(request).filter(|_| served(target)).map(|(p, _)| p)
@@ -295,6 +306,8 @@ mod tests {
             assert!(command("a b.html", "/o.png").unwrap().ends_with(" '/o.png' 4 a b.html"));
             assert!(command("p's.html", "/o.png").unwrap().ends_with(" 4 'p'\\''s.html'"));
             assert!(command("make && ./app", "/o.png").unwrap().ends_with(" 4 sh -c 'make && ./app'"));
+        assert!(loads_modules("<script\n type='module' src=\"a.js\"></script>") && loads_modules("<script type=\"importmap\">{}</script>"));
+        assert!(!loads_modules("<!-- <script type=module src=a.js></script> --><script src=\"a.js\"></script><script type=\"module\">let a = 1</script>"));
         }
     }
 

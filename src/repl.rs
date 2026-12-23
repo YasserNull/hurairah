@@ -5167,12 +5167,21 @@ impl Repl {
         }
     }
 
+        if let Some(note) = self.modules_from_disk(items) {
+            return Some(note);
+        }
     // Open the result after a step's turn, on a thread of its own (looked() goes on from what it shows). Err: nothing
     // to open, or no command may run: the step goes on.
     fn look_step(&mut self, dr: Drive, tx: &Sender<Ev>) -> Result<Step, Box<Drive>> {
         let shows = self.shows_of(&dr.text);
         let at = self.look_at.clone().filter(|_| self.sw.command.on() && (!self.asks() || self.commands_ok) && dr.n < todo::MAX_STEPS);
         let Some((at, cmd)) = at.and_then(|t| tools::look::command(&t, &look_picture()).map(|c| (t, c))) else { return Err(Box::new(dr)) };
+    // the page the request opens from disk is written with module files, and the plan leaves it so
+    fn modules_from_disk(&self, items: &[todo::Item]) -> Option<String> {
+        let (page, _) = tools::look::from_disk(self.request_line.as_deref()?).filter(|p| p.1 && !self.disk_asked)?;
+        std::fs::read_to_string(&page).ok().filter(|t| tools::look::loads_modules(t)).and_then(|_| todo::module_note(items, &page))
+    }
+
         // no file or server there yet is only wrong for a step that was to show something
         if shows.is_empty() && !tools::look::there(&at) {
             return Err(Box::new(dr));
@@ -6089,7 +6098,9 @@ impl Repl {
                         // both at once, so that a plan is not sent back twice
                         let large = todo::plan_check(&items, self.split_rejected);
                         let open = self.open_missing(&call, &items);
-                        let against = open_said(&call).and_then(|t| tools::look::against(self.request_line.as_deref().unwrap_or(""), &t)).is_some() && !self.disk_asked;
+                        let served = open_said(&call).and_then(|t| tools::look::against(self.request_line.as_deref().unwrap_or(""), &t)).is_some() && !self.disk_asked;
+                        let modules = !served && open.is_some() && self.modules_from_disk(&items).is_some();
+                        let against = served || modules;
                         self.disk_asked |= against;
                         self.open_asked |= open.is_some() && !against;
                         if large.is_some() {
@@ -6115,6 +6126,8 @@ impl Repl {
                             // no code written yet in this request: what the plan marks done (its research) has nothing to check
                             // only for a new plan: on the list there is, a step is done only in its own turn (a
                             // real run's next request marked a stopped step done with no check)
+                        } else if modules {
+                            self.tool_line("todo · not saved: the page is opened from disk, and it loads module files, which a browser refuses there");
                             let no_code = self.written.is_empty() && self.touched.is_empty() && todo::new_plan(&self.todo, &items);
                             // every step of this request's list is done: a line added as done says what was just done
                             // (a check, a look), and is no step to open again (a real run gave "verified by ..." to

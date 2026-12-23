@@ -270,6 +270,16 @@ pub fn against_note(page: &str, said: &str) -> String {
     format!("not saved: the list opens the result with `{}`, but the user's request speaks of no server: the user opens {} itself, from disk. Plan for that: give \"open\" as {}, and make the work run when it is opened so. A page opened from disk may not load module files (a script with type=\"module\" and src, import, an import map) nor fetch its own files; load plain scripts, in order. Where the files there now are written the other way, changing that is part of the first step.", said, page, page)
 }
 
+// The page the user opens from disk loads module files now, and no step of the plan changes that: nothing written after
+// it could ever run (a real run found this out at its end). Asked for once.
+pub fn module_note(items: &[Item], page: &str) -> Option<String> {
+    let known = items.iter().any(|i| {
+        let t = format!("{} {}", i.text, i.context).to_lowercase();
+        ["module", "importmap", "import map", "plain script", "classic script"].iter().any(|w| t.contains(w))
+    });
+    (!known).then(|| format!("not saved: the user opens {} from disk, and it loads its scripts as modules now (type=\"module\" with src, or an import map). A browser refuses those from disk, so nothing of this plan would run. Make the first step change that: plain script tags in the order they depend on each other, a build of each library that sets a global, and no import or export in the project's own files (say so in the context of every step that writes or changes one).", page))
+}
+
 // what a step's turn is told of it: how the work is opened, and what must be seen when the step is done
 pub fn shows_note(open: &str, shows: &str, look: &str) -> String {
     let see = if shows.is_empty() { "This step was not planned to change what is seen; nothing may break.".to_string() } else { format!("What must be seen when this step is done: {}.", shows.trim_end_matches('.')) };
