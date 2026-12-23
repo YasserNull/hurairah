@@ -117,6 +117,15 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   or `xwininfo` where installed), and when it cannot be checked the model says so. A testing turn that only looked
   at or built the files is asked once to run it (`· tests: the program was only looked at or built, not run`);
   still no run, you are told (`· tests: no command ran the program, so it is not known to work`).
+  Its answer ends with a result line (`Result: works`, `Result: fails - ...` or `Result: not shown - ...`; asked for
+  once when it is missing), and the request ends only on `works`: with any other result, or a last picture that is
+  blank, the work goes on (`· tests: the work is not shown to work (...): going on with it (1 of 2)`), twice at most
+  and once when nothing changed. Still not shown, the request ends with that in red (`· this work is not shown to
+  work: ...`). Steps that ran after the test are tested again.
+- A window or a page is looked at with `look.sh` (hurairah writes it to its home folder and tells the testing turns
+  and the workers of it): `sh ~/.hurairah/look.sh out.png 8 firefox file:///path/page.html` runs the command on a
+  hidden display, takes a picture after 8 seconds, stops it, and says how many colours the picture has. It needs
+  `weston` with `weston-screenshooter`, or `xvfb-run` with ImageMagick's `import`; where neither is there it is not offered.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,
   runs its check (a test, a build or a run) with the command tool and fixes it until it passes, searching when it
@@ -282,7 +291,8 @@ then the call is drawn the same way.
 - `job` (with `/command` on): a command that does not end on its own (a dev server like `php -S`, a watcher) goes
   with `"background": true`: it runs on as job 1, 2... in its own process group, and the call comes back after
   about 3 s with its first output (`· Started job 1 · php -S 127.0.0.1:8000`). The model then tries it with other
-  commands (curl, a test), reads what the job wrote since the last read (`job` read), and stops it (`job` stop).
+  commands (curl, a test), reads what the job wrote since the last read (`job` read, which waits up to 10 s for
+  something new; reading a job that still runs is never a repeat), and stops it (`job` stop).
   Every job still running is stopped when the answer to the message ends (`· stopped the job left running: ...`),
   when hurairah quits, and at most after 10 minutes. Output kept per job: the last 64 KB, 4 KB per read.
   Before each one it asks `run? ls -la` as a list like the `/` menu (Yes, No, Always: Up/Down and Enter, or `y`, `n`,
@@ -657,6 +667,10 @@ The main chat gets a short report of each step, not the step's turns.
 - A worker that repeats itself after its check passed (a run, a test or a build whose exit code nothing hides, and no
   file changed after it) is asked once to end; when it repeats itself again, the step ends as one whose check passed,
   not as failed. The same goes for a step in the chat with `/fission off`.
+- A step whose turn was cut short goes on without the copies of the call it repeated, and is told which call it was. One
+  that spent half of its calls and wrote no file is told to write now; one that wrote nothing and ran no program or
+  build in both its turns is not completed. A look at a file (`sed`, `grep`) does not take back a run or a build that
+  failed after the step wrote its part.
 - On BadPolyStrata (its `/props` build starts with `PolyStrata`), the prefix is pinned once (`strata_pin` with
   `prefill_only`, one name per project, again only when the prefix changes) so no worker reads it again, and the
   first request of a worker after the main chat's own goes as a side request (`strata_side`), so the engine holds the
