@@ -39,7 +39,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   x=; command -v Xwayland >/dev/null && x=--xwayland
   env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$d" weston --backend=headless --renderer=gl --width=1280 --height=800 \
     --socket=look --shell=kiosk-shell.so --idle-time=0 --debug $x >"$d/srv.log" 2>&1 & srv=$!
-  i=0; while [ ! -S "$d/look" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  i=0; while [ ! -S "$d/look" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
   [ -S "$d/look" ] || { echo "look: the hidden display did not start:"; tail -5 "$d/srv.log"; exit 1; }
   sleep 0.3
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
