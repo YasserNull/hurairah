@@ -527,15 +527,8 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    // The text just written into `path`, looked up. `files`: the project's files (from its root); `web`: may an address
-    // be fetched?
-    pub fn look(&mut self, root: &Path, files: &[String], path: &str, text: &str, cache: &Path, web: bool, cancel: &AtomicBool) -> Option<Found> {
-        let fam = family(path);
-        if fam.is_empty() || calls(text, fam).is_empty() {
-            return None;
-        }
-        let mut libs = Vec::new();
-        let mut closed = Vec::new();
+    // the libraries the files name, each read once (None: stopped)
+    pub fn open(&mut self, root: &Path, files: &[String], fam: &str, cache: &Path, web: bool, cancel: &AtomicBool) -> Option<Vec<(String, Place)>> {
         let list = named(root, files, fam);
         for (name, place) in &list {
             if !self.libs.contains_key(place) && (web || !matches!(place, Place::Url(_))) {
@@ -546,6 +539,27 @@ impl Shelf {
                 self.libs.insert(place.clone(), got);
             }
         }
+        Some(list)
+    }
+
+    // Where the sources read so far are, for a step before it writes: a model downloads a library's minified file again
+    // and again to find a name in it (a real run's first step: 22 of its 30 commands), with the readable one here.
+    pub fn sources(&self) -> String {
+        let mut v: Vec<String> = self.libs.values().flatten().filter(|l| !l.std).map(|l| format!("{}: {}", l.name, l.file.display())).collect();
+        v.sort();
+        v.truncate(8);
+        if v.is_empty() { String::new() } else { format!("\nReadable source of the libraries this project uses, here on the disk (grep it for a function's definition before you use it; do not download the library or search its minified file): {}.", v.join("; ")) }
+    }
+    // The text just written into `path`, looked up. `files`: the project's files (from its root); `web`: may an address
+    // be fetched?
+    pub fn look(&mut self, root: &Path, files: &[String], path: &str, text: &str, cache: &Path, web: bool, cancel: &AtomicBool) -> Option<Found> {
+        let fam = family(path);
+        if fam.is_empty() || calls(text, fam).is_empty() {
+            return None;
+        }
+        let list = self.open(root, files, fam, cache, web, cancel)?;
+        let mut libs = Vec::new();
+        let mut closed = Vec::new();
         for (name, place) in list {
             match self.libs.get(&place) {
                 Some(Some(l)) => libs.push(l),
@@ -693,6 +707,9 @@ mod tests {
         assert_eq!(named(&d, &files, "py"), vec![("json".into(), Place::Python("json".into()))]);
         let l = load("pk", &js[1].1, &d.join("cache"), &AtomicBool::new(false)).unwrap();
         assert_eq!(l.defs["q"][0].most, Some(1));
+        let mut s = Shelf::default();
+        assert!(s.sources().is_empty() && s.open(&d, &files, "js", &d.join("cache"), false, &AtomicBool::new(false)).is_some());
+        assert!(s.sources().contains(&format!("pk: {}", d.join("node_modules/pk").join("m.js").display())), "{}", s.sources());
         if crate::research::proc::have("python3") {
             assert!(load("json", &Place::Python("json".into()), &d.join("cache"), &AtomicBool::new(false)).unwrap().defs.contains_key("dumps"));
         }

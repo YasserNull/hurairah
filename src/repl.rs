@@ -6120,6 +6120,7 @@ impl Repl {
                     }
                     Err(e) => {
                         self.tool_line(&format!("todo · {}", e));
+                        self.fetch_libs();
                         self.add_result(&call, &e);
                     }
                 },
@@ -6635,6 +6636,21 @@ impl Repl {
         let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
         // the index is from the request's start: what was written since is added
         for p in self.written.iter().chain(self.touched.keys()).filter_map(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).chain([rel.clone()]) {
+    // the sources of the libraries the project names are read while the plan is finished, for the steps
+    fn fetch_libs(&self) {
+        let Some(root) = self.project_root() else { return };
+        let files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
+        let (shelf, web) = (self.libs.clone(), self.sw.search);
+        thread::spawn(move || {
+            let cache = crate::session::home().join("libs");
+            for fam in ["js", "py", "rs", "c"] {
+                if files.iter().any(|f| tools::libs::family(f) == fam) {
+                    shelf.lock().unwrap_or_else(|e| e.into_inner()).open(&root, &files, fam, &cache, web, &AtomicBool::new(false));
+                }
+            }
+        });
+    }
+
             if !files.contains(&p) {
                 files.push(p);
             }

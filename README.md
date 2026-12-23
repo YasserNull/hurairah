@@ -316,6 +316,7 @@ then the call is drawn the same way.
   `node_modules`; python modules; crates; system headers), and the definitions go back with the result. A call with more
   arguments than the function takes is said first, with what was probably meant.
 - `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
+  Each step is told where these sources are on the disk, so it does not search a minified copy.
   the file exactly once; 0 or several matches is an error that says how many and at which lines) or `start`,
   `end` and `new` (those lines, from 1, become the new lines; `end` = `start` - 1 puts lines in, an empty `new`
   takes them out). The model gets back a short diff and the new lines around the change with their numbers
