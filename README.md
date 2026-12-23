@@ -124,9 +124,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   work: ...`). Steps that ran after the test are tested again, which counts as one of the two. The testing turns get
   the request word for word and go through what it asks for, one thing at a time.
 - A window or a page is looked at with `look.sh` (hurairah writes it to its home folder and tells the testing turns
-  and the workers of it): `sh ~/.hurairah/look.sh out.png 8 page.html` (or a command in place of the page) opens
-  it on a hidden display in the browser that is installed, takes a picture after 8 seconds, stops it, and says how
-  many colours the picture has. It needs
+  and the workers of it): `sh ~/.hurairah/look.sh out.png 4 page.html` (or a command in place of the page) opens
+  it on a hidden display in the browser that is installed, takes a picture after 4 seconds, stops it, and says what
+  the picture shows (its main colours with the box each fills, and the picture as text) and what the page said: its
+  errors, its console, and the scripts the browser refused to load. It needs
   `weston` with `weston-screenshooter`, or `xvfb-run` with ImageMagick's `import`; where neither is there it is not offered.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each
   open step goes to it as a turn of its own (`· step 2/5: ...`): it thinks about that step only, writes its part,

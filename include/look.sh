@@ -11,6 +11,22 @@ trap end EXIT; trap 'exit 1' INT TERM
 rm -f "$out"
 again=$((secs < 10 ? 10 : secs)); [ "$again" -gt 20 ] && again=20
 again=${LOOK_AGAIN:-$again}
+# what the page said that matters (its errors, its console), each line once; the browser's own lines are left out
+said() {
+  # its scripts that were asked for and never came
+  sed -n 's/.*ScriptLoadRequest (\([0-9a-f]*\)): Start \([A-Za-z]*\) Load (url = \(.*\))$/S \1 \2 \3/p; s/.*ScriptLoadRequest (\([0-9a-f]*\)): Stream complete.*/E \1/p' "$d/app.log" | awk '
+    $1 == "E" { got[$2] = 1; any = 1 } $1 == "S" && $4 ~ /^(file|https?):/ { how[$2] = $3; url[$2] = $4; ids[++n] = $2 }
+    END { for (i = 1; i <= n; i++) if (got[ids[i]]) done[url[ids[i]]] = 1
+      for (i = 1; i <= n; i++) { k = ids[i]; u = url[k]; if (!(u in done) && (any || (how[k] == "Module" && u ~ /^file:/))) { done[u] = 1; print how[k], u } } }' | while read -r how u; do
+      case $u in
+        file:*) if [ "$how" = Module ]; then echo "error: the browser did not load $u: a page opened from disk may not load a module file (type=\"module\" with src, import); load it as a plain script, or the page needs a server"; else echo "error: the browser did not load $u"; fi ;;
+        *) echo "error: $u had not loaded when the picture was taken" ;;
+      esac
+    done
+  sed -n 's/.*ScriptLoadRequest ([0-9a-f]*): Start [A-Za-z]* Load (url = file:\/\/\(.*\))$/\1/p' "$d/app.log" | sort -u | while read -r f; do [ -e "$f" ] || case $f in *%*) ;; *) echo "error: there is no file $f" ;; esac; done
+  grep -aE '^(JavaScript (error|warning)|console\.(error|warn|log|info|debug)): ' "$d/app.log" | grep -avE 'resource://|chrome://|moz-extension|RSLoader|un-needed interventions|still-not-active|"%c%s' |
+    sed 's/^JavaScript //; s/^\(warning\|error\): , line 0: /\1: /' | awk '!seen[$0]++'
+}
 colours() { command -v convert >/dev/null && convert "$1" -format %k info: 2>/dev/null; }
 
 # a page by itself: the browser is found here
@@ -29,10 +45,13 @@ case ${1##*/} in
   firefox*)
     mkdir "$d/prof"
     printf 'user_pref("%s",%s);\n' browser.shell.checkDefaultBrowser false browser.aboutwelcome.enabled false \
-      datareporting.policy.dataSubmissionEnabled false browser.sessionstore.resume_from_crash false > "$d/prof/user.js"
+      datareporting.policy.dataSubmissionEnabled false browser.sessionstore.resume_from_crash false browser.dom.window.dump.enabled true \
+      devtools.console.stdout.content true extensions.enabledScopes 0 extensions.webcompat.enable_interventions false \
+      app.normandy.enabled false > "$d/prof/user.js"
+    export MOZ_LOG=ScriptLoader:4; page=${page:-yes}
     b=$1; shift; set -- "$b" --no-remote --profile "$d/prof" --kiosk "$@" ;;
   chromium*|google-chrome*|chrome*)
-    b=$1; shift; set -- "$b" --user-data-dir="$d/prof" --no-first-run --ozone-platform-hint=auto --kiosk "$@" ;;
+    b=$1; shift; set -- "$b" --user-data-dir="$d/prof" --no-first-run --ozone-platform-hint=auto --enable-logging=stderr --kiosk "$@" ;;
 esac
 
 if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; then
@@ -55,7 +74,12 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null; }
   shoot
   # a slow start (a busy machine, graphics with no card) is not a blank work: once more after a second wait
-  if [ $alive = yes ] && [ "$(colours "$out")" = 1 ]; then sleep "$again"; shoot; secs="$secs and again after $again more"; fi
+  # (a page that says why it shows nothing gets a short one)
+  if [ $alive = yes ] && [ "$(colours "$out")" = 1 ]; then
+    [ "$again" -gt 3 ] && said | grep -q '^error' && again=3
+    w=0; while [ $w -lt "$again" ] && [ "$(colours "$out")" = 1 ]; do s=$((again - w < 3 ? again - w : 3)); sleep $s; w=$((w + s)); shoot; done
+    secs="$secs and again after $w more"
+  fi
 else
   export again; xvfb-run -a -s '-screen 0 1280x800x24' sh -c 'out=$1; secs=$2; d=$3; shift 3
     "$@" >"$d/app.log" 2>&1 & a=$!; sleep "$secs"; kill -0 $a 2>/dev/null && : >"$d/alive"; import -window root "$out"
@@ -70,9 +94,26 @@ if command -v convert >/dev/null; then
   echo "picture: $out, $(convert "$out" -format '%wx%h' info:), $c colours"
   echo "average colours, 8 across and 5 down:"
   convert "$out" -resize '8x5!' -depth 8 txt:- | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | paste -d' ' - - - - - - - -
+  if [ "$c" -gt 1 ]; then
+    convert "$out" -alpha off -depth 8 -format %c histogram:info: | sed -n 's/^ *\([0-9]*\):.*\(#[0-9A-Fa-f]\{6\}\).*/\1 \2/p' | sort -rn | head -7 > "$d/top"
+    read -r _ back < "$d/top"
+    echo "background $back; the other main colours, and the box from the first to the last pixel of each:"
+    sed 1d "$d/top" | while read -r n col; do
+      convert "$out" -alpha off -fill "$([ "$col" = "#000000" ] && echo white || echo black)" +opaque "$col" -format '%@' info: 2>/dev/null |
+        sed 's/\([0-9]*\)x\([0-9]*\)+\([0-9]*\)+\([0-9]*\)/\1 \2 \3 \4/' | { read -r w h x y; echo "  $col $n pixels, x $x to $((x + w - 1)), y $y to $((y + h - 1))"; }
+    done
+    echo "the picture as text, 64 across and 25 down (a space is the background, . to @ how far the strongest pixel there is from it):"
+    convert "$out" -alpha off \( +clone -fill "$back" -colorize 100 \) -compose difference -composite -colorspace Gray -morphology Dilate Rectangle:21x33 -sample '64x25!' -depth 8 txt:- |
+      sed -n 's/^\([0-9]*\),.*#\([0-9A-F][0-9A-F]\).*/\1 \2/p' | awk 'BEGIN { l = " .:-=+*#%@"; h = "0123456789ABCDEF" } { v = (index(h, substr($2, 1, 1)) - 1) * 16 + index(h, substr($2, 2, 1)) - 1; s = s substr(l, v < 12 ? 1 : 2 + int(v * 8 / 255), 1); if ($1 == 63) { sub(/ +$/, "", s); print "|" s; s = "" } }'
+  fi
   if [ "$c" -le 1 ]; then echo "NOTHING IS DRAWN: the whole picture is one colour. The work does not show anything here."; fi
 else
   echo "picture: $out"
 fi
-grep -avE 'Gdk-|gdk_seat|dconf|glxtest|UA override|DBus|OnProxyReady|nsSigHandlers|MESA|failed to open device|^ *$' "$d/app.log" | tail -8 | cut -c1-300 | sed 's/^/program: /'
+if [ -n "$page" ] && [ -s "$d/app.log" ]; then
+  said > "$d/said"
+  if [ -s "$d/said" ]; then echo "the page said:"; grep '^error' "$d/said" | head -8 | cut -c1-400; grep -v '^error' "$d/said" | head -8 | cut -c1-300; else echo "the page said nothing: no error, no console line"; fi
+else
+  grep -avE 'Gdk-|gdk_seat|dconf|glxtest|UA override|DBus|OnProxyReady|nsSigHandlers|MESA|failed to open device|^ *$' "$d/app.log" | tail -8 | cut -c1-300 | sed 's/^/program: /'
+fi
 [ "${c:-2}" -gt 1 ]

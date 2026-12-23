@@ -45,7 +45,7 @@ pub fn note() -> String {
 
 pub fn note_for(path: &str) -> String {
     format!(
-        "To see what a window or a page shows here, run `sh {0} OUT.png 8 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} OUT.png 8 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 8 seconds, stops it, and prints how many colours the picture has, its colours by area, and what the program printed. One colour means nothing was drawn: the work fails. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
+        "To see what a window or a page shows here, run `sh {0} OUT.png 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} OUT.png 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
         path
     )
 }
@@ -83,6 +83,27 @@ mod tests {
             let t = String::from_utf8_lossy(&o.stdout).to_string();
             assert!(t.contains("did not start (it ended with exit code 3)") && t.contains("no display"), "{}", t);
         }
+        // a page's report: a file the browser refused, a file that is not there, its errors and console lines, each once,
+        // and none of the browser's own (a stand-in browser that prints what a real one did)
+        std::fs::write(d.join("p.html"), "").unwrap();
+        std::fs::write(d.join("m.js"), "").unwrap();
+        let log = |dir: &str| {
+            format!(
+                "[Child 1: Main Thread]: D/ScriptLoader ScriptLoadRequest (7a): Start Module Load (url = file://{0}/m.js)\n[Child 1: Main Thread]: D/ScriptLoader ScriptLoadRequest (7b): Start Classic Load (url = file://{0}/gone.js)\n[Child 1: Main Thread]: D/ScriptLoader ScriptLoadRequest (7b): Stream complete (url = file://{0}/gone.js)\nconsole.warn: RSLoader: x\nJavaScript error: resource:///a.mjs, line 1: x\nJavaScript error: file://{0}/p.html, line 3: TypeError: a.b is not a function\nJavaScript warning: , line 0: too many draws\nJavaScript warning: , line 0: too many draws\nconsole.log: \"made 3\"\n",
+                dir
+            )
+        };
+        let _ = std::fs::remove_file(d.join("bin/weston"));
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::fs::write(d.join("log"), log(&d.display().to_string())).unwrap();
+        std::fs::write(d.join("bin/firefox"), format!("#!/bin/sh\ncat {}/log\nexec sleep 20\n", d.display())).unwrap();
+        let o = sh(&format!("cd {0} && chmod +x bin/firefox && PATH={0}/bin:$PATH LOOK_AGAIN=1 sh {1}/include/look.sh a.png 1 p.html", d.display(), env!("CARGO_MANIFEST_DIR")));
+        let t = String::from_utf8_lossy(&o.stdout).to_string();
+        let said = t.split("the page said:\n").nth(1).unwrap_or_default();
+        let f = format!("file://{}", d.display());
+        assert!(said.starts_with(&format!("error: the browser did not load {}/m.js: a page opened from disk may not load a module file", f)), "{}", t);
+        assert!(said.contains(&format!("error: there is no file {}/gone.js\n", d.display())) && said.contains(&format!("error: {}/p.html, line 3: TypeError: a.b is not a function\n", f)), "{}", t);
+        assert!(said.matches("warning: too many draws").count() == 1 && said.contains("console.log: \"made 3\"") && !said.contains("RSLoader") && !said.contains("resource:"), "{}", t);
         // a page is told from a program: no browser has to be named, and a wrong name is said
         let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 nosuchprogram x", d.display(), env!("CARGO_MANIFEST_DIR")));
         assert!(String::from_utf8_lossy(&o.stdout).contains("there is no program nosuchprogram"), "{:?}", o);
@@ -99,7 +120,7 @@ mod tests {
     #[test]
     fn the_note_names_the_script_and_no_topic() {
         let n = note_for("/h/look.sh");
-        assert!(n.contains("sh /h/look.sh OUT.png 8 PAGE") && n.contains("sh /h/look.sh OUT.png 8 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
+        assert!(n.contains("sh /h/look.sh OUT.png 4 PAGE") && n.contains("sh /h/look.sh OUT.png 4 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
         assert!(note().is_empty() || can());
     }
 }
