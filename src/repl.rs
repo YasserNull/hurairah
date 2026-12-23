@@ -93,6 +93,8 @@ struct Drive {
     wrote: bool,  // a file was written or edited in this step's turns
     nudged: bool, // it was told once that half of its calls went and nothing was written
     repeated: Option<String>, // the call that came again and again, when that ended its last turn
+    firm: bool,   // `check` ran a program or a build after the step wrote something (or in a step tried again): a look at
+                  // a file does not replace it
     check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
 }
 
@@ -5145,7 +5147,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, nudged: false, repeated: None, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.plan_only = false;
@@ -6400,13 +6402,19 @@ impl Repl {
             // only a command that runs or builds the code is a check: a worker's step was reported done on its
             // `git commit` exiting 0
             let cmd = call.arg("cmd").unwrap_or_default();
+            let strong = tools::command::runs_or_builds(&cmd);
+            // a step tried again has to show that it works, also when its new worker wrote nothing
+            let again = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) > 0)).unwrap_or(false);
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
                 d.wrote |= tools::command::writes_file(&cmd);
                 d.changed = true;
             }
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
-                d.check = Some(crate::fission::check_of(&cmd, text));
-                d.changed = false;
+                if strong || !d.firm {
+                    d.check = Some(crate::fission::check_of(&cmd, text));
+                    d.changed = false;
+                    d.firm = strong && (d.wrote || again);
+                }
             }
         }
         // a step that only reads: said once, at half of its calls, while there are calls left to write with

@@ -661,6 +661,30 @@ fn a_worker_that_only_reads_until_its_calls_are_over_is_not_done() {
 }
 
 #[test]
+fn a_look_at_a_file_does_not_take_back_a_failed_build() {
+    let (port, _got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("working as a worker on one step") {
+            return match msgs(body).len() {
+                2 => sse(&[call("w1", "write", r#"{"path": "a.sh", "content": "exit 4"}"#), done("tool_calls")]),
+                4 => sse(&[call("w2", "command", r#"{"cmd": "sh a.sh"}"#), done("tool_calls")]),
+                6 => sse(&[call("w3", "command", r#"{"cmd": "sed -n '1p' a.sh"}"#), done("tool_calls")]),
+                _ => sse(&[content("All done."), done("stop")]),
+            };
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            _ if body.contains("Decide what to do with it") && !body.contains("Skipped") => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+            _ => sse(&[content("Skipped."), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    assert!(out.contains("Failed (check `sh a.sh` exited 4)") && !out.contains("Step 1/1 Completed"), "{}", out);
+}
+
+#[test]
 fn a_step_that_leaves_a_table_of_zeros_is_told_and_not_completed() {
     // a real run's step wrote its font data as all zeros: the write says so at once, and the step is not completed
     let (port, got) = server(Box::new(|path, body, n| {
