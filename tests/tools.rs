@@ -454,3 +454,28 @@ fn a_call_with_none_of_the_arguments_its_tool_needs_is_bare_and_is_not_sent_back
         assert!(sent[2].dump().contains("a.txt") && sent[3].dump().contains("I look again."), "{:?}", mode);
     }
 }
+
+// the forms a small model really wrote: the opening tag of the tool's one argument left out, the closing one too
+#[test]
+fn a_call_whose_argument_lost_its_tags_keeps_it() {
+    let ok = |inner: &str, args: &str| {
+        let whole = format!("<tool_call>\n{}\n</tool_call>", inner);
+        assert_eq!(tools::parse_text_call(inner).map(|c| c.1).as_deref(), Some(args), "{}", inner);
+        for mode in [Mode::Native, Mode::Text] {
+            let (_, calls, _) = run_text(mode, &[&whole]);
+            assert_eq!(calls, vec![("command".to_string(), args.to_string())], "{:?} {}", mode, inner);
+        }
+    };
+    let cmd = |c: &str| Json::obj(vec![("cmd", Json::str(c))]).dump();
+    ok("<function=command>\ncd /x && ls; echo \"exit $?\"\n</parameter>\n</function>", &cmd("cd /x && ls; echo \"exit $?\""));
+    ok("<function=command>\ncd /x &&\nmake < in\n</function>", &cmd("cd /x &&\nmake < in"));
+    ok("<function=command>\n{\"cmd\": \"ls\"}\n</function>", &cmd("ls"));
+    ok("<function=command>\n<parameter=cmd>\nls\n</parameter>\n</function>", &cmd("ls"));
+    ok("<function=command>\n./srv\n</parameter>\n<parameter=background>\ntrue\n</parameter>\n</function>", "{\"cmd\":\"./srv\",\"background\":true}");
+    // nothing there, or a tool with two needed arguments: which one it is cannot be told
+    ok("<function=command>\n</function>", "{}");
+    assert_eq!(tools::parse_text_call("<function=write>\na.txt\n</parameter>\n</function>").unwrap().1, "{}");
+    // a call that was cut runs nothing
+    let (text, calls, _) = run_text(Mode::Text, &["<tool_call>\n<function=command>\nrm -rf build"]);
+    assert!(calls.iter().all(|c| c.1 == "{}"), "{} {:?}", text, calls);
+}

@@ -455,6 +455,40 @@ pub fn raw_calls_in(text: &str) -> Vec<(String, String)> {
     v
 }
 
+// the one argument a tool cannot do without, when there is just one and it is text
+fn sole_argument(name: &str) -> Option<&'static str> {
+    if !NAMES.contains(&name) {
+        return None;
+    }
+    let args = spec(name).1;
+    let mut needed = args.iter().filter(|(_, t, _)| !t.ends_with('?'));
+    match (needed.next(), needed.next()) {
+        (Some((k, "string", _)), None) => Some(k),
+        _ => None,
+    }
+}
+
+// What a call's body holds before its first <parameter=...>: a small model leaves that tag out (and at times the
+// closing one too) and writes the value right after <function=NAME>. The value of the tool's one needed argument,
+// or the arguments when they are a JSON object. None for a call that was cut, so half a command never runs.
+fn headless(name: &str, body: &str) -> Option<Json> {
+    let tagged = body.find("<parameter=");
+    let head = &body[..tagged.unwrap_or(body.len())];
+    let end = match (head.find("</parameter>"), tagged) {
+        (Some(i), _) => i,
+        (None, None) => head.rfind("</function>").filter(|i| head[i + "</function>".len()..].trim().is_empty())?,
+        (None, Some(_)) => return None,
+    };
+    let val = head[..end].trim();
+    if val.is_empty() || val.starts_with('<') {
+        return None;
+    }
+    if let Ok(Json::Obj(kv)) = crate::json::parse(val) {
+        return Some(Json::Obj(kv)).filter(|_| tagged.is_none());
+    }
+    sole_argument(name).map(|_| Json::str(val))
+}
+
 // a call written as text: `search {"query": "x"}` after CALL, or the inside of <tool_call>...</tool_call>
 // in the JSON form ({"name": ..., "arguments": ...}) or the XML form (<function=NAME><parameter=K>V</parameter>)
 pub fn parse_text_call(s: &str) -> Option<(String, String)> {
@@ -474,6 +508,12 @@ pub fn parse_text_call(s: &str) -> Option<(String, String)> {
         let name = rest[..end].trim().to_string();
         let mut kv = Vec::new();
         let mut body = &rest[end + 1..];
+        if let Some(first) = headless(&name, body) {
+            match first {
+                Json::Obj(all) => kv = all,
+                one => kv.extend(sole_argument(&name).map(|k| (k.to_string(), one))),
+            }
+        }
         while let Some(i) = body.find("<parameter=") {
             let after = &body[i + "<parameter=".len()..];
             let e = after.find('>')?;
