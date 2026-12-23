@@ -62,6 +62,21 @@ pub fn parts_note(cmd: &str) -> Option<String> {
     Some(parts_text(lines))
 }
 
+// `command -v a b c` in sh looks up its first name only and says nothing of the others: a model that asks for several
+// programs at once takes them all for missing (real runs: "no browser installed", with one there).
+pub fn lookup_note(cmd: &str) -> Option<String> {
+    let words = crate::tools::write::words(&crate::tools::write::command_lines(cmd).join("\n"));
+    let i = words.windows(2).position(|w| w[0] == "command" && w[1] == "-v")?;
+    let names: Vec<&str> = words[i + 2..].iter().map(|w| w.as_str()).take_while(|w| !matches!(*w, ";" | "&&" | "||" | "|" | "&") && !w.ends_with('>')).filter(|w| !w.chars().all(|c| c.is_ascii_digit())).collect();
+    if names.len() < 2 || names[0].contains('$') {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    let there: Vec<&str> = names.iter().copied().filter(|n| std::env::split_paths(&path).any(|d| d.join(n).is_file())).collect();
+    let list = if there.is_empty() { "none of them is installed".to_string() } else { format!("installed here: {}", there.join(", ")) };
+    Some(format!("(sh's `command -v` looks up its first name only. Of the {} names asked, {}.)", names.len(), list))
+}
+
 // the note itself (the write tool gives it too, for a long part)
 pub fn parts_text(lines: usize) -> String {
     format!(
@@ -379,7 +394,7 @@ pub fn git_change(cmd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod check_tests {
-    use super::{git_change, is_check, may_change, proves, runs_or_builds, writes_file};
+    use super::{git_change, is_check, lookup_note, may_change, proves, runs_or_builds, writes_file};
 
     #[test]
     fn only_an_exit_code_of_the_run_itself_proves_the_part() {
@@ -390,6 +405,16 @@ mod check_tests {
         assert!(!may_change("git status && git log --oneline -3") && !may_change("cd /p && git commit -m x"));
         for c in ["cat a.c", "find . -name a.c", "ls && cat a.c", "./t; echo \"exit=$?\"", "cargo test | tail -3", "./t || true", "./t; ls", "./t\nls", "./app &", "git status"] {
             assert!(!proves(c), "{}", c);
+        }
+    }
+
+    #[test]
+    fn asking_for_several_programs_at_once_is_answered_for_each() {
+        let n = lookup_note("command -v no-such-a no-such-b sh ls 2>/dev/null; echo x").unwrap();
+        assert!(n.contains("Of the 4 names asked, installed here: sh, ls."), "{}", n);
+        assert!(lookup_note("cd /p && command -v no-such-a no-such-b").unwrap().contains("none of them is installed"));
+        for c in ["command -v sh", "command -v sh >/dev/null && ls", "command -v sh || command -v ls", "ls -v a b", "for i in a b; do command -v $i; done"] {
+            assert_eq!(lookup_note(c), None, "{}", c);
         }
     }
 
