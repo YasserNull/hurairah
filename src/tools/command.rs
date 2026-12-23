@@ -310,6 +310,12 @@ pub fn is_check(cmd: &str) -> bool {
     })
 }
 
+// Does it run a program or build the work, not only look at files? What such a check said is not taken back by a later
+// look at a file (a build that failed, then a `sed` that exits 0).
+pub fn runs_or_builds(cmd: &str) -> bool {
+    runs_program(cmd) || segments(cmd).iter().any(|seg| BUILDS.contains(&first(seg).0.as_str()))
+}
+
 // Does its exit code 0 show that the part works? It ran a program or its tests, or built the work, and nothing in it
 // hides how that ended: a pipe, a later command after `;` or a new line, `||`, `&` and `echo $?` give an exit code of
 // their own. Stricter than is_check, for a step that ends on its check alone (a `find` or a `cat` that exits 0 is no
@@ -318,13 +324,32 @@ pub fn proves(cmd: &str) -> bool {
     let lines = crate::tools::write::command_lines(cmd);
     let words = crate::tools::write::words(&lines.join("\n"));
     let hidden = lines.iter().filter(|l| !l.trim().is_empty()).count() > 1 || cmd.contains("$?") || words.iter().any(|w| matches!(w.as_str(), ";" | "|" | "||" | "&"));
-    !hidden && (runs_program(cmd) || segments(cmd).iter().any(|seg| BUILDS.contains(&first(seg).0.as_str())))
+    !hidden && runs_or_builds(cmd)
 }
 
 // May a command that is no check have changed a file (a redirect, a copy, a move)? What was checked before it is then
 // not known to hold.
 pub fn may_change(cmd: &str) -> bool {
     cmd.contains('>') || segments(cmd).iter().any(|seg| matches!(first(seg).0.as_str(), "cp" | "mv" | "rm" | "ln" | "tee" | "touch" | "chmod")) || git_change(cmd).is_some()
+}
+
+// Does a command write a file of the work? A redirect to /dev or to a temporary folder and `2>&1` do not: most commands
+// that only read have one.
+pub fn writes_file(cmd: &str) -> bool {
+    let away = |t: &str| t.starts_with('&') || ["/dev/", "/tmp/", "/var/tmp/"].iter().any(|p| t.starts_with(p));
+    let words = crate::tools::write::words(&crate::tools::write::command_lines(cmd).join("\n"));
+    let redirect = words.iter().enumerate().any(|(i, w)| (w.ends_with('>') || w.ends_with(">|")) && words.get(i + 1).map(|t| !away(t)).unwrap_or(false));
+    redirect
+        || segments(cmd).iter().any(|seg| {
+            let (name, args) = first(seg);
+            let last = args.iter().rev().find(|a| !a.starts_with('-')).map(|a| !away(a)).unwrap_or(false);
+            match name.as_str() {
+                "cp" | "mv" | "ln" | "tee" | "touch" => last,
+                "sed" | "perl" => args.iter().any(|a| a.starts_with("-i") || a == "--in-place" || a == "-pi"),
+                "patch" => true,
+                _ => false,
+            }
+        })
 }
 
 // the git sub-commands that throw work away, move off it or send it out: a step's turn does not run them unless the
@@ -354,7 +379,7 @@ pub fn git_change(cmd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod check_tests {
-    use super::{git_change, is_check, may_change, proves};
+    use super::{git_change, is_check, may_change, proves, runs_or_builds, writes_file};
 
     #[test]
     fn only_an_exit_code_of_the_run_itself_proves_the_part() {
@@ -366,6 +391,17 @@ mod check_tests {
         for c in ["cat a.c", "find . -name a.c", "ls && cat a.c", "./t; echo \"exit=$?\"", "cargo test | tail -3", "./t || true", "./t; ls", "./t\nls", "./app &", "git status"] {
             assert!(!proves(c), "{}", c);
         }
+    }
+
+    #[test]
+    fn a_command_that_reads_with_a_redirect_writes_nothing() {
+        for c in ["sed -n '1,9p' a.c 2>/dev/null | head", "grep x a.c 2>&1", "ls >/dev/null 2>&1; cat a.c", "cat a.c > /tmp/copy", "git status --short && ls", "cp a.c /tmp/a.c", "grep -n 'a->b' a.c"] {
+            assert!(!writes_file(c), "{}", c);
+        }
+        for c in ["echo x > a.c", "cat <<'E' > b.py\nx\nE", "printf x >> log.txt", "cp a.c b.c", "sed -i 's/a/b/' a.c", "echo x | tee a.txt", "touch a", "cd p && echo x >a.c 2>/dev/null"] {
+            assert!(writes_file(c), "{}", c);
+        }
+        assert!(runs_or_builds("make 2>&1 | tail -3") && runs_or_builds("node t.js; echo $?") && !runs_or_builds("sed -n '1,9p' a.c && grep -n x a.c"));
     }
 
     #[test]

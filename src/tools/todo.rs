@@ -384,6 +384,24 @@ pub fn continue_prompt(i: usize, total: usize, text: &str) -> String {
     )
 }
 
+// Added to it: the call that came again and again (its copies are taken out of the chat, so the model is told), and that
+// no file was written yet, which is what a step that reads until its calls are over needs to hear.
+pub fn continue_note(repeated: Option<&str>, wrote: bool) -> String {
+    let mut s = String::new();
+    if let Some(c) = repeated {
+        s.push_str(&format!("\nIt stopped because this same call came again and again; its result is above, so do not make it again:\n{}", c));
+    }
+    if !wrote {
+        s.push_str("\nNo file was written in this step so far. If the step writes something, you have read enough: your next call writes it, with the write or the edit tool. If it only checks something, your next call is that check.");
+    }
+    s
+}
+
+// added to a result when a step's turn has spent half of its calls and written nothing
+pub fn reading_note(used: usize, limit: usize) -> String {
+    format!("(hurairah: {} of this turn's {} tool calls are used and this step has written no file yet. If the step writes something, stop reading and write it now, in your next call; what is left to look up can be read after.)", used, limit)
+}
+
 // the message for a step whose turn repeated itself after its check passed: nothing is known to be left, so it ends
 pub fn finish_prompt(i: usize, total: usize, text: &str, check: &str) -> String {
     format!(

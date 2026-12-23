@@ -90,6 +90,9 @@ struct Drive {
     looped: bool, // that end was a repeat, not the call limit
     told: bool,   // it was told once that its check passed, so it ends (todo::finish_prompt)
     changed: bool, // a file was written or edited after its last check
+    wrote: bool,  // a file was written or edited in this step's turns
+    nudged: bool, // it was told once that half of its calls went and nothing was written
+    repeated: Option<String>, // the call that came again and again, when that ended its last turn
     check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
 }
 
@@ -4924,6 +4927,13 @@ impl Repl {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         if let Some(dr) = self.drive.take() {
             let n = dr.n;
+            // its last turn ended by itself, but it was the second one after the call limit, nothing was ever written and
+            // no program or build was run: that is no done step, whatever a look at a file exited with (a real run's
+            // worker read files until its calls were over, answered "nothing written yet", and was reported Completed)
+            let mut dr = dr;
+            if dr.resumed && !dr.cut && !dr.told && dr.ran && !dr.wrote && !dr.check.as_ref().map(|c| tools::command::runs_or_builds(&c.cmd)).unwrap_or(false) {
+                dr.cut = true;
+            }
             // the step's turn ended before it was done: one more turn to finish it, from where it stopped (a new
             // turn: the call limit starts again); cut short again, the steps stop and the step stays open
             if dr.cut {
@@ -4950,7 +4960,8 @@ impl Repl {
                 if dr.resumed && n < todo::MAX_STEPS && self.fission.as_ref().map(|f| f.working()).unwrap_or(false) {
                     out(&format!("{}· step {}/{}: its worker was cut short twice: the main agent decides about it{}\n", dim, i + 1, total, r));
                     self.part = None;
-                    let why = crate::fission::Status::Failed("its worker's turns were cut short twice (repeats or the call limit)".into());
+                    let none = if dr.wrote { "" } else { ", and it wrote no file" };
+                    let why = crate::fission::Status::Failed(format!("its worker's turns were cut short twice (repeats or the call limit){}", none));
                     if let Some(status) = self.worker_back(Some(&dr), Some(why)) {
                         return self.after_worker(dr, status, tx);
                     }
@@ -4962,8 +4973,8 @@ impl Repl {
                     return None;
                 }
                 out(&format!("{}· step {}/{}: its turn stopped before it was done, going on with it{}\n", dim, i + 1, total, r));
-                let prompt = todo::continue_prompt(i, total, &dr.text);
-                self.drive = Some(Drive { n: n + 1, cut: false, looped: false, resumed: true, ..dr });
+                let prompt = todo::continue_prompt(i, total, &dr.text) + &todo::continue_note(dr.repeated.as_deref(), dr.wrote);
+                self.drive = Some(Drive { n: n + 1, cut: false, looped: false, resumed: true, nudged: false, repeated: None, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
             // no command ran in this step's turn: the model is asked once to run its check (with commands on)
@@ -5134,7 +5145,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, nudged: false, repeated: None, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.plan_only = false;
@@ -6059,9 +6070,14 @@ impl Repl {
             self.log_loop(kind, call, what, action);
         }
         self.queue.clear();
+        if kind != "call limit" {
+            // the model copies what is in the chat: the repeated calls go, the one they repeat stays with its result
+            crate::repeat::drop_repeats(&mut self.messages);
+        }
         self.messages.push(msg("assistant", said));
         self.save();
         if let Some(dr) = self.drive.as_mut() {
+            dr.repeated = (kind != "call limit" && !call.is_empty()).then(|| cut(call, 400));
             out(&format!("{}· {}: this turn ends here{}\n", dim, what, r));
             dr.cut = true;
             dr.looped = kind != "call limit";
@@ -6084,6 +6100,7 @@ impl Repl {
     // A turn cut by the limit of calls: a step of /steps is marked cut (next_step gives it one more turn);
     // otherwise the message goes on in one new turn, where the limit starts again. A second cut ends it.
     fn after_limit(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        crate::debuglog::log("call limit", vec![("calls", Json::Num(self.turn_calls as f64)), ("step", Json::Bool(self.drive.is_some()))]);
         if let Some(dr) = self.drive.as_mut() {
             dr.cut = true;
             return None;
@@ -6205,6 +6222,7 @@ impl Repl {
                     }
                     if let Some(d) = self.drive.as_mut() {
                         d.changed = true;
+                        d.wrote = true;
                     }
                     self.tool_line(&format!("Wrote {} · {} lines", cut(path.trim(), 60), w.lines));
                     // placeholder data (a table of zeros) is said at once, while the step can still fill it in
@@ -6235,6 +6253,7 @@ impl Repl {
                 }
                 if let Some(d) = self.drive.as_mut() {
                     d.changed = true;
+                    d.wrote = true;
                 }
                 let what = if e.removed.is_empty() { format!("+{} lines at {}", e.added.len(), e.start) } else { format!("lines {}-{} → {} lines", e.start, e.start + e.removed.len() - 1, e.added.len()) };
                 self.tool_line(&format!("Edited {} · {}", cut(path.trim(), 60), what));
@@ -6381,13 +6400,23 @@ impl Repl {
             // only a command that runs or builds the code is a check: a worker's step was reported done on its
             // `git commit` exiting 0
             let cmd = call.arg("cmd").unwrap_or_default();
+            if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
+                d.wrote |= tools::command::writes_file(&cmd);
+                d.changed = true;
+            }
             if let (Some(d), true) = (self.drive.as_mut(), tools::command::is_check(&cmd)) {
                 d.check = Some(crate::fission::check_of(&cmd, text));
                 d.changed = false;
-            } else if let (Some(d), true) = (self.drive.as_mut(), tools::command::may_change(&cmd)) {
-                d.changed = true;
             }
         }
+        // a step that only reads: said once, at half of its calls, while there are calls left to write with
+        let (used, limit) = (self.turn_calls, self.sw.calls);
+        let note = self.drive.as_mut().filter(|d| !d.wrote && !d.nudged && used * 2 >= limit && limit >= 8).map(|d| {
+            d.nudged = true;
+            todo::reading_note(used, limit)
+        });
+        let noted = note.map(|n| format!("{}\n\n{}", text, n));
+        let text = noted.as_deref().unwrap_or(text);
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn
         if call.name == "command" && self.fix_on() {
             let cwd = std::env::current_dir().unwrap_or_default();

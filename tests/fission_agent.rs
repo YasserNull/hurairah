@@ -628,6 +628,39 @@ fn a_worker_cut_short_twice_by_repeats_goes_to_the_main_agent() {
 }
 
 #[test]
+fn a_worker_that_only_reads_until_its_calls_are_over_is_not_done() {
+    // a real run: a step's worker read files for all its calls, said that nothing was written yet, said it again in its
+    // second turn, and the step was reported Completed on a `sed` that exited 0
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("working as a worker on one step") {
+            // the second turn, and the limit's request with no tools: words only
+            if body.contains("stopped before it was done") || !body.contains("\"tools\"") {
+                return sse(&[content("I reached the limit, nothing is written yet."), done("stop")]);
+            }
+            return sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "ls -d / 2>/dev/null; sed -n '{}p' /etc/hostname"}}"#, n)), done("tool_calls")]);
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "only step"}]}"#), done("tool_calls")]),
+            _ if body.contains("Decide what to do with it") && !body.contains("Skipped") => sse(&[call("t2", "todo", r#"{"items": [{"text": "only step", "done": true}]}"#), done("tool_calls")]),
+            _ if n > 60 => sse(&[content("runaway"), done("stop")]),
+            _ => sse(&[content("Skipped."), done("stop")]),
+        }
+    }));
+    let (out, _) = run(port, "/command auto\n/calls 8\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    assert!(out.contains("Failed (its worker's turns were cut short twice (repeats or the call limit), and it wrote no file)"), "{}", out);
+    assert!(!out.contains("Step 1/1 Completed") && !out.contains("runaway"), "{}", out);
+    let got = got.lock().unwrap();
+    // told at half of its calls, once, and again when it goes on
+    assert!(got.iter().any(|b| b.contains("4 of this turn's 8 tool calls are used and this step has written no file yet")), "{}", out);
+    let last = got.iter().filter(|b| b.contains("stopped before it was done")).last().unwrap();
+    assert_eq!(last.matches("tool calls are used and this step").count(), 1, "{}", last);
+    assert!(last.contains("No file was written in this step so far"), "{}", last);
+}
+
+#[test]
 fn a_step_that_leaves_a_table_of_zeros_is_told_and_not_completed() {
     // a real run's step wrote its font data as all zeros: the write says so at once, and the step is not completed
     let (port, got) = server(Box::new(|path, body, n| {

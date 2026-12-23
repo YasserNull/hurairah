@@ -790,6 +790,8 @@ fn a_step_cut_short_by_repeats_goes_on_in_a_turn_of_its_own() {
     assert!(!out.contains("this message ends here") && !out.contains("runaway"), "{}", out);
     let got = got.lock().unwrap();
     assert!(got[6].contains("stopped before it was done") && got[6].contains("do not run again what already ran"), "{}", got[6]);
+    // the repeats are out of the chat (the model copies them), the call they repeat is named, with its result above
+    assert!(!got[6].contains("Not run again:") && got[6].contains("this same call came again and again") && got[6].contains(": echo stuck"), "{}", got[6]);
 }
 
 #[test]
