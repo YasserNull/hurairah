@@ -1068,6 +1068,7 @@ pub struct Repl {
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     as_text: bool,            // the next request asks for its calls as text: the last answer's calls came without their arguments
+    native_ok: bool,          // the server read a call of this model on its own: one it left in the text is a slip
     empty_calls: usize,       // command calls with no command for it: the first two are free, then they count
     spy_calls: usize,         // jasosa calls for it (counted apart: fixing an answer takes many)
     spy: Arc<Mutex<learn::spy::Spy>>, // @jasosa's runs and candidates in this chat
@@ -1636,6 +1637,7 @@ impl Repl {
             text_code_asked: false,
             part: None,
             as_text: false,
+            native_ok: false,
             empty_calls: 0,
             spy_calls: 0,
             spy: Arc::new(Mutex::new(learn::spy::Spy::default())),
@@ -1706,6 +1708,7 @@ impl Repl {
 
     pub fn tool_template(mut self, template: Option<&str>) -> Repl {
         self.mode = tools::mode_for(template);
+        self.native_ok = false;
         self
     }
 
@@ -4692,8 +4695,13 @@ impl Repl {
                         return self.request(tx);
                     }
                 }
-                if a.text_calls && !a.as_text && self.mode == Mode::Native {
-                    // the server left the model's calls in the text: from now on the model writes them as text
+                if !a.text_calls && a.sent_tools {
+                    self.native_ok = true;
+                }
+                if a.text_calls && !a.as_text && !self.native_ok && self.mode == Mode::Native {
+                    // the server left the model's calls in the text and has read none on its own: from now on the
+                    // model writes them as text. After one it did read, this was a single slip (a call written in the
+                    // thinking), and the chat stays native: as text, a whole run lost the server's own reading of calls
                     self.mode = Mode::Text;
                     out(&format!("{}· the server did not parse this model's tool calls, so it writes them as text from now on{}\n", dim, r));
                 }

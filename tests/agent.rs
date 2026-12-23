@@ -1169,3 +1169,28 @@ fn a_model_that_only_sends_empty_calls_ends_its_turn() {
     assert!(out.contains("calls in a row repeated earlier ones"), "{}", out);
     assert!(got.lock().unwrap().len() <= 10, "{}", got.lock().unwrap().len());
 }
+
+fn think_piece(t: &str) -> String {
+    format!(r#"{{"choices":[{{"delta":{{"reasoning_content":{}}}}}]}}"#, hurairah::json::Json::str(t).dump())
+}
+
+// one call written in the thinking, on a server that reads this model's calls: the chat stays native
+#[test]
+fn one_call_left_in_the_thinking_does_not_turn_native_calls_off() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => sse(&[cmd_call("c1", r#"{"cmd": "echo first"}"#), done("tool_calls")]),
+            2 => sse(&[think_piece("I look.<tool_call>\n<function=command>\necho second\n</parameter>\n</function>\n</tool_call>"), done("stop")]),
+            3 => sse(&[cmd_call("c3", r#"{"cmd": "echo third"}"#), done("tool_calls")]),
+            _ => sse(&[content("All three ran."), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/experts off\nrun three commands\n");
+    assert!(out.contains("Ran echo first") && out.contains("Ran echo second") && out.contains("Ran echo third"), "{}", out);
+    assert!(!out.contains("writes them as text from now on"), "{}", out);
+    let got = got.lock().unwrap();
+    assert!(got[2].contains(r#""tools":[{"#) && got[3].contains(r#""tools":[{"#), "{}", got[2]);
+}
