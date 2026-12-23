@@ -85,6 +85,7 @@ struct Drive {
     n: usize,     // steps (and check turns) this request has had
     ran: bool,    // a command ran during this step's turns (its check)
     asked: bool,  // the model was asked once to run the check it skipped
+    unended: bool, // it was asked once to run its check in a form that ends (it was cut off)
     cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
     resumed: bool, // it was given one more turn to finish after such an end
     looped: bool, // that end was a repeat, not the call limit
@@ -1108,6 +1109,7 @@ pub struct Repl {
     result_before: Option<(String, Vec<(String, String)>)>, // the last such result and the files then
     unshown: Option<String>,   // the request ends with its work not shown to work: why
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
+    shown: bool, // the request's last test ended with `Result: works`
     look_at: Option<String>, // how the user opens the result, from the plan (tools::look::target)
     open_asked: bool,        // a plan was sent back once for saying nothing of it
     drew: bool,              // a look showed something drawn, in this request
@@ -1719,6 +1721,7 @@ impl Repl {
             result_rounds: 0,
             result_before: None,
             unshown: None,
+            shown: false,
             look_at: None,
             open_asked: false,
             drew: false,
@@ -2797,6 +2800,7 @@ impl Repl {
         self.result_rounds = 0;
         self.result_before = None;
         self.unshown = None;
+        self.shown = false;
         self.look_at = None;
         self.open_asked = false;
         self.drew = false;
@@ -5035,6 +5039,18 @@ impl Repl {
                 self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
+            // its check was cut off (it ran on past the time limit, or a signal ended it): that says nothing of the work.
+            // Once more in a form that ends, before the step is called failed for it (a real run's step was reported
+            // not completed for a program that has no end, and its work was right)
+            let cut_off = dr.check.as_ref().filter(|c| c.code.is_none()).map(|c| c.cmd.clone());
+            if let Some(cmd) = cut_off.filter(|_| !dr.unended && self.sw.command.on() && n < todo::MAX_STEPS) {
+                let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
+                let total = self.todo.len();
+                out(&format!("{}· step {}/{}: its check did not finish, asking for one that ends{}\n", dim, i + 1, total, r));
+                let prompt = todo::unended_prompt(i, total, &dr.text, &cut(&cmd, 200));
+                self.drive = Some(Drive { n: n + 1, unended: true, ..dr });
+                return Some(self.submit_now(&prompt, tx));
+            }
             // the result is opened as the user does, before anything else is said of the step: not left to the model,
             // which looked in another way (through a server of its own) or not at all
             if !dr.looked {
@@ -5345,7 +5361,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, looked: false, compared: false, look_fixes: 0, nudged: false, repeated: None, firm: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, unended: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, looked: false, compared: false, look_fixes: 0, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();
@@ -5602,7 +5618,13 @@ impl Repl {
         if let Some(t) = self.sum_from.take() {
             // said again at the end: in a long request the line of its own is far above
             if let Some(run) = self.fission.as_ref().filter(|r| !r.passed.is_empty()) {
-                out(&format!("{}· not completed, passed over: {}{}\n", self.c(RED), cut(&run.passed.join("; "), 300), self.c(RESET)));
+                // the last test went through the whole request after them: they are no work left undone, but what
+                // their own check said is not hidden either
+                let steps = cut(&run.passed.join("; "), 300);
+                match self.shown {
+                    true => out(&format!("{}· passed over, their own check never passed: {} (the last test says the work works){}\n", self.c(DIM), steps, self.c(RESET))),
+                    false => out(&format!("{}· not completed, passed over: {}{}\n", self.c(RED), steps, self.c(RESET))),
+                }
             }
             if let Some(why) = self.unshown.take().filter(|_| !self.stopped_request) {
                 out(&format!("{}· this work is not shown to work: {}{}\n", self.c(RED), cut(&why, 300), self.c(RESET)));
@@ -5697,6 +5719,7 @@ impl Repl {
             Some(None) if self.blank => "fails - the last picture taken of it is blank: nothing is drawn".into(),
             Some(None) => {
                 self.testing = false;
+                self.shown = true;
                 return None;
             }
             Some(Some(why)) => why,

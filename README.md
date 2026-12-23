@@ -679,7 +679,9 @@ The main chat gets a short report of each step, not the step's turns.
   changed again. After the third try the step gets no more workers: the main agent passes over it when the steps
   after it work without it, and they go on, or leaves it open, and the steps stop. A step passed over is never shown
   as completed: `· fission: passed over, not completed ...` says so then, `· not completed, passed over: ...` at the
-  end of the request, and the testing turn is told to say it in the answer.
+  end of the request, and the testing turn is told to say it in the answer. When that test ends with `Result: works`,
+  the end says instead that the step's own check never passed. A check that was cut off (the time limit, a signal) is
+  asked for once more in a form that ends, before the step is called failed for it.
 - A worker that repeats itself after its check passed (a run, a test or a build whose exit code nothing hides, and no
   file changed after it) is asked once to end; when it repeats itself again, the step ends as one whose check passed,
   not as failed. The same goes for a step in the chat with `/fission off`.

@@ -467,6 +467,17 @@ pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
     )
 }
 
+// the step's check was cut off: it runs once more in a form that ends
+pub fn unended_prompt(i: usize, total: usize, text: &str, cmd: &str) -> String {
+    format!(
+        "The check of step {} of {} ({}) did not finish: `{}` was stopped, which says nothing of whether the work is right. Run a check that ends by itself: give a program that runs on a time limit of its own (`timeout 5 ...; test $? -eq 124` when running on is right), start a server in the background, or test the part alone. If it shows a fault, fix it with the edit tool and check again; then end in one line.",
+        i + 1,
+        total,
+        text,
+        cmd
+    )
+}
+
 // the testing turn ran nothing but commands that look at files or build them (`ls`, `file`, a compiler): one more
 // turn asks it to run the program, since a binary that exists and builds can still do nothing when it runs
 // `look`: how a window is looked at here (look.rs; "" where it cannot be)

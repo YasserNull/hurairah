@@ -1154,3 +1154,43 @@ fn a_step_whose_result_never_works_does_not_end_well_and_the_request_ends() {
     assert!(n < 45 && !out.contains("runaway"), "{} requests\n{}", n, out);
     assert!(!out.contains("Step 1/2 Completed"), "{}", out);
 }
+
+#[test]
+fn a_check_that_was_cut_off_runs_once_more_and_a_passed_test_is_not_followed_by_not_completed() {
+    // a real run ended with "Result: works" and then, in red, "not completed" for a step whose work was right: its check
+    // had been stopped by a signal
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if n == 0 || n > 60 {
+            return sse(&[content("runaway"), done("stop")]);
+        }
+        let tool = msgs(body).last().and_then(|m| m.get("role").and_then(|r| r.as_str()).map(|r| r == "tool")).unwrap_or(false);
+        let ask = asked(body);
+        if body.contains("working as a worker on one step") {
+            // the first step's check is always stopped; the second one's ends when it is asked to
+            let ends = ask.contains("Run a check that ends by itself") && ask.contains("the second");
+            let cmd = if ends { format!("sh -c 'echo {} >> b.sh'", n) } else { format!("sh -c 'echo {} >> b.sh; kill -9 $PPID'", n) };
+            return if tool { sse(&[content(&format!("Turn {} done.", n)), done("stop")]) } else { sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "{}"}}"#, cmd)), done("tool_calls")]) };
+        }
+        if n == 1 {
+            return sse(&[call("t1", "todo", r#"{"items": ["the first", "the second"]}"#), done("tool_calls")]);
+        }
+        if !tool && ask.contains("[Fission: a step had all its tries") {
+            return sse(&[call("t2", "todo", r#"{"items": [{"text": "the first", "done": true}, {"text": "the second"}]}"#), done("tool_calls")]);
+        }
+        if !tool && ask.contains("Now test the work") {
+            return sse(&[call("r1", "command", r#"{"cmd": "sh -c 'test -s b.sh'"}"#), done("tool_calls")]);
+        }
+        sse(&[content(&format!("All seen, {}.\nResult: works", n)), done("stop")])
+    }));
+    let (out, _) = run(port, "/command auto\n/code-reviewer off\n/fission on\nmake it\n", &[]);
+    let got = got.lock().unwrap();
+    // once for each worker: three of the first step, one of the second
+    assert_eq!(out.matches("its check did not finish, asking for one that ends").count(), 4, "{}", out);
+    assert!(got.iter().any(|b| asked(b).contains("Run a check that ends by itself")), "{}", out);
+    assert!(out.contains("Step 2/2 Completed") && !out.contains("Step 1/2 Completed"), "{}", out);
+    assert!(out.contains("· passed over, their own check never passed: the first (the last test says the work works)"), "{}", out);
+    assert!(!out.contains("· not completed, passed over"), "{}", out);
+}
