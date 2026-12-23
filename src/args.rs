@@ -75,7 +75,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Parsed, String> 
                     Ok(p) if p > 0 => p,
                     _ => return Err(format!("bad --web port: {}", v)),
                 },
-                None => WEB_PORT,
+                None => a.web.unwrap_or(WEB_PORT), // --web-port may have come before it
             });
             continue;
         }

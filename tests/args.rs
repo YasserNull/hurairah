@@ -73,6 +73,7 @@ fn the_web_pages_port_and_password() {
     };
     let a = run(&["--web-port", "9000", "--port", "8081"]);
     assert_eq!((a.web, a.port, a.web_door), (Some(9000), 8081, Door::Pin));
+    assert_eq!(run(&["--web-port", "9000", "--web"]).web, Some(9000));
     // digits or words; each of them turns the page on
     let a = run(&["--password", "1234"]);
     assert_eq!((a.web, a.web_door), (Some(8765), Door::Password("1234".into())));
