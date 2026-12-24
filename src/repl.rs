@@ -5256,6 +5256,16 @@ impl Repl {
         self.todo.iter().find(|t| t.text == step).map(|t| t.shows.clone()).unwrap_or_default()
     }
 
+    // what a report says of this step's work, by what the plan says is seen after it
+    fn judged(&self, report: &str, step: &str) -> tools::look::Seen {
+        let (shows, later) = (self.shows_of(step), todo::later_files(&self.todo, step));
+        if tools::look::stays_blank(&shows) {
+            let report = tools::look::without_missing(report, &todo::named_later(&self.todo, step));
+            return tools::look::judge(&report, false, false, &later, &self.look_known);
+        }
+        tools::look::judge(report, tools::look::visible(&shows), self.drew, &later, &self.look_known)
+    }
+
     // The picture after a step's turn is there: the step goes on when it is right, gets a turn to fix what is wrong or
     // to compare the picture with what it was to show, and does not end well when it still does not work after those.
     fn looked(&mut self, report: &str, tx: &Sender<Ev>) -> Step {
@@ -5270,7 +5280,7 @@ impl Repl {
         let (i, total) = (self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0), self.todo.len());
         let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
         let cmd = tools::look::command(&at, &tools::look::picture()).unwrap_or_default();
-        let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
+        let seen = self.judged(report, &dr.text);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         // opened because it kept running a check script of its own: only a picture with something in it speaks for the step
         if dr.cut {
@@ -5374,7 +5384,7 @@ impl Repl {
     fn own_look(&mut self, cmd: &str, text: &str) {
         let Some(at) = self.look_at.clone().filter(|_| tools::look::takes_look(cmd) && tools::look::same(cmd, text, &self.look_at)) else { return };
         let Some(step) = self.drive.as_ref().map(|d| d.text.clone()) else { return };
-        let seen = tools::look::judge(text, tools::look::visible(&self.shows_of(&step)), self.drew, &todo::later_files(&self.todo, &step), &self.look_known);
+        let seen = self.judged(text, &step);
         crate::debuglog::log("own look", vec![("at", Json::str(&at)), ("seen", Json::str(&format!("{:?}", seen)))]);
         if let tools::look::Seen::Fine(drawn) = seen {
             self.drew |= drawn;

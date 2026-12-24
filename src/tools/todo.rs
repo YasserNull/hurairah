@@ -602,6 +602,12 @@ pub fn step_effort(user: Option<&str>, step: &str, model_has: &[String]) -> Opti
     has(DEFAULT_EFFORT).then(|| DEFAULT_EFFORT.to_string())
 }
 
+// every file the steps after this one name, also one that this step names itself (it may only say where it is loaded)
+pub fn named_later(items: &[Item], current: &str) -> Vec<String> {
+    let at = items.iter().position(|i| i.text == current).map(|p| p + 1).unwrap_or(items.len());
+    items[at..].iter().filter(|i| !i.done).flat_map(named_files).collect()
+}
+
 // the files later steps create, for a step's message: leave them to those steps
 pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
     let Some(at) = items.iter().position(|i| i.text == current) else { return vec![] };

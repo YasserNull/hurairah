@@ -204,8 +204,28 @@ pub fn same(cmd: &str, report: &str, target: &Option<String>) -> bool {
 // Does this say something a picture can tell from an empty page? A plan writes "loads with no error" or "the window in
 // one colour" too: a step that shows only that is not failed for a picture of one colour.
 pub fn visible(shows: &str) -> bool {
+    if stays_blank(shows) {
+        return false;
+    }
     const NOT: &[&str] = &["error", "loads", "opens", "console", "one colo", "single colo", "solid colo", "blank", "empty", "nothing", "still draws", "still works", "unchanged", "no change", "same as before"];
     shows.to_lowercase().split([',', ';', '.', ':']).any(|c| !c.trim().is_empty() && !NOT.iter().any(|n| c.contains(n)))
+}
+
+// The plan says that nothing is seen yet after this step ("the page is still blank, no loop yet"). An empty picture is
+// then what was planned: two steps of a real run were sent back three times each for it.
+pub fn stays_blank(shows: &str) -> bool {
+    shows.to_lowercase().split([',', ';', '.', ':']).any(|c| {
+        let c = c.split_whitespace().collect::<Vec<_>>().join(" ");
+        let word = |w: &str| {
+            ["still", "still a", "still an", "stays", "stay", "remains", "remain"].iter().any(|p| c.contains(&format!("{} {}", p, w))) || c.contains(w) && c.contains(" yet")
+        };
+        !["no longer", "not ", "never", "instead"].iter().any(|n| c.contains(n)) && (word("blank") || word("empty") || c.contains("still nothing") || c.contains("nothing") && c.contains(" yet"))
+    })
+}
+
+// the report without the missing files that later steps name (for a step after which nothing is seen yet)
+pub fn without_missing(report: &str, later: &[String]) -> String {
+    report.lines().filter(|l| !(l.starts_with("error: there is no file ") && later.iter().any(|f| l.ends_with(&format!("/{}", f))))).collect::<Vec<_>>().join("\n")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -380,6 +400,18 @@ mod tests {
         assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
         assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
         assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
+    }
+
+    #[test]
+    fn a_step_after_which_nothing_is_seen_yet() {
+        for t in ["Page still blank (no loop yet); node --check a.js passes.", "the window stays empty", "Nothing is drawn yet", "still a blank page"] {
+            assert!(stays_blank(t) && !visible(t), "{}", t);
+        }
+        for t in ["the page is no longer blank", "a red disc on a blank page", "the empty field still shows the disc", "nothing else changes, a red disc", "the page is not blank yet"] {
+            assert!(!stays_blank(t), "{}", t);
+        }
+        let r = "picture: x\nthe page said:\nerror: there is no file /p/js/main.js\nerror: /p/js/main.js, line 3: x";
+        assert_eq!(without_missing(r, &["js/main.js".into()]), "picture: x\nthe page said:\nerror: /p/js/main.js, line 3: x");
     }
 
     #[test]

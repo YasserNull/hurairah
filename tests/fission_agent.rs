@@ -1384,3 +1384,29 @@ fn a_check_script_that_passes_and_is_run_for_ever_does_not_fail_the_step() {
         assert!(got[7].contains("passed, and you ran it again and again") && !got[7].contains("tells of a real fault"), "{}", out);
     }
 }
+
+#[test]
+fn a_step_after_which_the_plan_says_nothing_is_seen_yet_is_not_sent_back() {
+    // a real plan said "still blank" of two steps, and each was sent back three times: for a file the next step writes
+    // (this step names it too), and for an empty picture after one that was not
+    let (port, _got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[
+                call("t1", "todo", r#"{"items": [{"text": "page.html loads late.txt as a plain file", "shows": "Page still blank; sh -n passes"}, {"text": "page.html: the disc, from late.txt", "shows": "a red disc"}, {"text": "page.html in two parts, the disc waits", "shows": "The page is still blank (no loop yet)"}, {"text": "page.html: the loop, with late.txt", "shows": "a red disc"}], "open": "page.html"}"#),
+                done("tool_calls"),
+            ]),
+            3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "waits\n"}"#), done("tool_calls")]),
+            4 | 7 | 11 | 15 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'test {} -gt 0'"}}"#, n)), done("tool_calls")]),
+            6 => sse(&[call("w2", "command", r#"{"cmd": "sh -c 'echo drawn > page.html'"}"#), done("tool_calls")]),
+            10 => sse(&[call("w3", "command", r#"{"cmd": "sh -c 'echo plain > page.html'"}"#), done("tool_calls")]),
+            14 => sse(&[call("w4", "command", r#"{"cmd": "sh -c 'echo drawn > page.html'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    assert!(out.contains("Step 4/4 Completed") && !out.contains("nothing is drawn") && !out.contains("there is no file"), "{}", out);
+    assert!(out.contains("step 1/4: opened page.html: no error, nothing drawn yet") && out.contains("step 3/4: opened page.html: no error, nothing drawn yet"), "{}", out);
+}
