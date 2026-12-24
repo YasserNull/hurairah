@@ -273,9 +273,11 @@ pub fn against_note(page: &str, said: &str) -> String {
 // The page the user opens from disk loads module files now, and no step of the plan changes that: nothing written after
 // it could ever run (a real run found this out at its end). Asked for once.
 pub fn module_note(items: &[Item], page: &str) -> Option<String> {
+    // (a plan that only speaks of modules may keep them: a real one said "module script + importmap" and was saved)
     let known = items.iter().any(|i| {
-        let t = format!("{} {}", i.text, i.context).to_lowercase();
-        ["module", "importmap", "import map", "plain script", "classic script"].iter().any(|w| t.contains(w))
+        let t = format!("{} {}", i.text, i.context).to_lowercase().replace(['`', '"', '\''], "");
+        let plain = ["plain script", "classic script", "plain <script", "classic <script", "plain js", "non-module"].iter().any(|w| t.contains(w));
+        plain || t.split([',', ';', '.', ':', '(', ')']).any(|c| (c.contains("module") || c.contains("importmap") || c.contains("import map")) && c.split(|x: char| !x.is_alphanumeric()).any(|w| ["no", "not", "without", "instead", "remove", "removes", "drop", "drops", "replace", "replaces"].contains(&w)))
     });
     (!known).then(|| format!("not saved: the user opens {} from disk, and it loads files of the project as modules now (type=\"module\" with a local src, or an import of a local file). A browser refuses those from disk, so nothing of this plan would run. Make the first step change that: plain script tags in the order they depend on each other, and no import or export in the project's own files; a library may still come from the web, with import() of its https address or as a build that sets a global (say so in the context of every step that writes or changes one).", page))
 }
@@ -626,6 +628,19 @@ pub fn later_files(items: &[Item], current: &str) -> Vec<String> {
 #[cfg(test)]
 mod text_code_tests {
     use super::*;
+
+    #[test]
+    fn a_plan_that_only_speaks_of_modules_may_keep_them() {
+        let it = |t: &str, c: &str| Item { text: t.into(), context: c.into(), ..Item::default() };
+        // a real plan's words
+        let kept = [it("a.js unit 3: bootstrap, dynamic import('x') (module script + importmap in index.html)", "index.html loads a.js as type=module.")];
+        assert!(module_note(&kept, "index.html").is_some());
+        assert!(module_note(&[it("write the module a.js", "")], "p.html").is_some());
+        for t in ["a.js as a plain script", "load a.js without type=\"module\"", "Replace the `module` tag by a script tag", "index.html: remove the importmap", "a.js: no module, no import"] {
+            assert!(module_note(&[it(t, "")], "p.html").is_none(), "{}", t);
+            assert!(module_note(&[it("the part", t)], "p.html").is_none(), "{}", t);
+        }
+    }
 
     #[test]
     fn lines_of_code_in_fences() {

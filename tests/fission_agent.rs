@@ -1280,7 +1280,7 @@ fn a_plan_that_leaves_module_files_in_a_page_opened_from_disk_is_sent_back() {
         }
         match n {
             1 => sse(&[call("c0", "command", r#"{"cmd": "echo '<script type=module src=a.js></script>' > page.html"}"#), done("tool_calls")]),
-            2 => sse(&[call("t1", "todo", r#"{"items": [{"text": "a.js: the disc", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            2 => sse(&[call("t1", "todo", r#"{"items": [{"text": "a.js: the disc (module script)", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
             3 => sse(&[call("t2", "todo", r#"{"items": [{"text": "a.js as a plain script, the disc", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
             n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
         }
