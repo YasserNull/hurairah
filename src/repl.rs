@@ -1119,7 +1119,7 @@ pub struct Repl {
     test_steps: u64,           // the steps done when the last testing turn began
     blank: bool,               // the last picture a testing turn took of the work shows nothing (tools::look)
     result_rounds: usize,      // how often the request went on after a test that did not show the work working
-    result_before: Option<(String, Vec<(String, String)>)>, // the last such result and the files then
+    result_before: Option<Vec<(String, String)>>, // the files at the last such result
     unshown: Option<String>,   // the request ends with its work not shown to work: why
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     shown: bool, // the request's last test ended with `Result: works`
@@ -5813,7 +5813,7 @@ impl Repl {
     // The testing turns are over: the request ends when their result is that the work works. Otherwise it goes on, as its
     // answer would else end it with the work not done and the user has to ask again (a real run did, twice: once with
     // "next turn, to actually finish it", once with a blank picture). At most MAX_GO_ON times, and not again when the
-    // last time changed no file and ended the same; then the end of the request says that it is not shown to work.
+    // last time changed nothing of the work; then the end of the request says that it is not shown to work.
     fn result_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
         if !self.testing {
             return None;
@@ -5854,7 +5854,8 @@ impl Repl {
             None => "not shown - the test gave no result".into(),
         };
         let _ = self.refresh_index();
-        let now = (why.clone(), self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>());
+        // (its scripts in hidden folders are no change to the work, and what it says in other words is no other result)
+        let now = self.index.iter().filter(|f| !f.path.split('/').any(|p| p.starts_with('.'))).map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>();
         if self.result_rounds >= todo::MAX_GO_ON || self.result_before.as_ref() == Some(&now) {
             self.testing = false;
             self.unshown = Some(why);
@@ -6584,8 +6585,10 @@ impl Repl {
             dr.cut = true;
             return None;
         }
-        // a test whose answer at the limit says that the work works is over: a new turn would test it all again
-        if self.went_on || (self.testing && matches!(self.result, Some(None)) && !self.blank) {
+        // a test whose answer at the limit says that the work works is over: a new turn would test it all again. One that
+        // says what fails is over too: the turn after it is told what failed and to fix it (result_turn), and not only to
+        // go on (a real run's went on measuring for twelve minutes and changed nothing)
+        if self.went_on || (self.testing && matches!(self.result, Some(None)) && !self.blank) || (self.testing && matches!(self.result, Some(Some(_)))) {
             return None;
         }
         self.went_on = true;

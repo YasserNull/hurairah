@@ -1419,3 +1419,22 @@ fn a_test_that_shows_the_work_working_at_the_limit_of_calls_is_not_done_again() 
     assert_eq!(got.lock().unwrap().len(), 7, "{}", out);
     assert!(out.contains("Seen.") && !out.contains("going on in a new turn") && !out.contains("not shown to work"), "{}", out);
 }
+
+#[test]
+fn a_test_that_fails_at_the_limit_of_calls_goes_on_with_what_failed_and_stops_when_nothing_is_changed() {
+    // a real run's test failed at the limit, was told only to go on, and measured for twelve minutes with scripts of its
+    // own in a hidden folder; it changed nothing of the work, and its words were other ones each time
+    let (port, got) = tested_server(|n, _| match n {
+        3..=6 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "sh app.sh; echo {}"}}"#, n)), done("tool_calls")]),
+        7 => sse(&[content("Seen.\nResult: fails - exit 5"), done("stop")]),
+        8..=11 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "mkdir -p .probe; echo {} > .probe/m.sh; sh app.sh; echo {}"}}"#, n, n)), done("tool_calls")]),
+        12 => sse(&[content("Measured.\nResult: fails - it still ends with 5"), done("stop")]),
+        n => sse(&[content(&format!("runaway {}.\nResult: fails - x", n)), done("stop")]),
+    });
+    let out = run(port, &TESTED.replace("write the app", "/calls 4\nwrite the app"));
+    let got = got.lock().unwrap();
+    assert!(got[7].contains("Suspect the work first") && got[7].contains("fails - exit 5"), "{}", out);
+    assert!(!out.contains("going on in a new turn") && !out.contains("runaway"), "{}", out);
+    assert!(out.contains("· this work is not shown to work: fails - it still ends with 5"), "{}", out);
+    assert_eq!(got.len(), 12, "{}", out);
+}

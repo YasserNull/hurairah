@@ -120,7 +120,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   Its answer ends with a result line (`Result: works`, `Result: fails - ...` or `Result: not shown - ...`; asked for
   once when it is missing), and the request ends only on `works`: with any other result, or a last picture that is
   blank, the work goes on (`· tests: the work is not shown to work (...): going on with it (1 of 2)`), twice at most
-  and once when nothing changed. Still not shown, the request ends with that in red (`· this work is not shown to
+  and once when that changed nothing of the work (scripts in hidden folders do not count). Still not shown, the request ends with that in red (`· this work is not shown to
   work: ...`). That holds too when the code reviewer reads the testing turn's changes first, or cannot read them.
   Steps that ran after the test are tested again, which counts as one of the two. The testing turns get
   the request word for word and go through what it asks for, one thing at a time.
