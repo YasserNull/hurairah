@@ -418,6 +418,25 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_is_the_right_way_up() {
+        if !can() || !has("weston") || !has("weston-image") || !has("convert") || !(has("firefox") || has("firefox-esr") || has("chromium")) {
+            return; // needs a hidden display and a browser on this machine
+        }
+        let d = std::env::temp_dir().join(format!("hurairah-look-up-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.html"), "<body style='margin:0;background:#00f'><div style='height:50vh;background:#f00'></div>").unwrap();
+        // the first look asks which way up the display gives its pictures, the second one knows it
+        for k in 0..2 {
+            let o = std::process::Command::new("sh").arg(format!("{}/include/look.sh", env!("CARGO_MANIFEST_DIR"))).args(["a.png", "3", "a.html"]).current_dir(&d).env("HURAIRAH_HOME", &d).output().unwrap();
+            let t = String::from_utf8_lossy(&o.stdout).to_string();
+            let rows: Vec<&str> = t.split("5 down:\n").nth(1).unwrap_or("").lines().take(5).collect();
+            assert!(rows.len() == 5 && rows[1].starts_with("#FF0000") && rows[3].starts_with("#0000FF"), "look {}: {}", k, t);
+            assert!(d.join("look.flip").is_file(), "{}", t);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_step_after_which_nothing_is_seen_yet() {
         for t in ["Page still blank (no loop yet); node --check a.js passes.", "the window stays empty", "Nothing is drawn yet", "still a blank page"] {
             assert!(stays_blank(t) && !visible(t), "{}", t);

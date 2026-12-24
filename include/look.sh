@@ -68,8 +68,25 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
     if kill -0 $srv 2>/dev/null; then why="still waiting after $((most / 10)) s"; kill -9 $srv; else wait $srv; why="it ended with exit code $?"; fi
     return 1
   }
-  start || { most=300; start LIBGL_ALWAYS_SOFTWARE=1; } || { echo "look: the hidden display did not start ($why):"; tail -5 "$d/srv.log"; exit 1; }
-  sleep 0.3
+  begun() { start || { most=300; start LIBGL_ALWAYS_SOFTWARE=1; } || { echo "look: the hidden display did not start ($why):"; tail -5 "$d/srv.log"; exit 1; }; sleep 0.3; }
+  begun
+  # A display drawn by the graphics card can give its pictures upside down (weston 16 does). Asked once of each version: a
+  # small picture, red over blue, is shown and looked at, on a display of its own (it can end when that program does).
+  turn=; ver=$(weston --version 2>/dev/null | head -1); known=${HURAIRAH_HOME:-$HOME/.hurairah}/look.flip
+  if [ "$(sed -n 1p "$known" 2>/dev/null)" = "$ver" ]; then turn=$(sed -n 2p "$known")
+  elif command -v weston-image >/dev/null && command -v convert >/dev/null; then
+    mkdir "$d/ref"; convert -size 300x150 xc:red -size 300x150 xc:blue -append "$d/ref/a.png"
+    XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look weston-image "$d/ref/a.png" >/dev/null 2>&1 & img=$!
+    i=0; while [ -z "$turn" ] && [ $i -lt 12 ]; do
+      i=$((i+1)); sleep 0.3
+      (mkdir -p "$d/ref/s" && cd "$d/ref/s" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1; mv ./*.png ../b.png 2>/dev/null)
+      turn=$(convert "$d/ref/b.png" -resize '1x4!' -depth 8 -format '%[fx:int(255*p{0,1}.r)] %[fx:int(255*p{0,1}.b)] %[fx:int(255*p{0,2}.r)] %[fx:int(255*p{0,2}.b)]' info: 2>/dev/null |
+        awk '{ if ($1 > $2 + 9 && $4 > $3 + 9) print "no"; else if ($2 > $1 + 9 && $3 > $4 + 9) print "yes" }')
+    done
+    kill $img $srv 2>/dev/null; wait $img $srv 2>/dev/null; rm -f "$d/look" "$d/look.lock"
+    [ -n "$turn" ] && [ -d "${known%/*}" ] && printf '%s\n%s\n' "$ver" "$turn" > "$known"
+    begun
+  fi
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
   begin() { env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!; }
   begin "$@"
@@ -83,7 +100,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
     sleep $((secs < 8 ? secs * 2 : secs))
   fi
   code=; if kill -0 $app 2>/dev/null; then alive=yes; else alive=no; wait $app; code=" (exit code $?)"; fi
-  shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null; }
+  shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null && [ "$turn" = yes ] && convert "$out" -flip "$out"; }
   shoot
   # a slow start (a busy machine, graphics with no card) is not a blank work: once more after a second wait
   # (a page that says why it shows nothing gets a short one)

@@ -130,6 +130,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   the picture shows (its main colours with the box each fills, and the picture as text) and what the page said: its
   errors, its console, and the scripts the browser refused to load. It needs
   `weston` with `weston-screenshooter`, or `xvfb-run` with ImageMagick's `import`; where neither is there it is not offered.
+  Some versions of weston give their pictures upside down: the script asks once, with a small picture it knows, and turns
+  them (`~/.hurairah/look.flip` keeps the answer for that version).
   When the graphics card gives the page no WebGL (a model can fill its memory), the page is opened again and drawn by the
   processor, and the report says so.
 - The result is opened after each step (needs what `look.sh` needs, and `/command auto` or a yes for the chat). The
