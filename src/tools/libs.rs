@@ -616,13 +616,33 @@ impl Shelf {
         if v.is_empty() { String::new() } else { format!("\nReadable source of the libraries this project uses, here on the disk (grep it for a function's definition before you use it; do not download the library or search its minified file): {}.", v.join("; ")) }
     }
 
-    // The calls in a file, as it is now, that are surely wrong by the libraries read so far
-    pub fn wrong(&self, root: &Path, files: &[String], path: &str) -> Vec<String> {
-        let (fam, Ok(text)) = (family(path), std::fs::read_to_string(root.join(path))) else { return vec![] };
+    // The calls in these files of one family, as they are now, that are surely wrong by the libraries read so far
+    pub fn wrong(&self, root: &Path, files: &[String], fam: &str, of: &[String]) -> Vec<String> {
         let list = named(root, files, fam);
         let libs: Vec<&Lib> = list.iter().filter_map(|(_, p)| self.libs.get(p).and_then(|l| l.as_ref())).collect();
+        if libs.is_empty() {
+            return vec![];
+        }
         let own = own_names(root, files, fam);
-        note(&text, fam, &libs, &mut HashSet::new(), &|n| own.contains(n)).map(|f| f.sure).unwrap_or_default()
+        let mut v = Vec::new();
+        for path in of.iter().filter(|p| family(p) == fam) {
+            let Some(text) = std::fs::read_to_string(root.join(path)).ok().filter(|t| t.len() < 300_000 && !minified(t)) else { continue };
+            let sure = note(&text, fam, &libs, &mut HashSet::new(), &|n| own.contains(n)).map(|f| f.sure).unwrap_or_default();
+            v.extend(sure.into_iter().map(|l| format!("{} (in {})", l, path)));
+        }
+        v
+    }
+
+    // The same for files that were there before the request: the libraries are read first. (Only a constructor's call is
+    // sure, and only this family has `new`.)
+    pub fn check(&mut self, root: &Path, files: &[String], of: &[String], cache: &Path, web: bool, cancel: &AtomicBool) -> Vec<String> {
+        if !of.iter().any(|p| family(p) == "js") {
+            return vec![];
+        }
+        self.open(root, files, "js", cache, web, cancel);
+        let mut v = self.wrong(root, files, "js", of);
+        v.truncate(MOST);
+        v
     }
 
     // The text just written into `path`, looked up. `files`: the project's files (from its root); `web`: may an address
@@ -797,6 +817,39 @@ mod tests {
         }
         // the right one first does not hide the wrong one
         assert_eq!(get("new L.Mesh(new L.BoxGeometry(1, 1), new L.LambertMaterial());\nnew L.Mesh(new L.LambertMaterial(), new L.BoxGeometry(1, 1));").len(), 1);
+    }
+
+    #[test]
+    fn the_files_that_are_there_are_checked() {
+        let d = std::env::temp_dir().join(format!("hurairah-libs-there-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("node_modules/lib")).unwrap();
+        std::fs::write(d.join("node_modules/lib/package.json"), "{}").unwrap();
+        std::fs::write(d.join("node_modules/lib/index.js"), "export class Mesh {\n\tconstructor( geometry = 1, material = 2 ) {\n\t}\n}\n").unwrap();
+        std::fs::write(d.join("a.js"), "import { Mesh } from 'lib';\nnew Mesh(new PlainMaterial(), new BoxGeometry());\n").unwrap();
+        std::fs::write(d.join("b.js"), "new Mesh(new BoxGeometry(), new PlainMaterial());\n").unwrap();
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (all, mut s) = (f(&["a.js", "b.js"]), Shelf::default());
+        let v = s.check(&d, &all, &all, &d.join("cache"), false, &AtomicBool::new(false));
+        assert!(v.len() == 1 && v[0].contains("argument 1 is a PlainMaterial") && v[0].ends_with("(in a.js)"), "{:?}", v);
+        assert!(s.check(&d, &all, &f(&["b.js"]), &d.join("cache"), false, &AtomicBool::new(false)).is_empty());
+        assert!(Shelf::default().check(&d, &all, &f(&["x.py"]), &d.join("cache"), false, &AtomicBool::new(false)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // the real library over a whole project: `REAL=/path/to/project cargo test --lib real_project -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_real_project_is_checked() {
+        let d = PathBuf::from(std::env::var("REAL").unwrap());
+        let mut all = Vec::new();
+        let mut todo = vec![d.clone()];
+        while let Some(p) = todo.pop() {
+            for e in std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()).filter(|e| !e.file_name().unwrap().to_string_lossy().starts_with('.')) {
+                if e.is_dir() { todo.push(e) } else { all.push(e.strip_prefix(&d).unwrap().to_string_lossy().to_string()) }
+            }
+        }
+        let t = std::time::Instant::now();
+        println!("{:#?} {:?}", Shelf::default().check(&d, &all, &all, &std::env::temp_dir().join("hurairah-libs-real"), true, &AtomicBool::new(false)), t.elapsed());
     }
 
     #[test]

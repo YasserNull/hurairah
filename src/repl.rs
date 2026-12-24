@@ -5512,7 +5512,7 @@ impl Repl {
         files.extend(at.iter().filter(|p| !self.index.iter().any(|f| &f.path == *p)).cloned());
         let shelf = self.libs.clone();
         let shelf = shelf.lock().unwrap_or_else(|e| e.into_inner());
-        let all: Vec<String> = at.iter().flat_map(|p| shelf.wrong(&root, &files, p).into_iter().map(move |l| format!("{} (in {})", l, p))).collect();
+        let all: Vec<String> = at.iter().flat_map(|p| shelf.wrong(&root, &files, tools::libs::family(p), std::slice::from_ref(p))).collect();
         all.into_iter().filter(|l| self.miscalls_told.insert(l.clone())).collect()
     }
 
