@@ -81,6 +81,14 @@ pub fn target(said: &str) -> Option<String> {
     let t = said.trim().trim_matches(['`', '"', '\'']).trim();
     let words: Vec<&str> = t.split_whitespace().map(|w| w.trim_matches(['`', '"', '\'', ',', '(', ')'])).collect();
     let first = words.first()?;
+    // the look's own command, copied from the note: what it opens is what is opened. (A real plan gave the whole command:
+    // the look then opened the look, on a display of its own, and its black picture failed a step whose work was right.)
+    if let Some(i) = words.iter().position(|w| w.rsplit('/').next() == Some("look.sh") || path().as_deref() == Some(w)) {
+        let rest = &words[i + 1..];
+        let rest = &rest[rest.iter().position(|w| w.parse::<f32>().is_ok()).map(|k| k + 1).unwrap_or(rest.len().min(1))..];
+        let rest: Vec<&str> = rest.iter().skip_while(|w| matches!(**w, "PAGE" | "COMMAND")).copied().collect();
+        return target(&rest.join(" "));
+    }
     // "start the server, then http://localhost:8000/": the address is what is opened
     if let Some(p) = words.iter().find(|w| is_page(w) && w.contains("://") && !w.starts_with("file://")) {
         return Some(p.trim_end_matches('.').to_string());
@@ -520,6 +528,16 @@ mod tests {
         assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
         assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
         assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
+    }
+
+    #[test]
+    fn a_plan_that_gives_the_looks_own_command_means_what_it_opens() {
+        let t = |s: &str| target(s);
+        // a real plan's words
+        assert_eq!(t("sh /h/look.sh '/h/step.png' 4 PAGE file:///p/index.html"), Some("file:///p/index.html".into()));
+        assert_eq!(t("sh ~/.hurairah/look.sh out.png 4 index.html"), Some("index.html".into()));
+        assert_eq!(t("look.sh a.png 2.5 ./game --level 3"), Some("./game --level 3".into()));
+        assert_eq!(t("sh look.sh"), None);
     }
 
     #[test]
