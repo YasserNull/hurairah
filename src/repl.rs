@@ -111,6 +111,7 @@ fn miscall_line(wrong: &[String]) -> String {
 
 // the look at the result after a step's turn runs as a tool does, under this name
 const LOOK_STEP: &str = "look at the result";
+const BEFORE: &str = "look before the work"; // the look before a request that speaks of something wrong (look_before)
 const PROVE: &str = "open the result"; // the look that a test's "works" has to stand (prove)
 const STOPPED_LOOK: &str = "stopped by the user";
 // the turns a step gets to fix what the looks at its result showed
@@ -1139,6 +1140,8 @@ pub struct Repl {
     sight: bool,             // the result was opened as the user does since the last change, and it was right
     fault: Option<String>,   // the error the last look at a page showed: it stands until a look shows it right
     last_page: Option<String>, // the page of the project that was opened last (its address)
+    waiting: Option<String>, // the message that goes once the look before it is over (look_before)
+    before: Option<String>,  // what that look saw, for the first prompt of the request
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
@@ -1759,6 +1762,8 @@ impl Repl {
             sight: false,
             fault: None,
             last_page: None,
+            waiting: None,
+            before: None,
             report: None,
             look_errors: vec![],
             look_known: vec![],
@@ -2847,6 +2852,8 @@ impl Repl {
         self.sight = false;
         self.fault = None;
         self.last_page = None;
+        self.waiting = None;
+        self.before = None;
         self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
@@ -2864,6 +2871,14 @@ impl Repl {
         // /code-reviewer: the files as they are now, to review what this request changes (a step of /steps
         // takes its own snapshot when it starts)
         self.part_start(line);
+        if let Some(s) = self.look_before(line, tx) {
+            return s;
+        }
+        self.send_first(line, tx)
+    }
+
+    // a new request goes: to the advisor, or to the model as it is
+    fn send_first(&mut self, line: &str, tx: &Sender<Ev>) -> Step {
         if self.sw.advisor && !line.trim().is_empty() {
             return self.advise_start(line, tx);
         }
@@ -2888,7 +2903,7 @@ impl Repl {
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
         let mut m = msg("user", &text);
         // the lessons and a matching topic's verified lines go before the message (kept apart from it)
-        let blocks: Vec<String> = [self.lessons_for(line), self.topic_for(line)].into_iter().flatten().collect();
+        let blocks: Vec<String> = [self.lessons_for(line), self.topic_for(line), self.before.take()].into_iter().flatten().collect();
         if !blocks.is_empty() {
             if let Json::Obj(kv) = &mut m {
                 kv.push(("lessons".to_string(), Json::str(&blocks.join("\n"))));
@@ -5314,6 +5329,124 @@ impl Repl {
         Some(at.strip_prefix(&cwd).map(|p| p.to_path_buf()).unwrap_or(at).to_string_lossy().to_string())
     }
 
+    // A message that says something is wrong: the page is opened as the user does, and the calls in the files it loads are
+    // checked against the libraries' own definitions, before the model starts. (Two real turns of 48 calls went on
+    // searching a library's minified file for the cause of a black page: one never opened it, and neither saw the one call
+    // that was wrong.) None: there is nothing to look at.
+    fn look_before(&mut self, line: &str, tx: &Sender<Ev>) -> Option<Step> {
+        if !tools::look::speaks_of_fault(line) {
+            return None;
+        }
+        let root = self.project_root()?;
+        let texts: Vec<(String, String)> = self.index.iter().filter(|f| tools::look::web_file(&f.path)).filter_map(|f| std::fs::read_to_string(root.join(&f.path)).ok().map(|t| (f.path.clone(), t))).collect();
+        let pages: Vec<(String, String)> = texts.iter().filter(|f| tools::look::is_page(&f.0)).cloned().collect();
+        let all: Vec<String> = pages.iter().map(|p| p.0.clone()).collect();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let near = |p: &str| root.join(p).strip_prefix(&cwd).map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|_| root.join(p).to_string_lossy().to_string());
+        // the page the message names, else the project's own (its index.html, or the only one there is)
+        let named = tools::look::from_disk(line).and_then(|(p, sure)| pages.iter().find(|x| near(&x.0) == p.trim_start_matches("./") || x.0 == p).map(|x| (x.0.clone(), sure)));
+        let main = || tools::look::page_of(&all, &pages).filter(|p| all.len() == 1 || p.0.rsplit('/').next() == Some("index.html")).map(|p| (p.0.to_string(), false));
+        let page = named.or_else(main);
+        let of = match &page {
+            Some((p, _)) => tools::look::loads(p, &texts),
+            None => texts.iter().map(|t| t.0.clone()).take(200).collect(),
+        };
+        // how it is opened: at the address the message gives, or from disk when it can run from there or the user does so
+        let served = tools::look::local_address(line).filter(|a| tools::look::there(a));
+        let low = line.to_lowercase();
+        let server = ["server", "localhost", "127.0.0.1", "سيرفر", "خادم"].iter().any(|w| low.contains(w)) && tools::look::from_disk(line).is_none();
+        let disk = page.filter(|(_, sure)| *sure || !server && !texts.iter().filter(|t| of.contains(&t.0)).any(|t| tools::look::needs_server(&t.1) || tools::look::is_page(&t.0) && tools::look::loads_modules(&t.1))).map(|p| near(&p.0));
+        let may = self.sw.command.on() && (!self.asks() || self.commands_ok) && tools::look::can();
+        let open = served.or(disk).filter(|_| may).and_then(|at| tools::look::command(&at, &look_picture()).map(|c| (at, c)));
+        if open.is_none() && of.is_empty() {
+            return None;
+        }
+        let files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
+        let (at, cmd) = open.unwrap_or_default();
+        let call = Call { id: "look".into(), name: BEFORE.into(), args: at.clone() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (c, tx, call2, shelf, web) = (cancel.clone(), tx.clone(), call.clone(), self.libs.clone(), self.sw.search);
+        thread::spawn(move || {
+            let (late, over) = (AtomicBool::new(false), AtomicBool::new(false));
+            let (report, calls) = thread::scope(|s| {
+                // a library that does not come in time is left out: the message waits for this
+                s.spawn(|| {
+                    let t = Instant::now();
+                    while !over.load(Ordering::Relaxed) {
+                        if c.load(Ordering::Relaxed) || t.elapsed() > Duration::from_secs(25) {
+                            late.store(true, Ordering::Relaxed);
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                });
+                let check = s.spawn(|| {
+                    let cache = crate::session::home().join("libs");
+                    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shelf.lock().unwrap_or_else(|e| e.into_inner()).check(&root, &files, &of, &cache, web, &late))).unwrap_or_default();
+                    over.store(true, Ordering::Relaxed);
+                    got
+                });
+                let report = if cmd.is_empty() {
+                    String::new()
+                } else {
+                    match tools::command::run(&cmd, Duration::from_secs(60), &c) {
+                        Ok(ran) => ran.output,
+                        Err(e) => format!("look: {}", e),
+                    }
+                };
+                (report, check.join().unwrap_or_default())
+            });
+            let report = if c.load(Ordering::Relaxed) { STOPPED_LOOK.to_string() } else { report };
+            let _ = tx.send(Ev::ToolEnd(call2, report, calls.join("\n")));
+        });
+        self.waiting = Some(line.to_string());
+        let what = if at.is_empty() { "checking the calls in the files".to_string() } else { format!("opening {} as the user does", cut(&at, 60)) };
+        let t = ToolRun { call, what, started: Instant::now(), cancel };
+        self.tool_status(&t);
+        Some(Step::Tool(t))
+    }
+
+    // that look is over: the message goes, with what was seen beside it
+    fn looked_before(&mut self, at: &str, report: &str, calls: &str, tx: &Sender<Ev>) -> Step {
+        use tools::look::Seen;
+        let (dim, r) = (self.c(DIM), self.c(RESET));
+        let line = self.waiting.take().unwrap_or_default();
+        if report == STOPPED_LOOK {
+            self.stopped_request = true;
+            out(&format!("{}your message was not sent; send it again to go on{}\n\n", dim, r));
+            return Step::Idle;
+        }
+        let mut opened = "";
+        if !at.is_empty() {
+            let seen = tools::look::judge(report, true, false, &[], &[]);
+            self.stands(&seen, at);
+            self.drew |= seen == Seen::Fine(true);
+            self.last_page = tools::look::opened(report);
+            crate::debuglog::log("look before", vec![("at", Json::str(at)), ("seen", Json::str(&format!("{:?}", seen))), ("calls", Json::str(calls))]);
+            let t = match &seen {
+                Seen::Bad(why, _) => why.clone(),
+                Seen::Fine(true) => "it shows something and reports no error".into(),
+                Seen::Fine(false) => "it reports no error".into(),
+                Seen::Unknown(why) => format!("no look was taken ({})", why.trim_start_matches("look: ")),
+            };
+            out(&format!("{}· opened {} before the work: {}{}\n", dim, cut(at, 60), cut(&t, 200), r));
+            // a look that could not be taken says nothing of the page
+            opened = if matches!(seen, Seen::Unknown(_)) { "" } else { at };
+        }
+        if !calls.is_empty() {
+            let n = calls.lines().count();
+            out(&format!("{}· checked the calls in the files: {} against the library's own definition{}\n", dim, n, r));
+        }
+        let sources = self.libs.lock().unwrap_or_else(|e| e.into_inner()).sources();
+        if !(opened.is_empty() && calls.is_empty() && sources.is_empty()) {
+            self.before = Some(tools::look::before_note(opened, report, calls, &sources));
+        }
+        let s = self.send_first(&line, tx);
+        if matches!(s, Step::Answering(_)) {
+            self.started();
+        }
+        s
+    }
+
     // A test's answer says that the work works: hurairah opens the result itself before it believes that, unless a look
     // since the last change showed it (a real run's last look showed a black page and its error; the files were changed
     // after it and never opened again, the answer said "works", and the request ended as done)
@@ -7148,6 +7281,9 @@ impl Repl {
         hub::status("");
         if call.name == LOOK_STEP {
             return self.looked(text, tx);
+        }
+        if call.name == BEFORE {
+            return self.looked_before(&call.args, text, line, tx);
         }
         if call.name == PROVE {
             return self.proved(&call.args, text, tx);

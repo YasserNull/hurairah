@@ -177,6 +177,70 @@ pub fn there(target: &str) -> bool {
     }
 }
 
+// ---- the look before a request that speaks of something wrong ----
+
+// does the user's message say that something does not work? (a wrong yes costs one look, a wrong no the cause)
+pub fn speaks_of_fault(message: &str) -> bool {
+    let low = message.to_lowercase().replace('\u{2019}', "'");
+    let word = |w: &str| matches!(w, "fix" | "broken" | "bug" | "bugs" | "buggy" | "error" | "errors" | "crash" | "crashes" | "crashed" | "wrong" | "fail" | "fails" | "failing" | "freezes" | "frozen" | "problem" | "problems" | "issue" | "issues" | "blank" | "debug");
+    low.split(|c: char| !c.is_alphanumeric()).any(word)
+        || ["not work", "n't work", "nt work", "stopped working", "not show", "n't show", "nothing show", "nothing appear", "nothing happen", "shows nothing", "show nothing", "does nothing", "do nothing", "not appear", "n't appear", "not load", "n't load", "not open", "n't open", "not run", "n't run", "screen is black", "black screen", "white screen", "screen is white", "empty screen"].iter().any(|p| low.contains(p))
+        || ["صلح", "خربان", "خرب", "مشكل", "مشاكل", "خطأ", "خطا", "أخطاء", "اخطاء", "غلط", "معطل", "تعطل", "عطلان", "شغال", "يشتغل", "تشتغل", "اشتغلت", "يعمل", "تعمل", "شاشة سودا", "الشاشة سودا", "شاشه سودا", "الشاشه سودا", "شاشة بيضا", "الشاشة بيضا", "يظهر", "تظهر", "يطلع", "تطلع", "يفتح", "تفتح"].iter().any(|p| {
+            // the last ones say that it works, unless a "not" stands before them
+            let plain = matches!(*p, "شغال" | "يشتغل" | "تشتغل" | "اشتغلت" | "يعمل" | "تعمل" | "يظهر" | "تظهر" | "يطلع" | "تطلع" | "يفتح" | "تفتح");
+            low.match_indices(p).any(|(i, _)| {
+                let before = low[..i].trim_end();
+                !plain || ["ما", "لا", "مو", "مب", "مش", "لم", "ماعاد", "عاد"].iter().any(|n| before.ends_with(n) && !before[..before.len() - n.len()].ends_with(char::is_alphanumeric))
+            })
+        })
+}
+
+// a page of this machine's own server that the message names ("http://localhost:3000/")
+pub fn local_address(message: &str) -> Option<String> {
+    message.split_whitespace().map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | '<' | '>' | ',' | ';' | '.' | '!' | '?'))).find(|w| ["http://localhost", "http://127.0.0.1"].iter().any(|h| w.starts_with(h))).map(|w| w.to_string())
+}
+
+// The files of the project that a page loads, itself first: those it names by their place, and those these name. `files`
+// holds the text of each page and script.
+pub fn loads(page: &str, files: &[(String, String)]) -> Vec<String> {
+    let mut v = vec![page.to_string()];
+    let mut k = 0;
+    while k < v.len() {
+        let at = v[k].clone();
+        k += 1;
+        let Some((_, text)) = files.iter().find(|f| f.0 == at) else { continue };
+        let dir = at.rsplit_once('/').map(|d| d.0).unwrap_or("");
+        for w in text.split(['"', '\'', '`']).filter(|w| w.len() < 200 && [".js", ".mjs"].iter().any(|e| w.split(['?', '#']).next().unwrap_or("").ends_with(e))) {
+            let w = w.split(['?', '#']).next().unwrap_or("");
+            let mut parts: Vec<&str> = if w.starts_with('/') { vec![] } else { dir.split('/').filter(|p| !p.is_empty()).collect() };
+            for p in w.split('/').filter(|p| !p.is_empty() && *p != ".") {
+                if p == ".." { parts.pop(); } else { parts.push(p); }
+            }
+            let p = parts.join("/");
+            if !v.contains(&p) && files.iter().any(|f| f.0 == p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+// What hurairah saw before the model starts: facts beside the user's message. The message says what is to be done with
+// them (it can ask to look and change nothing).
+pub fn before_note(at: &str, report: &str, calls: &str, sources: &str) -> String {
+    let mut s = String::from("[What hurairah saw before you start, as the message speaks of something wrong. These are facts to start from; the message says what to do.]");
+    if !at.is_empty() {
+        s.push_str(&format!("\nIt opened {} as the user does. The report of that look:\n{}", at, for_model(report, 2600)));
+    }
+    if !calls.is_empty() {
+        s.push_str(&format!("\nThese calls in the project's files do not fit the library's own definition. An error that comes from inside a library is most often such a call:\n{}", calls));
+    }
+    if !at.is_empty() {
+        s.push_str(&format!("\n{}", note()));
+    }
+    s + sources + "\n"
+}
+
 // A report for a message, in at most `most` characters: what the page said goes first. It is the last part of the report,
 // so a cut took away just the error.
 pub fn for_model(report: &str, most: usize) -> String {
@@ -456,6 +520,26 @@ mod tests {
         assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
         assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
         assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
+    }
+
+    #[test]
+    fn a_message_that_speaks_of_a_fault() {
+        for m in ["the screen is black, find why", "Fix the menu", "it doesn\u{2019}t work", "nothing shows up", "the page shows nothing", "the button does nothing", "there is an ERROR", "الشاشة سوداء", "صلح القائمة", "ما تشتغل الصفحة", "الزر لا يعمل", "شوف وش مشاكل ، لا تصلحها", "الكرة ما عاد تظهر"] {
+            assert!(speaks_of_fault(m), "{}", m);
+        }
+        for m in ["make a page with a clock", "add a blue ball", "make the header black", "prefix the names", "سوي صفحة فيها ساعة", "خلي اللون اسود", "أضف زر يفتح القائمة", "ابغى الوقت يظهر تحت"] {
+            assert!(!speaks_of_fault(m), "{}", m);
+        }
+        assert_eq!(local_address("open (http://localhost:3000/a), it is blank"), Some("http://localhost:3000/a".into()));
+        assert_eq!(local_address("https://example.test/a is blank"), None);
+    }
+
+    #[test]
+    fn the_files_a_page_loads() {
+        let f = |p: &str, t: &str| (p.to_string(), t.to_string());
+        let files = [f("index.html", "<script src=\"js/a.js?v=2\"></script>"), f("js/a.js", "import x from './lib/b.js'; import '../c.mjs'; // 'js/a.js'"), f("js/lib/b.js", ""), f("c.mjs", ""), f("old/a.js", ""), f("d.js", "")];
+        assert_eq!(loads("index.html", &files), vec!["index.html", "js/a.js", "js/lib/b.js", "c.mjs"]);
+        assert_eq!(loads("no.html", &files), vec!["no.html"]);
     }
 
     #[test]

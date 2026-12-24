@@ -151,6 +151,13 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   show. A look the step took itself in the same way since its last change counts. A page that only waits for a later
   step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour). While
   nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
+- A message that says something is wrong ("the screen is black, find why", "ما تشتغل") is looked into before the model
+  starts: the page it names, or the project's own, is opened as the user does (`· opened index.html before the work: ...`),
+  and the calls in the files it loads are checked against the libraries' own definitions (`· checked the calls in the
+  files: 1 against the library's own definition`). Both go beside the message as facts, with how to look again and where
+  the libraries' readable source is; what is to be done stays the message's word. A page that asks a server for things is
+  opened only at an address that the message gives (`http://localhost:3000`). The check needs a library that the
+  project's files name by its address or have in `node_modules`: one that is there only as a minified copy is not read.
 - The planning looks around only so much: after 8 calls that look, the model is told that the plan is due, and after 14
   only the plan is left to call (`· command not run · 14 looks for one plan is the most: asking for the plan`).
 - A step whose `shows` says that nothing is seen yet ("the page is still blank") is not sent back for an empty picture,

@@ -1521,3 +1521,52 @@ fn a_blank_picture_stands_when_the_result_could_not_be_opened_after_it() {
     assert!(out.contains("no look was taken (no picture was taken)"), "{}", out);
     assert!(out.contains("this work is not shown to work: fails - the last picture taken of it is blank"), "{}", out);
 }
+
+// Three messages: a page is made (by a command: nothing is looked up), something is added to it, and it is said to be
+// broken. Gives the output, the looks and the last prompt of the third message as the model got it.
+fn said_to_be_broken(page: &str, before: &str) -> (String, String) {
+    let make = format!(
+        "mkdir -p node_modules/lib && echo '{{}}' > node_modules/lib/package.json && printf 'export class Mesh {{\\n\\tconstructor( geometry = 1, material = 2 ) {{\\n\\t}}\\n}}\\n' > node_modules/lib/index.js && echo \"const {{ Mesh }} = require('lib'); const m = new Mesh(new PlainMaterial(), new BoxGeometry());\" > main.js && echo '{}<script src=\"main.js\"></script>' > index.html",
+        page
+    );
+    let args = hurairah::json::Json::obj(vec![("cmd", hurairah::json::Json::str(&make))]).dump();
+    let (port, got) = server(Box::new(move |path, body, _| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if !path.starts_with("/v1/chat") {
+            return http("application/json", "{}");
+        }
+        let tool = msgs(body).last().and_then(|m| m.get("role").and_then(|r| r.as_str()).map(|r| r == "tool")).unwrap_or(false);
+        if asked(body).starts_with("make it") && !tool {
+            return sse(&[call("c1", "command", &args), done("tool_calls")]);
+        }
+        sse(&[content(&format!("Done with {} messages.", msgs(body).len())), done("stop")])
+    }));
+    let (out, _) = run_looking(port, &format!("/command auto\n/code-reviewer off\n/experts off\n/steps off\n/fission off\n/tests off\nmake it\nadd a footer\n{}the page shows nothing, find why\n", before), &[], true);
+    let got = got.lock().unwrap();
+    let last = got.iter().map(|b| asked(b)).rfind(|a| a.contains("the page shows nothing")).unwrap_or_default();
+    assert!(!got.iter().map(|b| asked(b)).any(|a| a.contains("add a footer") && a.contains("What hurairah saw")), "{}", out);
+    (out, last)
+}
+
+#[test]
+fn a_message_that_speaks_of_a_fault_goes_with_what_the_page_shows_and_the_calls_that_are_wrong() {
+    // two real turns of 48 calls searched a library's minified file for the cause of a black page: one never opened it, and
+    // neither saw the one call that was wrong
+    let (out, last) = said_to_be_broken("drawn broken", "");
+    assert!(out.contains("· opened index.html before the work: broken is not defined"), "{}", out);
+    assert!(out.contains("· checked the calls in the files: 1 against the library's own definition") && out.ends_with("looks: index.html,"), "{}", out);
+    assert!(last.contains("the page said:\nerror: broken is not defined") && last.contains("argument 1 is a PlainMaterial, which belongs at place 2 (`material`)") && last.contains("(in main.js)"), "{}", last);
+    // how to look again, where the readable source is, and the message itself at the end, as it was written
+    assert!(last.contains("/fake.sh") && last.contains("Readable source of the libraries") && last.ends_with("the page shows nothing, find why"), "{}", last);
+}
+
+#[test]
+fn a_page_that_needs_a_server_or_commands_that_are_off_leave_only_the_check_of_the_calls() {
+    for (page, before) in [("<script>fetch(1)</script>drawn broken", ""), ("drawn broken", "/command off\n")] {
+        let (out, last) = said_to_be_broken(page, before);
+        assert!(!out.contains("before the work") && out.ends_with("looks: "), "{}", out);
+        assert!(last.contains("argument 1 is a PlainMaterial") && !last.contains("The report of that look") && !last.contains("/fake.sh"), "{}", last);
+    }
+}
