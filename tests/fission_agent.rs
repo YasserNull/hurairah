@@ -104,6 +104,7 @@ fn run(port: u16, lines: &str, read: &[&str]) -> (String, Vec<String>) {
 // a stand-in for include/look.sh: the file it opens says what is seen ("drawn", else one colour; "broken": an error)
 const LOOK: &str = r#"f=$3; echo "$f" >> "$(dirname "$0")/looks"
 [ -f "$f" ] || { echo "look: there is no program $f"; exit 1; }
+if grep -q unseen "$f"; then echo "look: no picture was taken"; exit 1; fi
 echo "the program was still running after $2 seconds"
 if grep -q drawn "$f"; then echo "picture: $1, 9x9, 700 colours"; else echo "picture: $1, 9x9, 1 colours"; echo "NOTHING IS DRAWN: the whole picture is one colour."; fi
 if grep -q broken "$f"; then echo "the page said:"; echo "error: broken is not defined"; elif grep -q waits "$f"; then echo "the page said:"; echo "error: there is no file /p/late.txt"; else echo "the page said nothing: no error, no console line"; fi
@@ -1509,4 +1510,14 @@ fn the_error_of_the_last_look_stays_when_the_chat_is_compacted() {
     let got = got.lock().unwrap();
     let last = got.iter().rev().find(|b| asked(b).starts_with("go on")).unwrap();
     assert!(last.contains("A page was made.") && last.contains("no look since has shown it right:\\nindex.html: broken is not defined"), "{}", last);
+}
+
+#[test]
+fn a_blank_picture_stands_when_the_result_could_not_be_opened_after_it() {
+    let (out, _, _) = page_tested("unseen", |n, _| match n % 2 {
+        1 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'echo {}; echo picture: a.png, 9x9, 1 colours; echo NOTHING IS DRAWN: one colour'"}}"#, n)), done("tool_calls")]),
+        _ => sse(&[content(&format!("Seen {}.\nResult: works", n)), done("stop")]),
+    });
+    assert!(out.contains("no look was taken (no picture was taken)"), "{}", out);
+    assert!(out.contains("this work is not shown to work: fails - the last picture taken of it is blank"), "{}", out);
 }

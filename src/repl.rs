@@ -5351,15 +5351,16 @@ impl Repl {
             tools::look::Seen::Bad(why, _) => (true, why.clone()),
             tools::look::Seen::Fine(true) => (false, "it shows something and reports no error".into()),
             tools::look::Seen::Fine(false) => (false, "it reports no error".into()),
-            tools::look::Seen::Unknown(why) => (false, format!("no look was taken ({})", why)),
+            tools::look::Seen::Unknown(why) => (false, format!("no look was taken ({})", why.trim_start_matches("look: "))),
         };
         out(&format!("{}· tests: opened {}: {}{}\n", self.c(if bad { RED } else { DIM }), cut(at, 60), cut(&t, 200), self.c(RESET)));
         if bad {
             self.result = Some(Some(format!("fails - {} was opened as the user does, after the last change: {}", at, t)));
             self.report = Some(report.to_string());
         } else {
+            // (opened once is enough, but only a picture that shows something takes back a blank one)
             self.sight = true;
-            self.blank = false;
+            self.blank &= seen != tools::look::Seen::Fine(true);
             self.result = Some(None);
         }
         self.after_answer(tx)
