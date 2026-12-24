@@ -1301,9 +1301,10 @@ pub fn holding() -> bool {
     HOLD.lock().map(|h| h.is_some()).unwrap_or(false)
 }
 
+// (what is held already stays: a look before the message holds its line, then the answer starts)
 fn hold_start() {
     if let Ok(mut h) = HOLD.lock() {
-        *h = Some(Held { text: String::new(), status: None });
+        h.get_or_insert_with(|| Held { text: String::new(), status: None });
     }
 }
 
