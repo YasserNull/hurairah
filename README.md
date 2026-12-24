@@ -143,6 +143,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
 - The planning looks around only so much: after 8 calls that look, the model is told that the plan is due, and after 14
   only the plan is left to call (`· command not run · 14 looks for one plan is the most: asking for the plan`).
+- A step that wrote its part and then only repeats a check script of its own that fails (`node -e ...`, `python3 -c ...`)
+  is not called failed for that script: the result is opened as the user does. When it shows something and reports no
+  error the step is asked for what is missing, or to end; when it does not, the step goes on as before.
 - While a request is planned nothing is installed or downloaded with a package manager (`· Did not run ... · npm installs,
   and this is the planning`), unless the request speaks of it: the plan says what is missing, and it is your choice.
 - `/steps on|off`: on by default. Once the model has written a to-do list for a request (the planner does), each

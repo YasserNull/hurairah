@@ -360,6 +360,17 @@ pub fn runs_or_builds(cmd: &str) -> bool {
     runs_program(cmd) || segments(cmd).iter().any(|seg| BUILDS.contains(&first(seg).0.as_str()))
 }
 
+// Does it run a script written into the command itself (`node -e "..."`, `python3 -c "..."`, `python3 - <<EOF`)? Such a
+// check can fail for a mistake of its own, which says nothing of the work.
+pub fn inline_script(cmd: &str) -> bool {
+    segments(cmd).iter().any(|seg| {
+        let (name, args) = first(seg);
+        let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let runs = matches!(base, "node" | "nodejs" | "deno" | "bun" | "python" | "pypy" | "ruby" | "perl" | "php" | "lua");
+        runs && args.iter().any(|a| matches!(a.as_str(), "-e" | "-c" | "-p" | "-r" | "--eval" | "--print" | "eval" | "-") || a.starts_with("<<"))
+    })
+}
+
 // Does its exit code 0 show that the part works? It ran a program or its tests, or built the work, and nothing in it
 // hides how that ended: a pipe, a later command after `;` or a new line, `||`, `&` and `echo $?` give an exit code of
 // their own. Stricter than is_check, for a step that ends on its check alone (a `find` or a `cat` that exits 0 is no
@@ -423,7 +434,17 @@ pub fn git_change(cmd: &str) -> Option<String> {
 
 #[cfg(test)]
 mod install_tests {
-    use super::installs;
+    use super::{inline_script, installs};
+
+    #[test]
+    fn a_script_in_the_command_is_told_from_a_program() {
+        for c in ["cd /p && node -e \"\nconst a = 1;\nthrow a;\n\"", "python3 -c 'import x'", "python3 - <<'EOF'\nprint(1)\nEOF", "timeout 5 node --eval '1'"] {
+            assert!(inline_script(c), "{}", c);
+        }
+        for c in ["node test.js", "python3 -m pytest", "cargo test", "cat a.js", "echo node -e 1", "sh /h/look.sh '/h/a.png' 4 index.html"] {
+            assert!(!inline_script(c), "{}", c);
+        }
+    }
 
     #[test]
     fn what_installs_is_told_from_what_looks() {

@@ -89,6 +89,8 @@ struct Drive {
     cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
     resumed: bool, // it was given one more turn to finish after such an end
     looped: bool, // that end was a repeat, not the call limit
+    own_script: bool, // the result is being opened, or was, because a check script of the step's own kept failing
+    script_over: bool, // that look was right: the script's failure does not count unless a file changes after it
     told: bool,   // it was told once that its check passed, so it ends (todo::finish_prompt)
     changed: bool, // a file was written or edited after its last check
     wrote: bool,  // a file was written or edited in this step's turns
@@ -5013,7 +5015,7 @@ impl Repl {
                 // it only repeats itself, and its check passed on the files as they are: it is told to end, once; when
                 // it repeats itself again it ends here as any step whose check passed (a real run's worker asked for
                 // `git status` six times after its tests passed, and the step was reported failed and done again)
-                let passed = dr.check.as_ref().filter(|c| dr.looped && !dr.changed && c.passed() && tools::command::proves(&c.cmd)).map(|c| c.cmd.clone());
+                let passed = dr.check.as_ref().filter(|c| dr.looped && !dr.changed && c.passed() && (dr.script_over || tools::command::proves(&c.cmd))).map(|c| c.cmd.clone());
                 if let Some(cmd) = passed.filter(|_| n < todo::MAX_STEPS) {
                     if dr.told {
                         out(&format!("{}· step {}/{}: its check passed and it only repeats itself: it ends here{}\n", dim, i + 1, total, r));
@@ -5024,6 +5026,16 @@ impl Repl {
                     let prompt = todo::finish_prompt(i, total, &dr.text, &cut(&cmd, 200));
                     self.drive = Some(Drive { n: n + 1, cut: false, looped: false, told: true, resumed: true, ..dr });
                     return Some(self.submit_now(&prompt, tx));
+                }
+                // it wrote its part and only repeats a check script of its own that fails: whether the part works is
+                // seen by opening the result, once, and not by that script
+                let script = dr.check.as_ref().filter(|c| dr.looped && dr.wrote && !c.passed() && tools::command::inline_script(&c.cmd)).map(|c| c.tail.clone());
+                if script.is_some() && !dr.own_script && self.look_at.is_some() {
+                    out(&format!("{}· step {}/{}: it repeats a check script of its own that fails: opening the result instead{}\n", dim, i + 1, total, r));
+                    match self.look_step(Drive { own_script: true, ..dr }, tx) {
+                        Ok(s) => return Some(s),
+                        Err(back) => dr = *back,
+                    }
                 }
                 // a /fission worker cut short twice (repeats, the call limit): the main agent decides about its step,
                 // as for any step that did not end well, so the request does not stop there (a real run's step 1
@@ -5044,7 +5056,7 @@ impl Repl {
                     return None;
                 }
                 out(&format!("{}· step {}/{}: its turn stopped before it was done, going on with it{}\n", dim, i + 1, total, r));
-                let prompt = todo::continue_prompt(i, total, &dr.text) + &todo::continue_note(dr.repeated.as_deref(), dr.wrote);
+                let prompt = todo::continue_prompt(i, total, &dr.text) + &todo::continue_note(dr.repeated.as_deref(), dr.wrote) + &script.map(|t| todo::script_note(&cut(&t, 600))).unwrap_or_default();
                 self.drive = Some(Drive { n: n + 1, cut: false, looped: false, resumed: true, nudged: false, repeated: None, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
@@ -5256,6 +5268,23 @@ impl Repl {
         let cmd = tools::look::command(&at, &tools::look::picture()).unwrap_or_default();
         let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
+        // opened because its own check script kept failing: only a picture with something in it speaks for the step
+        if dr.cut {
+            if let Seen::Fine(true) = seen {
+                self.drew = true;
+                self.still_blank = false;
+                say(self, false, "it shows something and reports no error");
+                let tail = dr.check.as_ref().map(|c| cut(&c.tail, 600)).unwrap_or_default();
+                let prompt = todo::script_prompt(i, total, &dr.text, &at, &shows, &tail, report);
+                let check = crate::fission::Check { cmd: format!("open {} as the user does", at), code: Some(0), tail: String::new() };
+                self.drive = Some(Drive { n: dr.n + 1, check: Some(check), firm: false, script_over: true, changed: false, looked: true, compared: true, cut: false, looped: false, resumed: true, repeated: None, ..dr });
+                return self.submit_now(&prompt, tx);
+            }
+            if !matches!(seen, Seen::Bad(..)) {
+                self.drive = Some(dr);
+                return self.after_answer(tx);
+            }
+        }
         let dr = match seen {
             Seen::Bad(why, errors) => {
                 say(self, true, &why);
@@ -5279,7 +5308,7 @@ impl Repl {
                     self.look_known.append(&mut self.look_errors);
                 }
                 let check = crate::fission::Check { cmd: format!("open {} as the user does", at), code: Some(1), tail: why };
-                Drive { check: Some(check), firm: true, looked: true, ..dr }
+                Drive { check: Some(check), firm: true, looked: true, cut: false, ..dr }
             }
             Seen::Unknown(why) => {
                 say(self, false, &format!("no look was taken ({})", why));
@@ -5435,7 +5464,7 @@ impl Repl {
         }
         out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, total, cut(&text, 100), r));
         self.sum.steps += 1;
-        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, unended: false, cut: false, resumed: false, looped: false, told: false, changed: false, wrote: false, unchecked: 0, looked: false, compared: false, look_fixes: 0, nudged: false, repeated: None, firm: false, check: None });
+        self.drive = Some(Drive { text: text.clone(), n: n + 1, ran: false, asked: false, unended: false, cut: false, resumed: false, looped: false, own_script: false, script_over: false, told: false, changed: false, wrote: false, unchecked: 0, looked: false, compared: false, look_fixes: 0, nudged: false, repeated: None, firm: false, check: None });
         // the rewrite guard counts each step's edits on their own
         self.touched.clear();
         self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();

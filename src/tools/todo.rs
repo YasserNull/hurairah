@@ -455,6 +455,22 @@ pub fn continue_note(repeated: Option<&str>, wrote: bool) -> String {
     s
 }
 
+// The same, when what came again and again was a check that carries its own script and failed: the fault can be the
+// script's. A real run's worker wrote its part, then ran such a script with a mistake in it three times over, and the
+// part was reported failed and done again.
+pub fn script_note(tail: &str) -> String {
+    format!("\nThat call is a check whose script is written into the command, and it failed each time:\n{}\nRead that error first. When it comes from the script itself (a name the script does not have, a pattern or a path that is not right), the script is wrong and not the work: do not run it again as it is; mend it, or check in another way. When it tells of the work, fix the work.", tail)
+}
+
+// The result was opened by the application after such a check, and it works: the step ends unless a part is missing.
+pub fn script_prompt(i: usize, total: usize, text: &str, open: &str, shows: &str, tail: &str, report: &str) -> String {
+    let must = if shows.is_empty() { String::new() } else { format!("\nWhat must be seen now: {}", shows) };
+    format!(
+        "Step {} of {} ({}): the check script written into your command failed again and again:\n{}\n\nThe application opened {} as the user does, and it shows something and reports no error.{}\n\nThe report:\n{}\n\nDo not run that script again. If its error tells of a real fault in the work, or a part of this step is not written yet, or the report does not show what must be seen, fix that now with the edit tool. If nothing is missing, change nothing and end now in text only, in a few lines, with what you did and the names other steps can use.",
+        i + 1, total, text, tail, open, must, report
+    )
+}
+
 // added to a result when a step's turn has spent half of its calls and written nothing
 pub fn reading_note(used: usize, limit: usize) -> String {
     format!("(hurairah: {} of this turn's {} tool calls are used and this step has written no file yet. If the step writes something, stop reading and write it now, in your next call; what is left to look up can be read after.)", used, limit)
