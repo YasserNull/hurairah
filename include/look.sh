@@ -71,8 +71,17 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   start || { most=300; start LIBGL_ALWAYS_SOFTWARE=1; } || { echo "look: the hidden display did not start ($why):"; tail -5 "$d/srv.log"; exit 1; }
   sleep 0.3
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
-  env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!
+  begin() { env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!; }
+  begin "$@"
   sleep "$secs"
+  # the graphics card had no room for the page (a model can fill its memory): that is no fault of the work, so the page
+  # is opened again and drawn by the processor
+  if [ -n "$page" ] && [ -z "$LIBGL_ALWAYS_SOFTWARE" ] && grep -aqE 'WebGL creation failed|FEATURE_FAILURE_WEBGL|WebGL context was lost|CONTEXT_LOST_WEBGL' "$d/app.log"; then
+    kill $app 2>/dev/null; i=0; while kill -0 $app 2>/dev/null && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; kill -9 $app 2>/dev/null; wait $app 2>/dev/null
+    echo "the graphics card gave the page no WebGL: opened again, drawn by the processor"
+    begin LIBGL_ALWAYS_SOFTWARE=1 "$@"
+    sleep $((secs < 8 ? secs * 2 : secs))
+  fi
   code=; if kill -0 $app 2>/dev/null; then alive=yes; else alive=no; wait $app; code=" (exit code $?)"; fi
   shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null; }
   shoot

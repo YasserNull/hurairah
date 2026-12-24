@@ -293,6 +293,12 @@ mod tests {
         assert!(said.starts_with(&format!("error: the browser did not load {}/m.js: a page opened from disk may not load a module file", f)), "{}", t);
         assert!(said.contains(&format!("error: there is no file {}/gone.js\n", d.display())) && said.contains(&format!("error: {}/p.html, line 3: TypeError: a.b is not a function\n", f)), "{}", t);
         assert!(said.matches("warning: too many draws").count() == 1 && said.contains("console.log: \"made 3\"") && !said.contains("RSLoader") && !said.contains("resource:"), "{}", t);
+        // the graphics card gave the page no WebGL (a model fills its memory): opened again and drawn by the processor, and
+        // the report is of that picture (a real page that worked was reported as one that cannot start)
+        std::fs::write(d.join("bin/firefox"), "#!/bin/sh\n[ -n \"$LIBGL_ALWAYS_SOFTWARE\" ] && echo 'console.log: \"it runs\"' || echo 'JavaScript warning: http://x/a.js, line 2: Failed to create WebGL context: WebGL creation failed: '\nexec sleep 20\n").unwrap();
+        let o = sh(&format!("cd {0} && PATH={0}/bin:$PATH LOOK_AGAIN=1 sh {1}/include/look.sh a.png 1 p.html", d.display(), env!("CARGO_MANIFEST_DIR")));
+        let t = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(t.contains("opened again, drawn by the processor") && t.contains("console.log: \"it runs\"") && !t.contains("WebGL creation failed"), "{}", t);
         // a page is told from a program: no browser has to be named, and a wrong name is said
         let o = sh(&format!("cd {} && sh {}/include/look.sh a.png 1 nosuchprogram x", d.display(), env!("CARGO_MANIFEST_DIR")));
         assert!(String::from_utf8_lossy(&o.stdout).contains("there is no program nosuchprogram"), "{:?}", o);

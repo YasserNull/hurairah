@@ -129,6 +129,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   the picture shows (its main colours with the box each fills, and the picture as text) and what the page said: its
   errors, its console, and the scripts the browser refused to load. It needs
   `weston` with `weston-screenshooter`, or `xvfb-run` with ImageMagick's `import`; where neither is there it is not offered.
+  When the graphics card gives the page no WebGL (a model can fill its memory), the page is opened again and drawn by the
+  processor, and the report says so.
 - The result is opened after each step (needs what `look.sh` needs, and `/command auto` or a yes for the chat). The
   plan says how the user opens it (`open` in the to-do list: a page's file or address, or the program's command) and what
   must be seen after each step that changes it (`shows`); a plan that says neither for work with a page, or shows
