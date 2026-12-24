@@ -51,14 +51,19 @@ fn path() -> Option<String> {
 }
 
 // what the model is told of it ("" where it cannot run)
-pub fn note() -> String {
-    path().map(|p| note_for(&p)).unwrap_or_default()
+// where the model's own looks put their picture: not in the project (two were left there, and could be committed)
+pub fn picture() -> String {
+    crate::session::home().join("step.png").display().to_string()
 }
 
-pub fn note_for(path: &str) -> String {
+pub fn note() -> String {
+    path().map(|p| note_for(&p, &picture())).unwrap_or_default()
+}
+
+pub fn note_for(path: &str, picture: &str) -> String {
     format!(
-        "To see what a window or a page shows here, run `sh {0} OUT.png 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} OUT.png 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
-        path
+        "To see what a window or a page shows here, run `sh {0} '{1}' 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} '{1}' 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
+        path, picture
     )
 }
 
@@ -354,8 +359,8 @@ mod tests {
 
     #[test]
     fn the_note_names_the_script_and_no_topic() {
-        let n = note_for("/h/look.sh");
-        assert!(n.contains("sh /h/look.sh OUT.png 4 PAGE") && n.contains("sh /h/look.sh OUT.png 4 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
+        let n = note_for("/h/look.sh", "/h/step.png");
+        assert!(n.contains("sh /h/look.sh '/h/step.png' 4 PAGE") && n.contains("sh /h/look.sh '/h/step.png' 4 COMMAND") && n.contains("One colour means nothing was drawn"), "{}", n);
         assert!(note().is_empty() || can());
     }
 }

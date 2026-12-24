@@ -113,11 +113,6 @@ fn look_picture() -> String {
     crate::session::home().join("look.png").display().to_string()
 }
 
-// where a step puts the picture of its own looks: not in the project (one was left there, and could be committed)
-fn step_picture() -> String {
-    crate::session::home().join("step.png").display().to_string()
-}
-
 // how the user opens the result, from the to-do call
 fn open_said(call: &Call) -> Option<String> {
     call.json().and_then(|v| v.get("open").and_then(|o| o.as_str()).and_then(tools::look::target))
@@ -5258,7 +5253,7 @@ impl Repl {
         }
         let (i, total) = (self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0), self.todo.len());
         let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
-        let cmd = tools::look::command(&at, &step_picture()).unwrap_or_default();
+        let cmd = tools::look::command(&at, &tools::look::picture()).unwrap_or_default();
         let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         let dr = match seen {
@@ -5479,7 +5474,7 @@ impl Repl {
         let later = todo::later_files(&self.todo, &item.text);
         let later = if later.is_empty() || fix.is_some() { String::new() } else { format!("\nFiles that later steps create (leave them to those steps; read them only if they exist): {}.", later.join(", ")) };
         // how the result is opened, and what this step must show there
-        let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, &step_picture()).map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
+        let seen = self.look_at.as_ref().filter(|_| self.sw.command.on()).and_then(|t| tools::look::command(t, &tools::look::picture()).map(|c| todo::shows_note(t, &item.shows, &c))).unwrap_or_default();
         let seen = if self.still_blank && !seen.is_empty() { format!("{}\nNothing has been drawn there so far, though an earlier step was to show something: find out why first (log the values the picture depends on), its fault may be in that step's code.", seen) } else { seen };
         // (a source still being fetched is not waited for)
         let seen = seen + &self.libs.try_lock().map(|l| l.sources()).unwrap_or_default();
