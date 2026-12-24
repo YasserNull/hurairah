@@ -148,6 +148,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   only the plan is left to call (`· command not run · 14 looks for one plan is the most: asking for the plan`).
 - A step whose `shows` says that nothing is seen yet ("the page is still blank") is not sent back for an empty picture,
   nor for a missing file that a later step names. Its other errors count as always.
+  One that leaves its check to another step ("no separate check, verified in step 3") passes a picture that is still
+  blank too, as long as nothing was drawn before it.
 - A step that wrote its part and then only repeats a check script of its own (`node -e ...`, `python3 -c ...`), whether it
   fails or passes, is not called failed for that: the result is opened as the user does. When it shows something and reports no
   error the step is asked for what is missing, or to end; when it does not, the step goes on as before.

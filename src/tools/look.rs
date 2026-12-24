@@ -208,7 +208,20 @@ pub fn visible(shows: &str) -> bool {
         return false;
     }
     const NOT: &[&str] = &["error", "loads", "opens", "console", "one colo", "single colo", "solid colo", "blank", "empty", "nothing", "still draws", "still works", "unchanged", "no change", "same as before"];
-    shows.to_lowercase().split([',', ';', '.', ':']).any(|c| !c.trim().is_empty() && !NOT.iter().any(|n| c.contains(n)))
+    shows.to_lowercase().split([',', ';', '.', ':']).any(|c| !c.trim().is_empty() && !NOT.iter().any(|n| c.contains(n)) && !elsewhere(c))
+}
+
+// The plan leaves the check to another step ("no separate check", "verified by the render in unit 3"): these words say
+// nothing of a picture. A real run's two steps were sent back four times for the blank page before that step.
+fn elsewhere(clause: &str) -> bool {
+    let w: Vec<&str> = clause.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && !["is", "it", "this", "will", "be", "to", "only", "gets", "can"].contains(w)).collect();
+    let starts = |v: &[&str]| w.first().map(|f| v.contains(f)).unwrap_or(false);
+    let step = w.windows(2).any(|p| {
+        (["step", "steps", "unit", "units", "part", "parts", "item", "items"].contains(&p[0]) && p[1].chars().all(|c| c.is_ascii_digit())) || (["later", "next", "last", "final", "following"].contains(&p[0]) && ["step", "steps", "unit", "units", "part", "parts", "item", "items"].contains(&p[1]))
+    });
+    let at = |k: usize, v: &[&str]| w.get(k).map(|x| v.contains(x)).unwrap_or(false);
+    let no_check = at(0, &["no"]) && (at(1, &["check", "checks"]) || at(1, &["separate", "own", "extra"]) && at(2, &["check", "checks"]) || at(1, &["visible", "visual"]) && at(2, &["change", "changes", "output", "result", "effect"]));
+    no_check || at(0, &["nothing"]) && at(1, &["see", "visible"]) || starts(&["verified", "checked", "tested", "confirmed", "seen", "shown", "visible", "covered"]) && step
 }
 
 // The plan says that nothing is seen yet after this step ("the page is still blank, no loop yet"). An empty picture is
@@ -388,7 +401,9 @@ mod tests {
         assert_eq!(judge(&r(1, e), true, false, &["js/late.js".into()], &[]), Seen::Fine(false));
         assert_eq!(judge(&r(9, "error: f is not defined"), false, true, &[], &["error: f is not defined".into()]), Seen::Fine(true));
         assert_eq!(judge(&r(9, "error: http://x/a.js had not loaded when the picture was taken"), true, true, &[], &[]), Seen::Fine(true));
-        for (shows, v) in [("a red disc in the middle", true), ("page loads, no module/CORS error", false), ("the canvas fills the window with one colour", false), ("no error, a grid of lines", true), ("", false)] {
+        for (shows, v) in [("a red disc in the middle", true), ("page loads, no module/CORS error", false), ("the canvas fills the window with one colour", false), ("no error, a grid of lines", true), ("", false),
+            ("no separate check; verified by the render in unit 3", false), ("It is checked in the next step.", false), ("no visual change", false), ("nothing to see here", false),
+            ("a red disc, checked in step 3", true), ("the disc seen in step 1 turns blue", true), ("seen in step 2: a red disc", true), ("no gap in the visible ring", true), ("no visible seam in the disc", true)] {
             assert_eq!(visible(shows), v, "{}", shows);
         }
         // the step's own look counts when it opened the same thing, not a server's address of it

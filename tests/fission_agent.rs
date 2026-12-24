@@ -1292,6 +1292,26 @@ fn a_plan_that_leaves_module_files_in_a_page_opened_from_disk_is_sent_back() {
 }
 
 #[test]
+fn a_step_whose_check_the_plan_leaves_to_a_later_step_is_not_sent_back_for_a_blank_page() {
+    // a real plan said this of two steps, and the blank page before the third sent them back four times
+    let (port, _got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "page.html, unit 1", "shows": "no separate check; verified by the render in unit 2"}, {"text": "page.html, unit 2", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
+            3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "plain\n"}"#), done("tool_calls")]),
+            4 | 7 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'test {} -gt 0'"}}"#, n)), done("tool_calls")]),
+            6 => sse(&[call("w2", "command", r#"{"cmd": "sh -c 'echo drawn > page.html'"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    assert!(out.contains("step 1/2: opened page.html: no error, nothing drawn yet") && !out.contains("nothing is drawn"), "{}", out);
+    assert!(out.contains("Step 2/2 Completed") && out.contains("step 2/2: opened page.html: it shows something"), "{}", out);
+}
+
+#[test]
 fn the_planning_installs_nothing_and_knows_how_a_page_is_looked_at() {
     // a real planner downloaded two browsers to see a page that the look script shows without them
     let (port, got) = server(Box::new(|path, _body, n| {
