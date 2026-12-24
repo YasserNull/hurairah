@@ -453,7 +453,7 @@ fn a_turn_that_leaves_a_call_that_is_surely_wrong_is_sent_back_to_fix_it() {
         assert_eq!(out.matches("1 call against the library's own definition still in the files: asking for the fix").count(), 1, "{}", out);
         let got = got.lock().unwrap();
         let at = if steps { 6 } else { 4 };
-        assert!(got[at].contains("are wrong by the library's own definition") && got[at].contains("argument 1 is a PlainMaterial, which belongs at place 2 (`material`)") && got[at].contains("(in main.js)"), "{}", out);
+        assert!(got[at].contains("are wrong by the library's own definition") && got[at].contains("argument 1 is a PlainMaterial, which belongs at place 2 (`material`)") && got[at].contains("(in main.js)") && got[at].contains("every other call in that file that is wrong in the same way"), "{}", out);
         assert_eq!(got.len(), at + 2, "{}", out);
     }
 }

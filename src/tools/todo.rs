@@ -326,7 +326,7 @@ pub fn keep_context(old: &[Item], new: Vec<Item>) -> Vec<Item> {
 // calls the turn wrote, or left, that do not fit the library's own definition: it was told when it wrote them and went on
 // (a real run: nothing was drawn, with the right definition two answers above)
 pub fn miscall_prompt(list: &[String]) -> String {
-    format!("These calls stand in the files now and are wrong by the library's own definition:\n{}\nFix each of them with the edit tool, only the lines that need it, and look at the result again if it is something that opens. Then end.", list.join("\n"))
+    format!("These calls stand in the files now and are wrong by the library's own definition:\n{}\nFix each of them, and every other call in that file that is wrong in the same way, with the edit tool, only the lines that need it, and look at the result again if it is something that opens. Then end.", list.join("\n"))
 }
 
 // what the model is told about the steps guard() kept open
