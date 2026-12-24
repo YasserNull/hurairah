@@ -30,6 +30,9 @@ said() {
 }
 colours() { command -v convert >/dev/null && convert "$1" -format %k info: 2>/dev/null; }
 
+# (the word of the lines above, taken along with the address)
+[ "$1" = PAGE ] && [ $# -gt 1 ] && shift
+
 # a page by itself: the browser is found here
 page=; case $1 in *://*) page=$1 ;; *.html|*.htm|*.svg|*.xhtml) [ -f "$1" ] && page=file://$(realpath "$1") ;; esac
 if [ -n "$page" ]; then
