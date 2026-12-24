@@ -28,6 +28,7 @@ pub struct CallAt {
     pub name: String,
     pub args: Option<usize>, // None: a spread, or the call goes on past the text
     pub text: String,        // the call as written, cut
+    pub given: Vec<String>,  // of each argument that is made here with `new`: its class ("" for any other)
 }
 
 #[derive(Debug, Clone)]
@@ -199,13 +200,75 @@ pub fn calls(text: &str, fam: &str) -> Vec<CallAt> {
         let end = got.as_ref().map(|g| g.0 + 1).unwrap_or(c.len());
         let from = if on.is_empty() { s } else { c[..s].iter().rposition(|x| !(ident(*x) || matches!(x, '.' | ':' | '>' | '-'))).map(|p| p + 1).unwrap_or(0) };
         let said: String = shown[from.min(shown.len())..end.min(shown.len())].iter().collect();
+        let given: Vec<String> = got.as_ref().map(|g| g.1.iter().map(|a| class_of(a, &b)).collect()).unwrap_or_default();
         let args = got.map(|g| g.1).filter(|a| !a.iter().any(|x| x.starts_with("...") || x.starts_with('*'))).map(|a| a.len());
-        if v.iter().any(|x| x.name == name && x.args == args) {
+        if v.iter().any(|x| x.name == name && x.args == args && x.given == given) {
             continue;
         }
-        v.push(CallAt { on, name, args, text: cut(&said, 90) });
+        v.push(CallAt { on, name, args, text: cut(&said, 90), given });
     }
     v
+}
+
+// The class of an argument: `new LIB.Name(...)`, or a name that the text gives one (`x = new Name(`)
+fn class_of(arg: &str, text: &str) -> String {
+    let made = |t: &str| -> Option<String> {
+        let t = t.trim_start().strip_prefix("new ")?.trim_start();
+        let n: String = t.chars().take_while(|&c| ident(c) || c == '.').collect();
+        t[n.len()..].starts_with('(').then(|| n.rsplit('.').next().unwrap_or("").to_string())
+    };
+    let a = arg.trim();
+    if let Some(n) = made(a) {
+        return n;
+    }
+    if a.is_empty() || !a.chars().all(ident) {
+        return String::new();
+    }
+    // every place that gives it a value gives the same class, or it is not known
+    let mut v: Vec<String> = Vec::new();
+    for (i, _) in text.match_indices(a) {
+        let after = text[i + a.len()..].trim_start();
+        if text[..i].chars().next_back().map(|c| ident(c) || c == '.').unwrap_or(false) || !after.starts_with('=') || after.starts_with("==") || after.starts_with("=>") {
+            continue;
+        }
+        v.push(made(&after[1..]).unwrap_or_default());
+    }
+    v.sort();
+    v.dedup();
+    if v.len() == 1 { v.remove(0) } else { String::new() }
+}
+
+// the names of a definition's parameters, in order ("a = new B( 1, 2 ), c" gives a, c)
+fn names_of(params: &str) -> Vec<String> {
+    let (mut v, mut deep, mut now) = (Vec::new(), 0i32, String::new());
+    for c in params.chars() {
+        match c {
+            '(' | '[' | '{' => deep += 1,
+            ')' | ']' | '}' => deep -= 1,
+            ',' if deep == 0 => {
+                v.push(std::mem::take(&mut now));
+                continue;
+            }
+            _ => {}
+        }
+        now.push(c);
+    }
+    v.push(now);
+    v.iter().map(|p| p.trim().chars().take_while(|&c| ident(c)).collect::<String>().to_lowercase()).collect()
+}
+
+// An argument whose class says that it is another parameter's: `new Mesh(material, geometry)`. Its place, the class, and
+// the place and name of the parameter it belongs to (from 1).
+fn misplaced(given: &[String], params: &str) -> Option<(usize, String, usize, String)> {
+    let names = names_of(params);
+    given.iter().enumerate().find_map(|(i, g)| {
+        let low = g.to_lowercase();
+        if g.is_empty() || names.get(i).map(|n| n.is_empty() || low.ends_with(n.as_str())).unwrap_or(true) {
+            return None;
+        }
+        let j = names.iter().enumerate().position(|(j, n)| j != i && n.len() > 3 && low.ends_with(n.as_str()))?;
+        Some((i + 1, g.clone(), j + 1, names[j].clone()))
+    })
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -509,6 +572,7 @@ fn fetched(url: &str, cache: &Path, cancel: &AtomicBool) -> Option<PathBuf> {
 // ---- what goes back to the model ----
 
 pub const MOST: usize = 6;
+pub const WRONG: &str = "Called wrongly, by the library's own definition; fix it now, before anything else";
 
 // what a look-up found: the text for the model, the functions in it, and how many of the calls do not fit
 #[derive(Debug, Clone, PartialEq)]
@@ -516,6 +580,7 @@ pub struct Found {
     pub text: String,
     pub names: usize,
     pub wrong: usize,
+    pub sure: Vec<String>, // of those, a line for each that is wrong whatever object it is on (a constructor, arguments in each other's places)
 }
 
 // The libraries read so far (None: not there, or not readable), and what the turn was told already. A worker sees
@@ -550,6 +615,16 @@ impl Shelf {
         v.truncate(8);
         if v.is_empty() { String::new() } else { format!("\nReadable source of the libraries this project uses, here on the disk (grep it for a function's definition before you use it; do not download the library or search its minified file): {}.", v.join("; ")) }
     }
+
+    // The calls in a file, as it is now, that are surely wrong by the libraries read so far
+    pub fn wrong(&self, root: &Path, files: &[String], path: &str) -> Vec<String> {
+        let (fam, Ok(text)) = (family(path), std::fs::read_to_string(root.join(path))) else { return vec![] };
+        let list = named(root, files, fam);
+        let libs: Vec<&Lib> = list.iter().filter_map(|(_, p)| self.libs.get(p).and_then(|l| l.as_ref())).collect();
+        let own = own_names(root, files, fam);
+        note(&text, fam, &libs, &mut HashSet::new(), &|n| own.contains(n)).map(|f| f.sure).unwrap_or_default()
+    }
+
     // The text just written into `path`, looked up. `files`: the project's files (from its root); `web`: may an address
     // be fetched?
     pub fn look(&mut self, root: &Path, files: &[String], path: &str, text: &str, cache: &Path, web: bool, cancel: &AtomicBool) -> Option<Found> {
@@ -571,12 +646,7 @@ impl Shelf {
             return None;
         }
         // the names the project defines itself are not a library's
-        let mut own: HashSet<String> = HashSet::new();
-        for f in files.iter().filter(|f| family(f) == fam).take(300) {
-            if let Some(t) = std::fs::read_to_string(root.join(f)).ok().filter(|t| t.len() < 300_000 && !minified(t)) {
-                own.extend(defs(&t, fam).into_keys());
-            }
-        }
+        let own = own_names(root, files, fam);
         let found = note(text, fam, &libs, &mut self.told, &|n| own.contains(n));
         if closed.is_empty() {
             return found;
@@ -584,15 +654,25 @@ impl Shelf {
         let more = format!("The source of {} could not be read here: search its documentation for each of its functions you use, before you go on.", closed.join(", "));
         Some(match found {
             Some(f) => Found { text: format!("{}\n{}", f.text, more), ..f },
-            None => Found { text: more, names: 0, wrong: 0 },
+            None => Found { text: more, names: 0, wrong: 0, sure: vec![] },
         })
     }
+}
+
+fn own_names(root: &Path, files: &[String], fam: &str) -> HashSet<String> {
+    let mut own: HashSet<String> = HashSet::new();
+    for f in files.iter().filter(|f| family(f) == fam).take(300) {
+        if let Some(t) = std::fs::read_to_string(root.join(f)).ok().filter(|t| t.len() < 300_000 && !minified(t)) {
+            own.extend(defs(&t, fam).into_keys());
+        }
+    }
+    own
 }
 
 // The definitions of the calls in `text`, from the libraries read: first those called with more arguments than any
 // definition takes. `told`: the names said in this request already; `own`: names the project defines itself.
 pub fn note(text: &str, fam: &str, libs: &[&Lib], told: &mut HashSet<String>, own: &dyn Fn(&str) -> bool) -> Option<Found> {
-    let (mut wrong, mut plain): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let (mut wrong, mut plain, mut sure): (Vec<String>, Vec<String>, Vec<String>) = (Vec::new(), Vec::new(), Vec::new());
     let mut from: Vec<&Lib> = Vec::new();
     for c in calls(text, fam) {
         // a plain call in this family is the page's own or the language's; a library's is on something or new
@@ -607,10 +687,13 @@ pub fn note(text: &str, fam: &str, libs: &[&Lib], told: &mut HashSet<String>, ow
         let sig = |d: &Def| format!("{}{}({}){}", if d.class.is_empty() { String::new() } else if d.class == "new" { "new ".into() } else { format!("{}.", d.class) }, c.name, d.params, if d.gives.is_empty() { String::new() } else { format!(" {{ {} }}", d.gives) });
         let most = if ds.iter().all(|d| d.most.is_some()) { ds.iter().filter_map(|d| d.most).max() } else { None };
         let over = matches!((c.args, most), (Some(a), Some(m)) if a > m);
-        if !over && (lib.std || told.contains(&c.name) || ds.len() > 3) {
+        // an argument in the place of another one, by every definition there is
+        let swapped = ds.iter().map(|d| misplaced(&c.given, &d.params)).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().next());
+        let bad = over || swapped.is_some();
+        if !bad && (lib.std || told.contains(&c.name) || ds.len() > 3) {
             continue;
         }
-        if over && !told.insert(format!("{}!", c.text)) {
+        if bad && !told.insert(format!("{}!", c.text)) {
             continue;
         }
         told.insert(c.name.clone());
@@ -623,18 +706,25 @@ pub fn note(text: &str, fam: &str, libs: &[&Lib], told: &mut HashSet<String>, ow
             // what the same classes have under a longer name is often what was meant
             let near: Vec<String> = lib.defs.iter().filter(|(n, _)| *n != &c.name && n.starts_with(c.name.as_str()) && n.len() > c.name.len()).flat_map(|(n, v)| v.iter().filter(|d| ds.iter().any(|x| x.class == d.class) && d.most == c.args).map(move |d| format!("{}.{}({})", d.class, n, d.params))).collect();
             let near: Vec<String> = { let mut n = near; n.sort(); n.dedup(); n.truncate(3); n };
-            wrong.push(format!("- `{}` gives {} arguments, and it takes {} there: {}{}", c.text, c.args.unwrap_or(0), most.unwrap_or(0), shown.join("; "), if near.is_empty() { String::new() } else { format!(". There is also {}", near.join("; ")) }));
+            let line = format!("- `{}` gives {} arguments, and it takes {} there: {}{}", c.text, c.args.unwrap_or(0), most.unwrap_or(0), shown.join("; "), if near.is_empty() { String::new() } else { format!(". There is also {}", near.join("; ")) });
+            if c.on == "new" { &mut sure } else { &mut wrong }.push(line);
+        } else if let Some((i, class, j, name)) = swapped {
+            sure.push(format!("- `{}` has its arguments in the wrong places: argument {} is a {}, which belongs at place {} (`{}`): {}", c.text, i, class, j, name, shown.join("; ")));
         } else {
             plain.push(format!("- {}", shown.join("; ")));
         }
     }
-    wrong.truncate(MOST);
-    plain.truncate(MOST.saturating_sub(wrong.len()));
-    if wrong.is_empty() && plain.is_empty() {
+    sure.truncate(MOST);
+    wrong.truncate(MOST.saturating_sub(sure.len()));
+    plain.truncate(MOST.saturating_sub(sure.len() + wrong.len()));
+    if sure.is_empty() && wrong.is_empty() && plain.is_empty() {
         return None;
     }
     let names: Vec<String> = from.iter().map(|l| format!("{} ({})", l.name, l.file.display())).collect();
     let mut s = format!("hurairah looked up what you just called in the library's own source, {}:", names.join(", "));
+    if !sure.is_empty() {
+        s.push_str(&format!("\n{}:\n{}", WRONG, sure.join("\n")));
+    }
     if !wrong.is_empty() {
         s.push_str(&format!("\nCalled wrongly, unless it is another object's; fix it before you go on:\n{}", wrong.join("\n")));
     }
@@ -642,7 +732,7 @@ pub fn note(text: &str, fam: &str, libs: &[&Lib], told: &mut HashSet<String>, ow
         s.push_str(&format!("\nHow these are defined; compare with your calls:\n{}", plain.join("\n")));
     }
     s.push_str("\nFor any other name, grep that source before you use it.");
-    Some(Found { text: s, names: wrong.len() + plain.len(), wrong: wrong.len() })
+    Some(Found { text: s, names: sure.len() + wrong.len() + plain.len(), wrong: sure.len() + wrong.len(), sure })
 }
 
 #[cfg(test)]
@@ -682,13 +772,31 @@ mod tests {
         let l = [&l];
         let mut told = HashSet::new();
         let f = note("right.cross(fwd, up).normalize();\nv.lerp(a, b, 0.5);", "js", &l, &mut told, &|_| false).unwrap();
-        assert_eq!((f.names, f.wrong), (2, 1));
+        // (a method: another object of the page's own can have one of the same name, so it is not sure)
+        assert_eq!((f.names, f.wrong, f.sure.len()), (2, 1, 0));
         let n = f.text;
         assert!(n.contains("- `right.cross(fwd, up)` gives 2 arguments, and it takes 1 there: Vec.cross(v) { return this.crossOf( this, v ) }. There is also Vec.crossOf(a, b)"), "{}", n);
         assert!(n.contains("- lerp(a, b, t)") && n.contains("/l/lib.js"), "{}", n);
         // said once; the project's own functions and names no library has are left alone
         assert_eq!(note("right.cross(fwd, up); v.lerp(1, 2, 3)", "js", &l, &mut told, &|_| false), None);
         assert_eq!(note("a.cross(b, c); z.nowhere(1)", "js", &l, &mut HashSet::new(), &|n| n == "cross"), None);
+    }
+
+    #[test]
+    fn arguments_in_each_others_places_are_called_wrong() {
+        let l = lib("class Mesh {\n\tconstructor( geometry = new Geometry( 1, 2 ), material = new Material() ) {\n\t}\n}\nclass BoxGeometry {\n\tconstructor( width = 1, height = 1 ) {\n\t}\n}\n", "js");
+        let l = [&l];
+        let get = |t: &str| note(t, "js", &l, &mut HashSet::new(), &|_| false).map(|f| f.sure).unwrap_or_default();
+        // a real program's own words: it drew nothing, with this definition shown to the model just after it wrote them
+        let v = get("const body = new L.Mesh(\n  snap(new L.LambertMaterial({ color: 1 })),\n  new L.BoxGeometry(2.0, 0.8));");
+        assert_eq!(v.len(), 1, "{:?}", v);
+        assert!(v[0].contains("argument 2 is a BoxGeometry, which belongs at place 1 (`geometry`): new Mesh(geometry = new Geometry( 1, 2 ), material = new Material())"), "{}", v[0]);
+        assert_eq!(get("const m = new L.LambertMaterial();\nconst g = new L.BoxGeometry(1, 1);\nconst a = new L.Mesh(m, g);").len(), 1);
+        for t in ["new L.Mesh(new L.BoxGeometry(1, 1), new L.LambertMaterial())", "new L.Mesh(g, m)", "new L.Mesh(shape, new L.LambertMaterial())", "let m = new L.LambertMaterial();\nm = other();\nnew L.Mesh(m, g)", "new L.Mesh(new L.Shape(), new L.Paint())"] {
+            assert!(get(t).is_empty(), "{}: {:?}", t, get(t));
+        }
+        // the right one first does not hide the wrong one
+        assert_eq!(get("new L.Mesh(new L.BoxGeometry(1, 1), new L.LambertMaterial());\nnew L.Mesh(new L.LambertMaterial(), new L.BoxGeometry(1, 1));").len(), 1);
     }
 
     #[test]

@@ -105,6 +105,10 @@ struct Drive {
     check: Option<crate::fission::Check>, // the last command its turns ran (not a background job), and how it ended
 }
 
+fn miscall_line(wrong: &[String]) -> String {
+    format!("{} against the library's own definition still in the files: asking for the fix", if wrong.len() == 1 { "1 call".to_string() } else { format!("{} calls", wrong.len()) })
+}
+
 // the look at the result after a step's turn runs as a tool does, under this name
 const LOOK_STEP: &str = "look at the result";
 const STOPPED_LOOK: &str = "stopped by the user";
@@ -1106,6 +1110,8 @@ pub struct Repl {
     at_start: Vec<(String, String)>, // the project's files (path, hash) when this request started: what it changed
     touched: std::collections::HashMap<PathBuf, (usize, usize)>, // /edit-only: per file, its lines when this step first edited it and the lines its edits replaced or took out
     libs: Arc<Mutex<tools::libs::Shelf>>, // the libraries' sources read for what is written (tools::libs)
+    miscalled: std::collections::BTreeSet<PathBuf>, // the files whose new text held calls that are surely wrong (tools::libs)
+    miscalls_told: std::collections::HashSet<String>, // those a turn was sent back for, in this request
     written: std::collections::HashSet<PathBuf>, // the files this request started with the write tool (append may add to them)
     jobs: Arc<Mutex<tools::jobs::Jobs>>, // commands run with background (servers): stopped when the answer ends
     sum: Summary,             // this request's numbers, for the line at its end
@@ -1721,6 +1727,8 @@ impl Repl {
             at_start: vec![],
             written: Default::default(),
             touched: Default::default(),
+            miscalled: Default::default(),
+            miscalls_told: Default::default(),
             libs: Default::default(),
             jobs: Arc::new(Mutex::new(tools::jobs::Jobs::default())),
             sum: Summary::default(),
@@ -2801,6 +2809,8 @@ impl Repl {
         self.at_start = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
         self.written.clear();
         self.touched.clear();
+        self.miscalled.clear();
+        self.miscalls_told.clear();
         self.libs.lock().unwrap_or_else(|e| e.into_inner()).told.clear();
         self.fix_known.clear();
         self.fix_planning = None;
@@ -5086,6 +5096,14 @@ impl Repl {
                 self.drive = Some(Drive { n: n + 1, unended: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
+            // calls it was told are wrong still stand in its files: it fixes them before its work is opened
+            let wrong = if n < todo::MAX_STEPS { self.miscalls() } else { vec![] };
+            if !wrong.is_empty() {
+                let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
+                out(&format!("{}· step {}/{}: {}{}\n", dim, i + 1, self.todo.len(), miscall_line(&wrong), r));
+                self.drive = Some(Drive { n: n + 1, looked: false, ..dr });
+                return Some(self.submit_now(&todo::miscall_prompt(&wrong), tx));
+            }
             // the result is opened as the user does, before anything else is said of the step: not left to the model,
             // which looked in another way (through a server of its own) or not at all
             if !dr.looked {
@@ -5357,6 +5375,9 @@ impl Repl {
         // the planning answer is over and no step came of it (the list was only marked done): the turns
         // after it, the testing turns first of all, are no planning and keep their tools
         self.plan_only = false;
+        if let Some(s) = self.miscall_turn(tx) {
+            return s;
+        }
         // /code-reviewer with no step driving the work: the answer's changes are reviewed
         if self.drive.is_none() {
             if let Some(s) = self.review_part(tx) {
@@ -5377,6 +5398,29 @@ impl Repl {
             return s;
         }
         Step::Idle
+    }
+
+    // The calls that are surely wrong in the files as they are now, each said once in a request. Only files whose new text
+    // held one are read again.
+    fn miscalls(&mut self) -> Vec<String> {
+        let Some(root) = self.project_root().filter(|_| !self.miscalled.is_empty()) else { return vec![] };
+        let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();
+        let at: Vec<String> = self.miscalled.iter().filter_map(|p| p.strip_prefix(&root).ok()).map(|p| p.to_string_lossy().to_string()).collect();
+        files.extend(at.iter().filter(|p| !self.index.iter().any(|f| &f.path == *p)).cloned());
+        let shelf = self.libs.clone();
+        let shelf = shelf.lock().unwrap_or_else(|e| e.into_inner());
+        let all: Vec<String> = at.iter().flat_map(|p| shelf.wrong(&root, &files, p).into_iter().map(move |l| format!("{} (in {})", l, p))).collect();
+        all.into_iter().filter(|l| self.miscalls_told.insert(l.clone())).collect()
+    }
+
+    // the same for an answer with no step driving it
+    fn miscall_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        let wrong = if self.drive.is_none() { self.miscalls() } else { vec![] };
+        if wrong.is_empty() {
+            return None;
+        }
+        out(&format!("{}· {}{}\n", self.c(DIM), miscall_line(&wrong), self.c(RESET)));
+        Some(self.submit_now(&todo::miscall_prompt(&wrong), tx))
     }
 
     // the step's own look counts when it opened the result as the user does (not a server's address of the same page) and
@@ -6964,6 +7008,10 @@ impl Repl {
             return self.looked(text, tx);
         }
         self.tool_line(line);
+        if matches!(call.name.as_str(), "write" | "edit") && text.contains(tools::libs::WRONG) {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            self.miscalled.extend(call.arg("path").and_then(|p| tools::edit::resolve(&cwd, p.trim()).ok()));
+        }
         // a step's last command and how it ended: /fission's report says it from this, not from the model
         if call.name == "command" && !call.json().and_then(|v| v.get("background").cloned()).map(|b| matches!(b, Json::Bool(true)) || b.as_str() == Some("true")).unwrap_or(false) {
             // only a command that runs or builds the code is a check: a worker's step was reported done on its

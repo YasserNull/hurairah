@@ -334,6 +334,8 @@ then the call is drawn the same way.
   project names itself (script addresses in its files, fetched once into `~/.hurairah/libs` with `/search` on;
   `node_modules`; python modules; crates; system headers), and the definitions go back with the result. A call with more
   arguments than the function takes is said first, with what was probably meant.
+  What is wrong whatever object it is on (a constructor with too many arguments, or with two in each other's places:
+  `new Mesh(material, geometry)`) has to be fixed: a turn that leaves it in a file is sent back for it, once for each call.
   Each step is told where these sources are on the disk, so it does not search a minified copy.
 - `edit` (with `/command` on): changes part of a file that exists. Either `old` and `new` (the old text must be in
   the file exactly once; 0 or several matches is an error that says how many and at which lines) or `start`,

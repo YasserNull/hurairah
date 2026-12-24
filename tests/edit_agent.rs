@@ -425,3 +425,35 @@ fn the_calls_just_written_are_looked_up_in_the_librarys_own_source() {
     let got = got.lock().unwrap();
     assert!(got[2].contains("`r.cross(a, b)` gives 2 arguments, and it takes 1 there: V.cross(v)") && got[2].contains("There is also V.crossOf(a, b)"), "{}", &got[2][got[2].len().saturating_sub(900)..]);
 }
+
+#[test]
+fn a_turn_that_leaves_a_call_that_is_surely_wrong_is_sent_back_to_fix_it() {
+    // a real run gave a constructor its two arguments in each other's places, was shown the right definition with the
+    // write's own result, and went on: nothing was ever drawn
+    for steps in [false, true] {
+        let (port, got) = server(Box::new(move |path, _body, n| {
+            if let Some(r) = base(path) {
+                return r;
+            }
+            // with a plan there are two answers before the write
+            let n = if steps { n } else { n + 2 };
+            match n {
+                1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "main.js"}]}"#), done("tool_calls")]),
+                2 => sse(&[content("Planned."), done("stop")]),
+                3 => sse(&[call("c1", "command", r#"{"cmd": "mkdir -p node_modules/lib && printf 'export class Mesh {\n\tconstructor( geometry = 1, material = 2 ) {\n\t}\n}\n' > node_modules/lib/index.js; echo '{}' > node_modules/lib/package.json"}"#), done("tool_calls")]),
+                4 => sse(&[call("w1", "write", r#"{"path": "main.js", "content": "import { Mesh } from 'lib';\nconst m = new Mesh(new PlainMaterial(), new BoxGeometry());\n"}"#), done("tool_calls")]),
+                5 => sse(&[call("c2", "command", r#"{"cmd": "sh -c 'test -f main.js'"}"#), done("tool_calls")]),
+                6 => sse(&[content("Written and checked."), done("stop")]),
+                7 => sse(&[call("e1", "edit", r#"{"path": "main.js", "old": "new PlainMaterial(), new BoxGeometry()", "new": "new BoxGeometry(), new PlainMaterial()"}"#), done("tool_calls")]),
+                n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+            }
+        }));
+        let (out, files) = run(port, &format!("/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission off\n/steps {}\nmake it\n", if steps { "on" } else { "off" }), &["main.js"]);
+        assert!(files[0].contains("new Mesh(new BoxGeometry(), new PlainMaterial())"), "{}", out);
+        assert_eq!(out.matches("1 call against the library's own definition still in the files: asking for the fix").count(), 1, "{}", out);
+        let got = got.lock().unwrap();
+        let at = if steps { 6 } else { 4 };
+        assert!(got[at].contains("are wrong by the library's own definition") && got[at].contains("argument 1 is a PlainMaterial, which belongs at place 2 (`material`)") && got[at].contains("(in main.js)"), "{}", out);
+        assert_eq!(got.len(), at + 2, "{}", out);
+    }
+}
