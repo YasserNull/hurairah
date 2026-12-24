@@ -111,14 +111,29 @@ pub fn from_disk(request: &str) -> Option<(String, bool)> {
     Some((page.to_string(), sure))
 }
 
-// Does this page load module files (a script with type="module" and src, an import map)? From disk a browser refuses them.
+// Does this page load module files of its own from the disk (a script with type="module" and a local src, an import map
+// or an import that names a local file)? A browser refuses those in a page opened from disk. One that comes from the web
+// it loads there too: a real page with an import map to an https address works, and its plans were sent back for it.
 pub fn loads_modules(html: &str) -> bool {
     let low = html.to_lowercase();
     // (what a comment says is no tag)
     let bare: String = low.split("<!--").enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once("-->").map(|x| x.1).unwrap_or("") }).collect();
-    bare.split("<script").skip(1).filter_map(|t| t.split('>').next()).any(|t| {
-        let t: String = t.chars().filter(|c| !matches!(c, '"' | '\'' | ' ' | '\n' | '\t')).collect();
-        t.contains("type=importmap") || t.contains("type=module") && t.contains("src=")
+    let web = |a: &str| ["http://", "https://", "data:", "blob:"].iter().any(|p| a.starts_with(p));
+    bare.split("<script").skip(1).filter_map(|t| t.split_once('>')).any(|(tag, rest)| {
+        let tag: String = tag.chars().filter(|c| !matches!(c, '"' | '\'' | ' ' | '\n' | '\t')).collect();
+        let body = rest.split("</script").next().unwrap_or("");
+        if tag.contains("type=importmap") {
+            // the strings that are values, not names (a name has a colon after it)
+            let parts: Vec<&str> = body.split('"').collect();
+            return (1..parts.len()).step_by(2).any(|k| !parts.get(k + 1).unwrap_or(&"").trim_start().starts_with(':') && !web(parts[k]));
+        }
+        if !tag.contains("type=module") {
+            return false;
+        }
+        match tag.split_once("src=") {
+            Some((_, src)) => !web(src),
+            None => body.split(['"', '\'']).skip(1).step_by(2).any(|a| (a.starts_with("./") || a.starts_with("../") || a.starts_with('/')) && a.contains("js")),
+        }
     })
 }
 
@@ -317,7 +332,11 @@ mod tests {
         for (said, t) in [("index.html", "index.html"), ("open `web/index.html` in the browser", "web/index.html"), ("firefox index.html", "index.html"), ("Double-click index.html (a file:// URL), no server", "index.html"), ("http://localhost:3000/", "http://localhost:3000/"), ("sh run.sh --fast", "sh run.sh --fast"), ("python3 -m http.server, then http://localhost:8000/index.html", "http://localhost:8000/index.html"), (" ", "")] {
             assert_eq!(target(said).unwrap_or_default(), t, "{}", said);
         }
-        assert!(loads_modules("<script\n type='module' src=\"a.js\"></script>") && loads_modules("<script type=\"importmap\">{}</script>"));
+        assert!(loads_modules("<script\n type='module' src=\"a.js\"></script>") && loads_modules("<script type=\"module\" src=\"js/main.js\"></script>"));
+        // an import map to the web, with plain scripts, works from disk; one to a local file does not
+        let map = |to: &str| format!("<script type=\"importmap\">\n {{ \"imports\": {{ \"lib\": \"{}\" }} }}\n</script><script src=\"js/main.js\"></script>", to);
+        assert!(!loads_modules(&map("https://cdn.example/lib.module.js")) && loads_modules(&map("./lib.module.js")));
+        assert!(!loads_modules("<script type=module src=https://cdn.example/a.js></script>") && loads_modules("<script type=module>import { a } from './a.js'</script>"));
         assert!(!loads_modules("<!-- <script type=module src=a.js></script> --><script src=\"a.js\"></script><script type=\"module\">let a = 1</script>"));
         let disk = |r: &str| from_disk(r);
         assert_eq!(disk("The page web/index.html is opened straight from disk (double click)."), Some(("web/index.html".into(), true)));

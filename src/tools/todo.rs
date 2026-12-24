@@ -277,7 +277,7 @@ pub fn module_note(items: &[Item], page: &str) -> Option<String> {
         let t = format!("{} {}", i.text, i.context).to_lowercase();
         ["module", "importmap", "import map", "plain script", "classic script"].iter().any(|w| t.contains(w))
     });
-    (!known).then(|| format!("not saved: the user opens {} from disk, and it loads its scripts as modules now (type=\"module\" with src, or an import map). A browser refuses those from disk, so nothing of this plan would run. Make the first step change that: plain script tags in the order they depend on each other, a build of each library that sets a global, and no import or export in the project's own files (say so in the context of every step that writes or changes one).", page))
+    (!known).then(|| format!("not saved: the user opens {} from disk, and it loads files of the project as modules now (type=\"module\" with a local src, or an import of a local file). A browser refuses those from disk, so nothing of this plan would run. Make the first step change that: plain script tags in the order they depend on each other, and no import or export in the project's own files; a library may still come from the web, with import() of its https address or as a build that sets a global (say so in the context of every step that writes or changes one).", page))
 }
 
 // the planning turn does not install anything
