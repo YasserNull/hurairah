@@ -5779,6 +5779,9 @@ impl Repl {
         self.run_check = Some(false);
         self.testing = true;
         self.result = None;
+        // the check that a step ran last is what a test runs first: here it is no repeat (it was refused as one, and the
+        // work was then said to be never run)
+        self.repeats.clear();
         self.test_steps = self.sum.steps;
         // the steps passed over: the answer at the end of the request says them too
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
