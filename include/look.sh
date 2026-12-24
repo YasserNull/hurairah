@@ -127,7 +127,12 @@ if command -v convert >/dev/null; then
   echo "average colours, 8 across and 5 down:"
   convert "$out" -resize '8x5!' -depth 8 txt:- | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p' | paste -d' ' - - - - - - - -
   if [ "$c" -gt 1 ]; then
-    convert "$out" -alpha off -depth 8 -format %c histogram:info: | sed -n 's/^ *\([0-9]*\):.*\(#[0-9A-Fa-f]\{6\}\).*/\1 \2/p' | sort -rn | head -7 > "$d/top"
+    convert "$out" -alpha off -depth 8 -format %c histogram:info: | sed -n 's/^ *\([0-9]*\):.*\(#[0-9A-Fa-f]\{6\}\).*/\1 \2/p' | sort -rn |
+      awk 'function v(h, i) { return (index("0123456789ABCDEF", substr(h, i, 1)) - 1) * 16 + index("0123456789ABCDEF", substr(h, i + 1, 1)) - 1 }
+        # shades of a colour that is there already are left out, but for a large part of the picture: they took every line, and a
+        # small thing of its own colour none
+        { r = v($2, 2); g = v($2, 4); b = v($2, 6); for (k = 1; k <= n; k++) { x = r - R[k]; y = g - G[k]; z = b - B[k]; if ($1 < 50000 && x * x + y * y + z * z < 2500) next }
+          R[++n] = r; G[n] = g; B[n] = b; print; if (n == 9) exit }' > "$d/top"
     read -r _ back < "$d/top"
     echo "background $back; the other main colours, and the box from the first to the last pixel of each:"
     sed 1d "$d/top" | while read -r n col; do
