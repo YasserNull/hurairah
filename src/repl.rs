@@ -89,8 +89,8 @@ struct Drive {
     cut: bool,    // its last turn ended before the step was done (the call limit, repeats)
     resumed: bool, // it was given one more turn to finish after such an end
     looped: bool, // that end was a repeat, not the call limit
-    own_script: bool, // the result is being opened, or was, because a check script of the step's own kept failing
-    script_over: bool, // that look was right: the script's failure does not count unless a file changes after it
+    own_script: bool, // the result is being opened, or was, because the step kept running a check script of its own
+    script_over: bool, // that look was right: it is the step's check, unless a file changes after it
     told: bool,   // it was told once that its check passed, so it ends (todo::finish_prompt)
     changed: bool, // a file was written or edited after its last check
     wrote: bool,  // a file was written or edited in this step's turns
@@ -5027,11 +5027,15 @@ impl Repl {
                     self.drive = Some(Drive { n: n + 1, cut: false, looped: false, told: true, resumed: true, ..dr });
                     return Some(self.submit_now(&prompt, tx));
                 }
-                // it wrote its part and only repeats a check script of its own that fails: whether the part works is
-                // seen by opening the result, once, and not by that script
-                let script = dr.check.as_ref().filter(|c| dr.looped && dr.wrote && !c.passed() && tools::command::inline_script(&c.cmd)).map(|c| c.tail.clone());
-                if script.is_some() && !dr.own_script && self.look_at.is_some() {
-                    out(&format!("{}· step {}/{}: it repeats a check script of its own that fails: opening the result instead{}\n", dim, i + 1, total, r));
+                // it wrote its part (or looked at the result, in a step that only checks) and now only repeats a check
+                // script of its own: whether the part works is seen by opening the result, once, and not by that script,
+                // which may fail for a mistake of its own, or pass and be run for ever (a real run's two failed steps)
+                let own = dr.check.as_ref().filter(|c| dr.looped && tools::command::inline_script(&c.cmd));
+                let fails = own.map(|c| !c.passed()).unwrap_or(false);
+                let opens = own.is_some() && (dr.wrote || dr.looked && !fails) && !dr.own_script && self.look_at.is_some();
+                let script = own.filter(|_| fails && dr.wrote).map(|c| c.tail.clone());
+                if opens {
+                    out(&format!("{}· step {}/{}: it repeats a check script of its own{}: opening the result instead{}\n", dim, i + 1, total, if fails { " that fails" } else { "" }, r));
                     match self.look_step(Drive { own_script: true, ..dr }, tx) {
                         Ok(s) => return Some(s),
                         Err(back) => dr = *back,
@@ -5268,14 +5272,14 @@ impl Repl {
         let cmd = tools::look::command(&at, &tools::look::picture()).unwrap_or_default();
         let seen = tools::look::judge(report, tools::look::visible(&shows), self.drew, &todo::later_files(&self.todo, &dr.text), &self.look_known);
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
-        // opened because its own check script kept failing: only a picture with something in it speaks for the step
+        // opened because it kept running a check script of its own: only a picture with something in it speaks for the step
         if dr.cut {
             if let Seen::Fine(true) = seen {
                 self.drew = true;
                 self.still_blank = false;
                 say(self, false, "it shows something and reports no error");
-                let tail = dr.check.as_ref().map(|c| cut(&c.tail, 600)).unwrap_or_default();
-                let prompt = todo::script_prompt(i, total, &dr.text, &at, &shows, &tail, report);
+                let fault = dr.check.as_ref().filter(|c| !c.passed()).map(|c| cut(&c.tail, 600));
+                let prompt = todo::script_prompt(i, total, &dr.text, &at, &shows, fault.as_deref(), report);
                 let check = crate::fission::Check { cmd: format!("open {} as the user does", at), code: Some(0), tail: String::new() };
                 self.drive = Some(Drive { n: dr.n + 1, check: Some(check), firm: false, script_over: true, changed: false, looked: true, compared: true, cut: false, looped: false, resumed: true, repeated: None, ..dr });
                 return self.submit_now(&prompt, tx);

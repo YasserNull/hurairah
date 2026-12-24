@@ -1334,13 +1334,15 @@ fn the_planning_looks_around_only_so_much_and_then_plans() {
     assert!(got[16].contains("Call the to-do tool now with the steps") && out.contains("· step 1/1: the one part"), "{}", out);
 }
 
-// a step that writes `page`, runs a check script with a mistake of its own and repeats it until its turn is ended
-fn wrong_script(page: &'static str, again: bool) -> (String, Vec<String>) {
+const FAILS: &str = "raise SystemExit('no such name')";
+
+// a step that writes `page`, runs a check script of its own and repeats it until its turn is ended
+fn own_script(page: &'static str, script: &'static str, again: bool) -> (String, Vec<String>) {
     let (port, got) = server(Box::new(move |path, _body, n| {
         if let Some(r) = base(path) {
             return r;
         }
-        let script = |n: usize| sse(&[call(&format!("c{}", n), "command", r#"{"cmd": "python3 -c \"raise SystemExit('no such name')\""}"#), done("tool_calls")]);
+        let script = |n: usize| sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "python3 -c \"\n{}\n\""}}"#, script)), done("tool_calls")]);
         match n {
             1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the page", "shows": "a red disc"}], "open": "page.html"}"#), done("tool_calls")]),
             3 => sse(&[call("w1", "write", &format!(r#"{{"path": "page.html", "content": "{}\n"}}"#, page)), done("tool_calls")]),
@@ -1358,17 +1360,27 @@ fn wrong_script(page: &'static str, again: bool) -> (String, Vec<String>) {
 fn a_check_script_with_a_mistake_of_its_own_does_not_fail_the_step() {
     // a real worker wrote its part, ran a script that failed for its own mistake three times over, and the part was
     // reported failed and done again
-    let (out, got) = wrong_script("drawn", false);
+    let (out, got) = own_script("drawn", FAILS, false);
     assert!(out.contains("it repeats a check script of its own that fails: opening the result instead") && out.contains("Step 1/1 Completed"), "{}", out);
     assert!(got[7].contains("the check script written into your command failed again and again") && got[7].contains("no such name"), "{}", out);
     // once more the same: the result was right and no file changed since, so it ends there
-    let (out, _) = wrong_script("drawn", true);
+    let (out, _) = own_script("drawn", FAILS, true);
     assert!(out.contains("its check passed and it repeats itself: asking it to end") && out.contains("Step 1/1 Completed"), "{}", out);
 }
 
 #[test]
 fn a_check_script_that_fails_counts_when_the_result_shows_nothing() {
-    let (out, got) = wrong_script("waits", true);
+    let (out, got) = own_script("waits", FAILS, true);
     assert!(out.contains("opening the result instead") && !out.contains("Step 1/1 Completed"), "{}", out);
     assert!(!got[7].contains("it shows something and reports no error"), "{}", out);
+}
+
+#[test]
+fn a_check_script_that_passes_and_is_run_for_ever_does_not_fail_the_step() {
+    // two steps of a real run failed so: the part was written, the script passed, and it was run until the turns were cut
+    for again in [false, true] {
+        let (out, got) = own_script("drawn", "print('fine')", again);
+        assert!(out.contains("it repeats a check script of its own: opening the result instead") && out.contains("Step 1/1 Completed"), "{}", out);
+        assert!(got[7].contains("passed, and you ran it again and again") && !got[7].contains("tells of a real fault"), "{}", out);
+    }
 }

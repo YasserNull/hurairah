@@ -463,11 +463,16 @@ pub fn script_note(tail: &str) -> String {
 }
 
 // The result was opened by the application after such a check, and it works: the step ends unless a part is missing.
-pub fn script_prompt(i: usize, total: usize, text: &str, open: &str, shows: &str, tail: &str, report: &str) -> String {
+// fault: the end of what the script printed, when it failed.
+pub fn script_prompt(i: usize, total: usize, text: &str, open: &str, shows: &str, fault: Option<&str>, report: &str) -> String {
     let must = if shows.is_empty() { String::new() } else { format!("\nWhat must be seen now: {}", shows) };
+    let (how, its) = match fault {
+        Some(t) => (format!("failed again and again:\n{}\n", t), "its error tells of a real fault in the work, or "),
+        None => ("passed, and you ran it again and again.\n".to_string(), ""),
+    };
     format!(
-        "Step {} of {} ({}): the check script written into your command failed again and again:\n{}\n\nThe application opened {} as the user does, and it shows something and reports no error.{}\n\nThe report:\n{}\n\nDo not run that script again. If its error tells of a real fault in the work, or a part of this step is not written yet, or the report does not show what must be seen, fix that now with the edit tool. If nothing is missing, change nothing and end now in text only, in a few lines, with what you did and the names other steps can use.",
-        i + 1, total, text, tail, open, must, report
+        "Step {} of {} ({}): the check script written into your command {}\nThe application opened {} as the user does, and it shows something and reports no error.{}\n\nThe report:\n{}\n\nDo not run that script again. If {}a part of this step is not written yet, or the report does not show what must be seen, fix that now with the edit tool. If nothing is missing, change nothing and end now in text only, in a few lines, with what you did and the names other steps can use.",
+        i + 1, total, text, how, open, must, report, its
     )
 }
 
