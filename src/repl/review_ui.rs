@@ -140,10 +140,9 @@ impl Repl {
                 return s;
             }
         }
-        if let Some(s) = self.test_turn(tx) {
-            return s;
-        }
-        self.end_jobs();
-        Step::Idle
+        // (after_answer reviews nothing again: the part is over). A testing turn's result counts after its review too: a
+        // real run's test ended with `Result: fails`, its changes were reviewed, and the request ended as done
+        self.part = None;
+        self.after_answer(tx)
     }
 }

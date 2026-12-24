@@ -249,7 +249,9 @@ fn a_failure_in_the_testing_turn_becomes_fix_steps_too() {
             9 => sse(&[check("c2"), done("tool_calls")]),
             10 => sse(&[content("Fixed."), done("stop")]),
             11 => reviewed("OK"),
-            _ => sse(&[content("Done."), done("stop")]),
+            // the fix step ran after the test, so its work is tested again (the review in between does not end the request)
+            12 => sse(&[check("c3"), done("tool_calls")]),
+            _ => sse(&[content("It passes.\nResult: works"), done("stop")]),
         }
     }));
     let (out, files) = run(port, "/command auto\n/tests on\n/experts off\nmake f\n", &["calc.py"]);
@@ -258,8 +260,9 @@ fn a_failure_in_the_testing_turn_becomes_fix_steps_too() {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
     let got = got.lock().unwrap();
-    assert!(asked(&got[4]).contains("Now test the work"), "{}", got[4]);
-    assert_eq!(got.len(), 11, "{}", out);
+    assert!(asked(&got[4]).contains("Now test the work") && asked(&got[11]).contains("Now test the work"), "{}", got[4]);
+    assert!(!out.contains("not shown to work"), "{}", out);
+    assert_eq!(got.len(), 13, "{}", out);
 }
 
 #[test]

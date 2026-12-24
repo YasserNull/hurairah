@@ -718,6 +718,36 @@ fn a_test_that_does_not_show_the_work_working_does_not_end_the_request() {
 }
 
 #[test]
+fn a_failed_test_counts_when_the_reviewer_reads_the_testing_turns_changes() {
+    // a real run's test ended with "Result: fails", the reviewer read what the testing turn had changed, and the request
+    // ended as done, with no word of the failed test. The same when the review itself could not be made.
+    for fails in [false, true] {
+        let (port, _got) = server(Box::new(move |path, body, n| {
+            if let Some(r) = models_and_props(path, NATIVE) {
+                return r;
+            }
+            if body.contains("You are the code reviewer") {
+                return if fails && n > 3 { http("400 Bad Request", "text/plain", "too long") } else { http("200 OK", "application/json", r#"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#) };
+            }
+            match n {
+                1 => sse(&[cmd_call("c1", r#"{"cmd": "printf 'exit 5' > app.sh"}"#), done("tool_calls")]),
+                2 => sse(&[content("Wrote app.sh."), done("stop")]),
+                4 => sse(&[cmd_call("c4", r#"{"cmd": "echo '# x' >> app.sh; sh app.sh"}"#), done("tool_calls")]),
+                5 => sse(&[content("It fails.\nResult: fails - exit 5"), done("stop")]),
+                _ if n > 40 => sse(&[content("runaway"), done("stop")]),
+                _ if n % 2 == 1 => sse(&[cmd_call(&format!("c{}", n), &format!(r#"{{"cmd": "sh app.sh; echo {}"}}"#, n)), done("tool_calls")]),
+                _ => sse(&[content(&format!("Try {}.\nResult: fails - exit 5", n)), done("stop")]),
+            }
+        }));
+        let out = run(port, "/command auto\n/experts off\nwrite the app\n");
+        assert_eq!(out.contains("· code review failed ("), fails, "{}", out);
+        assert_eq!(out.matches("· code review: reading what this part changed").count(), 2, "{}", out);
+        assert!(out.contains("(fails - exit 5): going on with it (1 of 2)") && out.contains("· this work is not shown to work: fails - exit 5"), "{}", out);
+        assert!(!out.contains("runaway"), "{}", out);
+    }
+}
+
+#[test]
 fn a_request_goes_on_twice_at_most_and_then_says_that_its_work_is_not_shown() {
     // each round runs something and changes a file, and it still fails
     let (port, got) = tested_server(|n, _| match n % 2 {
