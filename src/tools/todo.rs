@@ -460,6 +460,19 @@ pub fn reading_note(used: usize, limit: usize) -> String {
     format!("(hurairah: {} of this turn's {} tool calls are used and this step has written no file yet. If the step writes something, stop reading and write it now, in your next call; what is left to look up can be read after.)", used, limit)
 }
 
+// While a request is planned: after this many looks the plan is asked for, and after the most no other look runs. A real
+// planning made 38 calls, filled the context three times and ended with no plan and no file.
+pub const PLAN_LOOKS: usize = 8;
+pub const MAX_PLAN_LOOKS: usize = 14;
+
+pub fn plan_now_note(used: usize) -> String {
+    format!("(hurairah: {} calls went into looking around and there is no plan yet. Call the to-do tool now with the steps, from what you know; each step looks up what it needs itself when it is done. {} more calls that look are the most.)", used, MAX_PLAN_LOOKS.saturating_sub(used))
+}
+
+pub fn plan_now() -> String {
+    format!("not run: {} calls went into looking around for this plan, the most there are. Call the to-do tool now with the steps, from what you know. What is still open goes into the context of the step that needs it: that step looks it up itself.", MAX_PLAN_LOOKS)
+}
+
 // the message for a step whose turn repeated itself after its check passed: nothing is known to be left, so it ends
 pub fn finish_prompt(i: usize, total: usize, text: &str, check: &str) -> String {
     format!(

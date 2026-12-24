@@ -1311,3 +1311,25 @@ fn the_planning_installs_nothing_and_knows_how_a_page_is_looked_at() {
     assert!(out.contains("Did not run cd /tmp && npm install nosuch-package-here · npm installs, and this is the planning"), "{}", out);
     assert!(got[2].contains("installing it is the user's choice"), "{}", out);
 }
+
+#[test]
+fn the_planning_looks_around_only_so_much_and_then_plans() {
+    // a real planning made 38 calls that only looked, filled the context three times and never planned
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("x1", "expert", r#"{"name": "planner"}"#), done("tool_calls")]),
+            2..=16 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "echo look {}"}}"#, n)), done("tool_calls")]),
+            17 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the one part"}]}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {} done.", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/tests off\n/code-reviewer off\n/fission on\nmake it\n", &[], true);
+    let got = got.lock().unwrap();
+    // eight looks, then the word that the plan is due; the fifteenth does not run
+    assert!(!got[8].contains("calls went into looking around") && got[9].contains("8 calls went into looking around"), "{}", out);
+    assert!(out.contains("command not run · 14 looks for one plan is the most: asking for the plan") && !out.contains("Ran echo look 16"), "{}", out);
+    assert!(got[16].contains("Call the to-do tool now with the steps") && out.contains("· step 1/1: the one part"), "{}", out);
+}

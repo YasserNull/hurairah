@@ -1091,6 +1091,7 @@ pub struct Repl {
     call_n: usize,            // tool calls in this chat, for their ids
     queue: VecDeque<Call>,    // the calls of the last answer still to run, in order
     turn_calls: usize,        // tool calls for the user's last message
+    plan_looks: usize,        // of this request: the calls that only looked around while it was planned
     capped: bool,             // the limit of tool calls for it was hit: no call runs again, the model answers
     went_on: bool,            // the user's message already had its one new turn after the call limit (not in /steps)
     repeats: crate::repeat::Log, // the calls and answers of the user's last request, to catch a repeat
@@ -1705,6 +1706,7 @@ impl Repl {
             call_n: 0,
             queue: VecDeque::new(),
             turn_calls: 0,
+            plan_looks: 0,
             capped: false,
             went_on: false,
             repeats: crate::repeat::Log::default(),
@@ -2778,6 +2780,7 @@ impl Repl {
         self.fact_asked = false;
         self.planner_used = false;
         self.planner_named = false;
+        self.plan_looks = 0;
         self.experts_called.clear();
         self.plan_asked = false;
         self.listed = false;
@@ -5926,6 +5929,15 @@ impl Repl {
                 self.add_result(&call, "not run.");
                 continue;
             }
+            // the planning looks at what it needs and then plans: past the most, only the plan is left to call
+            if self.planning() && !matches!(name.as_str(), "todo" | "expert" | "write" | "edit") {
+                self.plan_looks += 1;
+                if self.plan_looks > todo::MAX_PLAN_LOOKS {
+                    self.tool_line(&format!("{} not run · {} looks for one plan is the most: asking for the plan", name, todo::MAX_PLAN_LOOKS));
+                    self.add_result(&call, &todo::plan_now());
+                    continue;
+                }
+            }
             if !tools::NAMES.contains(&name.as_str()) {
                 self.tool_line(&format!("unknown tool \"{}\"", cut(&name, 40)));
                 self.add_result(&call, &format!("there is no tool named \"{}\". The tools are: {}.", name, tools::NAMES.join(", ")));
@@ -6942,7 +6954,7 @@ impl Repl {
         let note = self.drive.as_mut().filter(|d| !d.wrote && !d.nudged && used * 2 >= limit && limit >= 8).map(|d| {
             d.nudged = true;
             todo::reading_note(used, limit)
-        });
+        }).or_else(|| (self.planning() && self.plan_looks == todo::PLAN_LOOKS).then(|| todo::plan_now_note(self.plan_looks)));
         let noted = note.map(|n| format!("{}\n\n{}", text, n));
         let text = noted.as_deref().unwrap_or(text);
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn
