@@ -1137,6 +1137,7 @@ pub struct Repl {
     still_blank: bool,       // a step passed though its picture stayed blank: the steps after are told
     look_errors: Vec<String>, // what the last look that failed a step complained of
     sight: bool,             // the result was opened as the user does since the last change, and it was right
+    fault: Option<String>,   // the error the last look at a page showed: it stands until a look shows it right
     last_page: Option<String>, // the page of the project that was opened last (its address)
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
@@ -1756,6 +1757,7 @@ impl Repl {
             drew: false,
             still_blank: false,
             sight: false,
+            fault: None,
             last_page: None,
             report: None,
             look_errors: vec![],
@@ -2843,6 +2845,7 @@ impl Repl {
         self.drew = false;
         self.still_blank = false;
         self.sight = false;
+        self.fault = None;
         self.last_page = None;
         self.report = None;
         self.look_errors.clear();
@@ -5324,6 +5327,15 @@ impl Repl {
         Some(self.open_result(PROVE, at, cmd, tx))
     }
 
+    // what a look says of the page: its error is kept for the summary of a compacted chat
+    fn stands(&mut self, seen: &tools::look::Seen, at: &str) {
+        match seen {
+            tools::look::Seen::Bad(why, errors) if !errors.is_empty() => self.fault = Some(format!("{}: {}", cut(at, 100), cut(why, 300))),
+            tools::look::Seen::Fine(true) => self.fault = None,
+            _ => {}
+        }
+    }
+
     // that look's report is there
     fn proved(&mut self, at: &str, report: &str, tx: &Sender<Ev>) -> Step {
         if report == STOPPED_LOOK {
@@ -5333,6 +5345,7 @@ impl Repl {
             return Step::Idle;
         }
         let seen = tools::look::judge(report, tools::look::is_page(at), self.drew, &[], &[]);
+        self.stands(&seen, at);
         crate::debuglog::log("prove", vec![("at", Json::str(at)), ("seen", Json::str(&format!("{:?}", seen)))]);
         let (bad, t) = match &seen {
             tools::look::Seen::Bad(why, _) => (true, why.clone()),
@@ -5387,6 +5400,7 @@ impl Repl {
             Seen::Bad(..) => self.sight = false,
             _ => {}
         }
+        self.stands(&seen, &self.look_at.clone().unwrap_or_default());
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         // opened because it kept running a check script of its own: only a picture with something in it speaks for the step
         if dr.cut {
@@ -5524,7 +5538,9 @@ impl Repl {
         self.sight &= !tools::command::may_change(&cmd) || tools::look::is_look(&cmd);
         let Some(page) = tools::look::opened(text).filter(|p| tools::look::takes_look(&cmd) && !p.split('/').any(|d| d.len() > 1 && d.starts_with('.'))) else { return };
         let whole = self.look_at.is_none() || tools::look::same(&cmd, text, &self.look_at);
-        match tools::look::judge(text, true, self.drew, &[], &[]) {
+        let seen = tools::look::judge(text, true, self.drew, &[], &[]);
+        self.stands(&seen, &page);
+        match seen {
             Seen::Bad(..) => self.sight = false,
             Seen::Fine(true) => {
                 // with no plan that says how it is opened: only the page itself, not one made to test it

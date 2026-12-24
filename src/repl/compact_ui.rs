@@ -111,7 +111,11 @@ impl Repl {
     fn compact_apply(&mut self, open: bool, summary: String, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let before = self.next_prompt();
-        let todo = if self.todo.is_empty() { vec![] } else { todo::lines(&self.todo) };
+        let mut todo = if self.todo.is_empty() { vec![] } else { todo::lines(&self.todo) };
+        // the summary is the model's own: one left out the error that kept the page black, and nobody spoke of it again
+        if let Some(f) = &self.fault {
+            todo.push(format!("The last look at the page showed an error, and no look since has shown it right:\n{}", f));
+        }
         // the chat as it was, kept: the main chat's in its session file (/resume), a worker's in its own file
         let old = Json::Arr(self.messages.clone());
         if self.fission.as_ref().map(|f| f.working()).unwrap_or(false) {

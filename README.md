@@ -82,6 +82,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   and what is kept word for word (your first request, the to-do list with what is done, the files written or edited,
   the last two tool results), and the model's short answer to it; your next message comes after them.
   `· compacted: ~24000 tokens → ~2400` says how much it freed.
+  An error that the last look at a page showed is put with the summary, until a look shows the page right.
 - `/auto-compact on|off|N`: on by default at 75%: before every request (a message of yours, a step, the answer after
   tool results), once the next prompt would be that much of the model's context, the chat is compacted first, as
   `/compact` does, and the request goes on from it. In the middle of a turn your last message follows the summary as

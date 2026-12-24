@@ -1488,3 +1488,25 @@ fn a_result_that_was_opened_after_the_last_change_is_not_opened_again() {
     });
     assert!(out.ends_with("looks: index.html,") && !out.contains("· tests: opened"), "{}", out);
 }
+
+#[test]
+fn the_error_of_the_last_look_stays_when_the_chat_is_compacted() {
+    // a real run: the second summary left out the error that kept the page black, and nothing spoke of it again
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("The context of this chat is nearly full") {
+            return http("application/json", r#"{"choices":[{"message":{"role":"assistant","content":"A page was made."}}]}"#);
+        }
+        match n {
+            0 | 1 => sse(&[call("w1", "write", r#"{"path": "index.html", "content": "<p>drawn broken</p>\n"}"#), done("tool_calls")]),
+            _ => sse(&[content(&format!("Seen {}.\nResult: works", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/code-reviewer off\n/experts off\n/steps off\n/fission off\nmake it\n/compact\ngo on\n", &[], true);
+    assert!(out.contains("· compacted:"), "{}", out);
+    let got = got.lock().unwrap();
+    let last = got.iter().rev().find(|b| asked(b).starts_with("go on")).unwrap();
+    assert!(last.contains("A page was made.") && last.contains("no look since has shown it right:\\nindex.html: broken is not defined"), "{}", last);
+}
