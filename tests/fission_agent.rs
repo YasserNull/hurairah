@@ -1430,3 +1430,61 @@ fn a_step_after_which_the_plan_says_nothing_is_seen_yet_is_not_sent_back() {
     assert!(out.contains("Step 4/4 Completed") && !out.contains("nothing is drawn") && !out.contains("there is no file"), "{}", out);
     assert!(out.contains("step 1/4: opened page.html: no error, nothing drawn yet") && out.contains("step 3/4: opened page.html: no error, nothing drawn yet"), "{}", out);
 }
+
+// A request with no plan: a page is written, tested, and the answer says that it works. `test` gives the calls and answers
+// after the write; the page is opened with the stand-in.
+fn page_tested(first: &'static str, test: impl Fn(usize, &str) -> String + Send + 'static) -> (String, Vec<String>, String) {
+    let (port, got) = server(Box::new(move |path, body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            0 | 1 => sse(&[call("w1", "write", &format!(r#"{{"path": "index.html", "content": "<p>{}</p>\n"}}"#, first)), done("tool_calls")]),
+            2 => sse(&[content("Written."), done("stop")]),
+            n => test(n - 2, body),
+        }
+    }));
+    let (out, files) = run_looking(port, "/command auto\n/code-reviewer off\n/experts off\n/steps off\n/fission off\nmake it\n", &["index.html"], true);
+    let bodies = got.lock().unwrap().iter().map(|b| asked(b)).collect();
+    (out, bodies, files[0].clone())
+}
+
+#[test]
+fn an_answer_that_says_it_works_is_believed_once_the_result_was_opened() {
+    // a real run: its last look showed the error, the files were changed after it, nothing was opened again, "works"
+    let (out, asked, file) = page_tested("drawn broken", |n, _| match n {
+        1 => sse(&[call("e1", "edit", r#"{"path": "index.html", "old": "<p>", "new": "<p class=a>"}"#), done("tool_calls")]),
+        2 => sse(&[content("Fixed.\nResult: works"), done("stop")]),
+        3 => sse(&[call("e2", "edit", r#"{"path": "index.html", "old": " broken", "new": ""}"#), done("tool_calls")]),
+        _ => sse(&[content("Fixed it now.\nResult: works"), done("stop")]),
+    });
+    assert!(out.contains("· tests: opened index.html: broken is not defined"), "{}", out);
+    assert!(out.contains("(fails - index.html was opened as the user does, after the last change: broken is not defined): going on with it (1 of 2)"), "{}", out);
+    assert!(out.contains("· tests: opened index.html: it shows something and reports no error"), "{}", out);
+    assert!(!out.contains("not shown to work: ") && out.ends_with("looks: index.html,index.html,"), "{}", out);
+    assert!(asked.iter().any(|a| a.contains("The report of that look:") && a.contains("error: broken is not defined")), "{:?}", asked);
+    assert_eq!(file, "<p class=a>drawn</p>\n");
+}
+
+#[test]
+fn a_result_that_never_opens_well_does_not_end_as_done() {
+    let (out, _, _) = page_tested("drawn broken", |n, _| match n % 2 {
+        1 => sse(&[call(&format!("e{}", n), "command", &format!(r#"{{"cmd": "echo '<!-- {} -->' >> index.html"}}"#, n)), done("tool_calls")]),
+        _ => sse(&[content(&format!("Seen {}.\nResult: works", n)), done("stop")]),
+    });
+    assert!(out.contains("(2 of 2)") && out.contains("· this work is not shown to work: fails - index.html was opened as the user does"), "{}", out);
+}
+
+#[test]
+fn a_result_that_was_opened_after_the_last_change_is_not_opened_again() {
+    let (out, _, _) = page_tested("drawn", |n, body| match n {
+        1 => {
+            // the script's place, as the testing turn's own text gives it
+            let end = body.find("/fake.sh").unwrap();
+            let start = body[..end].rfind([' ', '`', '"', '\'']).unwrap() + 1;
+            sse(&[call("c1", "command", &format!(r#"{{"cmd": "echo opened file://$PWD/index.html in x; sh {}/fake.sh a.png 1 index.html"}}"#, &body[start..end])), done("tool_calls")])
+        }
+        _ => sse(&[content("Seen.\nResult: works"), done("stop")]),
+    });
+    assert!(out.ends_with("looks: index.html,") && !out.contains("· tests: opened"), "{}", out);
+}

@@ -111,6 +111,7 @@ fn miscall_line(wrong: &[String]) -> String {
 
 // the look at the result after a step's turn runs as a tool does, under this name
 const LOOK_STEP: &str = "look at the result";
+const PROVE: &str = "open the result"; // the look that a test's "works" has to stand (prove)
 const STOPPED_LOOK: &str = "stopped by the user";
 // the turns a step gets to fix what the looks at its result showed
 const MAX_LOOK_FIXES: usize = 2;
@@ -1135,6 +1136,9 @@ pub struct Repl {
     drew: bool,              // a look showed something drawn, in this request
     still_blank: bool,       // a step passed though its picture stayed blank: the steps after are told
     look_errors: Vec<String>, // what the last look that failed a step complained of
+    sight: bool,             // the result was opened as the user does since the last change, and it was right
+    last_page: Option<String>, // the page of the project that was opened last (its address)
+    report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
@@ -1751,6 +1755,9 @@ impl Repl {
             open_asked: false,
             drew: false,
             still_blank: false,
+            sight: false,
+            last_page: None,
+            report: None,
             look_errors: vec![],
             look_known: vec![],
             split_rejected: None,
@@ -2835,6 +2842,9 @@ impl Repl {
         self.open_asked = false;
         self.drew = false;
         self.still_blank = false;
+        self.sight = false;
+        self.last_page = None;
+        self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
         self.split_rejected = None;
@@ -5249,7 +5259,12 @@ impl Repl {
             return Err(Box::new(dr));
         }
         self.drive = Some(dr);
-        let call = Call { id: "look".into(), name: LOOK_STEP.into(), args: String::new() };
+        Ok(self.open_result(LOOK_STEP, at, cmd, tx))
+    }
+
+    // the look itself, on a thread of its own: its report comes back as the tool `name`
+    fn open_result(&mut self, name: &str, at: String, cmd: String, tx: &Sender<Ev>) -> Step {
+        let call = Call { id: "look".into(), name: name.into(), args: at.clone() };
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, tx, call2, at2) = (cancel.clone(), tx.clone(), call.clone(), at.clone());
         thread::spawn(move || {
@@ -5266,7 +5281,75 @@ impl Repl {
         });
         let t = ToolRun { call, what: format!("opening {} as the user does", cut(&at, 60)), started: Instant::now(), cancel };
         self.tool_status(&t);
-        Ok(Step::Tool(t))
+        Step::Tool(t)
+    }
+
+    // How the result of this request is opened, when a test says that it works: as the plan says, else the page that the
+    // changed files belong to (from disk, or at the address it was opened at when it cannot run from there)
+    fn result_at(&self) -> Option<String> {
+        if let Some(t) = &self.look_at {
+            if tools::look::there(t) {
+                return Some(t.clone());
+            }
+            // its server is not running any more
+            if t.contains("://") && !t.starts_with("file:") {
+                return None;
+            }
+        }
+        let root = self.project_root()?;
+        let now: Vec<(String, String)> = self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect();
+        let web: Vec<String> = changed_files(&self.at_start, &now).into_iter().filter(|p| tools::look::web_file(p)).collect();
+        let texts: Vec<(String, String)> = self.index.iter().filter(|f| !web.is_empty() && tools::look::is_page(&f.path) && tools::look::web_file(&f.path)).filter_map(|f| std::fs::read_to_string(root.join(&f.path)).ok().map(|t| (f.path.clone(), t))).collect();
+        let (page, text) = tools::look::page_of(&web, &texts)?;
+        let served = self.last_page.clone().filter(|p| p.starts_with("http") && (p.ends_with('/') || p.ends_with(&format!("/{}", page))) && tools::look::there(p));
+        let own: Vec<String> = web.iter().filter(|p| !tools::look::is_page(p)).filter_map(|p| std::fs::read_to_string(root.join(p)).ok()).collect();
+        if served.is_some() || tools::look::loads_modules(text) || std::iter::once(text).chain(own.iter().map(|t| t.as_str())).any(tools::look::needs_server) {
+            return served;
+        }
+        let at = root.join(page);
+        let cwd = std::env::current_dir().unwrap_or_default();
+        Some(at.strip_prefix(&cwd).map(|p| p.to_path_buf()).unwrap_or(at).to_string_lossy().to_string())
+    }
+
+    // A test's answer says that the work works: hurairah opens the result itself before it believes that, unless a look
+    // since the last change showed it (a real run's last look showed a black page and its error; the files were changed
+    // after it and never opened again, the answer said "works", and the request ended as done)
+    fn prove(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        if self.sight || !self.sw.command.on() || self.asks() && !self.commands_ok || !tools::look::can() {
+            return None;
+        }
+        let _ = self.refresh_index();
+        let at = self.result_at()?;
+        let cmd = tools::look::command(&at, &look_picture())?;
+        Some(self.open_result(PROVE, at, cmd, tx))
+    }
+
+    // that look's report is there
+    fn proved(&mut self, at: &str, report: &str, tx: &Sender<Ev>) -> Step {
+        if report == STOPPED_LOOK {
+            self.stopped_request = true;
+            self.end_jobs();
+            self.save();
+            return Step::Idle;
+        }
+        let seen = tools::look::judge(report, tools::look::is_page(at), self.drew, &[], &[]);
+        crate::debuglog::log("prove", vec![("at", Json::str(at)), ("seen", Json::str(&format!("{:?}", seen)))]);
+        let (bad, t) = match &seen {
+            tools::look::Seen::Bad(why, _) => (true, why.clone()),
+            tools::look::Seen::Fine(true) => (false, "it shows something and reports no error".into()),
+            tools::look::Seen::Fine(false) => (false, "it reports no error".into()),
+            tools::look::Seen::Unknown(why) => (false, format!("no look was taken ({})", why)),
+        };
+        out(&format!("{}· tests: opened {}: {}{}\n", self.c(if bad { RED } else { DIM }), cut(at, 60), cut(&t, 200), self.c(RESET)));
+        if bad {
+            self.result = Some(Some(format!("fails - {} was opened as the user does, after the last change: {}", at, t)));
+            self.report = Some(report.to_string());
+        } else {
+            self.sight = true;
+            self.blank = false;
+            self.result = Some(None);
+        }
+        self.after_answer(tx)
     }
 
     // what the plan says must be seen when this step is done
@@ -5299,6 +5382,11 @@ impl Repl {
         let (at, shows) = (self.look_at.clone().unwrap_or_default(), self.shows_of(&dr.text));
         let cmd = tools::look::command(&at, &tools::look::picture()).unwrap_or_default();
         let seen = self.judged(report, &dr.text);
+        match &seen {
+            Seen::Fine(true) => self.sight = true,
+            Seen::Bad(..) => self.sight = false,
+            _ => {}
+        }
         let say = |s: &Repl, bad: bool, t: &str| out(&format!("{}· step {}/{}: opened {}: {}{}\n", s.c(if bad { RED } else { DIM }), i + 1, total, cut(&at, 60), cut(t, 200), s.c(RESET)));
         // opened because it kept running a check script of its own: only a picture with something in it speaks for the step
         if dr.cut {
@@ -5421,6 +5509,30 @@ impl Repl {
         }
         out(&format!("{}· {}{}\n", self.c(DIM), miscall_line(&wrong), self.c(RESET)));
         Some(self.submit_now(&todo::miscall_prompt(&wrong), tx))
+    }
+
+    // What a tool call says of the result: a change makes the last look at it old, and a look at a page says what stands
+    fn seen_by(&mut self, call: &Call, text: &str) {
+        use tools::look::Seen;
+        if matches!(call.name.as_str(), "write" | "edit") {
+            self.sight = false;
+        }
+        if call.name != "command" {
+            return;
+        }
+        let cmd = call.arg("cmd").unwrap_or_default();
+        self.sight &= !tools::command::may_change(&cmd) || tools::look::is_look(&cmd);
+        let Some(page) = tools::look::opened(text).filter(|p| tools::look::takes_look(&cmd) && !p.split('/').any(|d| d.len() > 1 && d.starts_with('.'))) else { return };
+        let whole = self.look_at.is_none() || tools::look::same(&cmd, text, &self.look_at);
+        match tools::look::judge(text, true, self.drew, &[], &[]) {
+            Seen::Bad(..) => self.sight = false,
+            Seen::Fine(true) => {
+                // with no plan that says how it is opened: only the page itself, not one made to test it
+                self.sight = whole && (self.look_at.is_some() || self.result_at().map(|t| page.ends_with(t.trim_start_matches("./"))).unwrap_or(false));
+            }
+            _ => {}
+        }
+        self.last_page = Some(page);
     }
 
     // the step's own look counts when it opened the result as the user does (not a server's address of the same page) and
@@ -5842,6 +5954,13 @@ impl Repl {
             self.run_check = None;
             return None;
         }
+        // a page or a program that hurairah can open is run by opening it: no turn has to ask for that
+        if self.result == Some(None) {
+            if let Some(s) = self.prove(tx) {
+                self.run_check = None;
+                return Some(s);
+            }
+        }
         if self.run_asked {
             self.run_check = None;
             out(&format!("{}· tests: no command ran the program, so it is not known to work{}\n", self.c(DIM), self.c(RESET)));
@@ -5883,11 +6002,16 @@ impl Repl {
             }
         }
         let why = match self.result.take() {
-            Some(None) if self.blank => "fails - the last picture taken of it is blank: nothing is drawn".into(),
             Some(None) => {
-                self.testing = false;
-                self.shown = true;
-                return None;
+                if let Some(s) = self.prove(tx) {
+                    return Some(s);
+                }
+                if !self.blank {
+                    self.testing = false;
+                    self.shown = true;
+                    return None;
+                }
+                "fails - the last picture taken of it is blank: nothing is drawn".into()
             }
             Some(Some(why)) => why,
             None if !self.result_asked => {
@@ -5914,7 +6038,8 @@ impl Repl {
         crate::debuglog::log("result", vec![("why", Json::str(&cut(&why, 300))), ("round", Json::Num(self.result_rounds as f64))]);
         out(&format!("{}· tests: the work is not shown to work ({}): going on with it ({} of {}){}\n", dim, cut(&why, 160), self.result_rounds, todo::MAX_GO_ON, r));
         self.part_start("find why the test did not show the work working, and fix it");
-        Some(self.submit_now(&todo::go_on_prompt(&cut(&why, 400), self.request_line.as_deref().unwrap_or(""), &tools::look::note()), tx))
+        let report = self.report.take().map(|r| format!("\n\nThe report of that look:\n{}", crate::project::cut(&r, 3000).0)).unwrap_or_default();
+        Some(self.submit_now(&(todo::go_on_prompt(&cut(&why, 400), self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &report), tx))
     }
 
     // the first message in a project with no index (and the project context on): make one, so the map
@@ -7007,6 +7132,10 @@ impl Repl {
         if call.name == LOOK_STEP {
             return self.looked(text, tx);
         }
+        if call.name == PROVE {
+            return self.proved(&call.args, text, tx);
+        }
+        self.seen_by(call, text);
         self.tool_line(line);
         if matches!(call.name.as_str(), "write" | "edit") && text.contains(tools::libs::WRONG) {
             let cwd = std::env::current_dir().unwrap_or_default();

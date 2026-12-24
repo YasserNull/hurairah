@@ -122,6 +122,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   blank, the work goes on (`· tests: the work is not shown to work (...): going on with it (1 of 2)`), twice at most
   and once when that changed nothing of the work (scripts in hidden folders do not count). Still not shown, the request ends with that in red (`· this work is not shown to
   work: ...`). That holds too when the code reviewer reads the testing turn's changes first, or cannot read them.
+  "Works" is believed once the result was opened after the last change: when no look since then showed it right, hurairah
+  opens it itself, as the plan says or else the page the changed files belong to (`· tests: opened index.html: ...`). An
+  error or a blank picture there makes the result "fails", and the request goes on with the report. (A page that asks a
+  server for things and is not served, and a program no plan says how to open, are not opened this way.)
   Steps that ran after the test are tested again, which counts as one of the two. The testing turns get
   the request word for word and go through what it asks for, one thing at a time.
 - A window or a page is looked at with `look.sh` (hurairah writes it to its home folder and tells the testing turns

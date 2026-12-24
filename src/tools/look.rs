@@ -71,7 +71,7 @@ pub fn note_for(path: &str, picture: &str) -> String {
 
 const BROWSERS: &[&str] = &["firefox", "firefox-esr", "chromium", "chromium-browser", "google-chrome", "xdg-open", "open", "browser", "browser:", "open:"];
 
-fn is_page(w: &str) -> bool {
+pub fn is_page(w: &str) -> bool {
     w.contains("://") && !w.ends_with("://") || [".html", ".htm", ".xhtml", ".svg"].iter().any(|e| w.to_lowercase().ends_with(e))
 }
 
@@ -175,6 +175,35 @@ pub fn there(target: &str) -> bool {
         }
         None => Path::new(target).is_file(),
     }
+}
+
+// the address of the page that a look's report says it opened
+pub fn opened(report: &str) -> Option<String> {
+    let l = report.lines().find_map(|l| l.strip_prefix("opened "))?;
+    blank(&format!("\n{}", report))?;
+    l.rsplit_once(" in ").map(|(p, _)| p.to_string())
+}
+
+// a file that a browser reads as it is, not in a hidden folder
+pub fn web_file(path: &str) -> bool {
+    !path.split('/').any(|p| p.starts_with('.') || matches!(p, "node_modules" | "target" | "vendor")) && ["html", "htm", "js", "mjs", "css"].iter().any(|e| path.rsplit('.').next() == Some(e))
+}
+
+// The page that shows the changed files: one that changed itself or that names a changed file; index.html goes first, then
+// the one nearest to the project's root. A template (it holds another language's marks) is no page a browser opens.
+pub fn page_of<'a>(changed: &[String], pages: &'a [(String, String)]) -> Option<(&'a str, &'a str)> {
+    let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let mut v: Vec<&(String, String)> = pages.iter().filter(|(p, t)| {
+        let marks = ["{{", "{%", "<?php", "<%"].iter().any(|m| t.contains(m));
+        !marks && (changed.contains(p) || changed.iter().any(|c| !is_page(c) && t.contains(&name(c))))
+    }).collect();
+    v.sort_by_key(|(p, _)| (name(p) != "index.html", p.matches('/').count(), p.clone()));
+    v.first().map(|(p, t)| (p.as_str(), t.as_str()))
+}
+
+// does a page or a script ask a server for things (a request, an address from the server's root)? From disk it says nothing
+pub fn needs_server(text: &str) -> bool {
+    ["fetch(", "XMLHttpRequest", "WebSocket(", "EventSource(", "src=\"/", "href=\"/", "action=\"/", "from '/", "from \"/"].iter().any(|w| text.replace("=\"//", "").contains(w))
 }
 
 // a command that takes a look with the script
@@ -415,6 +444,19 @@ mod tests {
         assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
         assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
         assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
+    }
+
+    #[test]
+    fn the_page_that_changed_files_belong_to() {
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pages = vec![("old/index.html".to_string(), "x".to_string()), ("index.html".into(), "<script src=\"js/a.js\">".into()), ("t.html".into(), "{{ name }} a.js".into()), ("try.html".into(), "a.js".into())];
+        assert_eq!(page_of(&c(&["js/a.js"]), &pages).map(|p| p.0), Some("index.html"));
+        assert_eq!(page_of(&c(&["try.html"]), &pages).map(|p| p.0), Some("try.html"));
+        assert_eq!((page_of(&c(&["b.js"]), &pages), page_of(&c(&["t.html"]), &pages), page_of(&[], &pages)), (None, None, None));
+        assert!(web_file("js/a.js") && !web_file(".probe/a.html") && !web_file("vendor/x.js") && !web_file("a.rs"));
+        assert_eq!(opened("opened file:///p/a.html in firefox\nx\npicture: a.png, 9x9, 9 colours"), Some("file:///p/a.html".into()));
+        assert_eq!(opened("opened file:///p/a.html in firefox\nlook: no picture was taken"), None);
+        assert!(needs_server("fetch('/api/x')") && needs_server("<link href=\"/a.css\">") && !needs_server("<script src=\"//cdn.test/a.js\"><img src=\"a.png\">"));
     }
 
     #[test]
