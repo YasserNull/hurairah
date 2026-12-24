@@ -6055,7 +6055,7 @@ impl Repl {
         crate::debuglog::log("result", vec![("why", Json::str(&cut(&why, 300))), ("round", Json::Num(self.result_rounds as f64))]);
         out(&format!("{}· tests: the work is not shown to work ({}): going on with it ({} of {}){}\n", dim, cut(&why, 160), self.result_rounds, todo::MAX_GO_ON, r));
         self.part_start("find why the test did not show the work working, and fix it");
-        let report = self.report.take().map(|r| format!("\n\nThe report of that look:\n{}", crate::project::cut(&r, 3000).0)).unwrap_or_default();
+        let report = self.report.take().map(|r| format!("\n\nThe report of that look:\n{}", tools::look::for_model(&r, 3000))).unwrap_or_default();
         Some(self.submit_now(&(todo::go_on_prompt(&cut(&why, 400), self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &report), tx))
     }
 

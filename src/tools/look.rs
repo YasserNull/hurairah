@@ -177,6 +177,18 @@ pub fn there(target: &str) -> bool {
     }
 }
 
+// A report for a message, in at most `most` characters: what the page said goes first. It is the last part of the report,
+// so a cut took away just the error.
+pub fn for_model(report: &str, most: usize) -> String {
+    let (seen, said) = match report.find("\nthe page said") {
+        Some(i) => (&report[..i], report[i + 1..].trim_end()),
+        None => (report, ""),
+    };
+    let said = crate::project::cut(said, most / 2).0;
+    let seen = crate::project::cut(seen, most - said.chars().count()).0;
+    if said.is_empty() { seen } else { format!("{}\n{}", said, seen) }
+}
+
 // the address of the page that a look's report says it opened
 pub fn opened(report: &str) -> Option<String> {
     let l = report.lines().find_map(|l| l.strip_prefix("opened "))?;
@@ -444,6 +456,14 @@ mod tests {
         assert!(bad(judge(&ended(1), true, false, &[], &[])).contains("exit code 1"));
         assert_eq!((judge(&ended(0), true, false, &[], &[]), judge(&ended(1), false, false, &[], &[])), (Seen::Fine(false), Seen::Fine(false)));
         assert!(matches!(judge("look: the hidden display did not start (x):", true, true, &[], &[]), Seen::Unknown(_)));
+    }
+
+    #[test]
+    fn a_report_that_is_cut_keeps_what_the_page_said() {
+        let r = format!("opened a.html in x\npicture: a.png, 9x9, 700 colours\n{}the page said:\nerror: b is not defined", "|####\n".repeat(900));
+        let t = for_model(&r, 3000);
+        assert!(t.starts_with("the page said:\nerror: b is not defined\nopened a.html") && t.chars().count() <= 3001, "{}", t);
+        assert_eq!(for_model("opened a.html in x\nlook: no picture was taken", 3000), "opened a.html in x\nlook: no picture was taken");
     }
 
     #[test]
