@@ -62,7 +62,7 @@ pub fn note() -> String {
 
 pub fn note_for(path: &str, picture: &str) -> String {
     format!(
-        "To see what a window or a page shows here, run `sh {0} '{1}' 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} '{1}' 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
+        "To see what a window or a page shows here, run `sh {0} '{1}' 4 PAGE` with the page's file or address as the user opens it (it finds the installed browser itself), or `sh {0} '{1}' 4 COMMAND ARGUMENTS` for a program: it opens it on a hidden display, takes a picture after 4 seconds (give more where the work needs longer to show), stops it, and prints the picture's main colours with the box each one fills, the picture as text, and the errors and console lines of the page or what the program printed. One colour means nothing was drawn: the work fails, and the lines it printed are where to look for the cause. To try the work the way the user uses it, put LOOK_INPUT before it, as in `LOOK_INPUT='click key:space' sh {0} ...` (xdotool's key names, click or click:X,Y): after the picture it sends that input and says whether the work moves by itself, whether it answered the input, and what it said after it. Go by this report; measure single pixels only for what it leaves open. Do not use a program's own headless mode for this: it often draws nothing, and its blank picture says nothing about this machine.",
         path, picture
     )
 }
@@ -166,6 +166,36 @@ pub fn command(target: &str, out: &str) -> Option<String> {
         format!("sh -c {}", quoted(target))
     };
     Some(format!("sh {} {} 4 {}", quoted(&p), quoted(out), what))
+}
+
+// ---- the play: input sent after the picture, and whether the work answers it ----
+
+// the input sent when the plan names none: what most windows and pages that wait for the user answer to
+pub const PLAY_DEFAULT: &str = "click key:space key:Return key:Up";
+
+// can the look also play here? (xdotool sends the input, ImageMagick's compare finds what changed)
+pub fn can_play() -> bool {
+    own().is_some() || can() && has("xdotool") && has("compare")
+}
+
+// the input as the script takes it: key:NAME (xdotool's key names), click, click:X,Y; anything else is left out
+pub fn input_of(said: &str) -> String {
+    said.split(char::is_whitespace)
+        .map(|w| w.trim_matches(['`', '"', '\'', ';']))
+        .filter(|w| {
+            let key = w.strip_prefix("key:").map(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+'))).unwrap_or(false);
+            let click = *w == "click" || w.strip_prefix("click:").map(|xy| xy.split_once(',').map(|(x, y)| x.parse::<u32>().is_ok() && y.parse::<u32>().is_ok()).unwrap_or(false)).unwrap_or(false);
+            key || click
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// the look's command with the play: the input given, or the default where none is given
+pub fn command_play(target: &str, out: &str, input: &str) -> Option<String> {
+    let i = input_of(input);
+    let i = if i.is_empty() { PLAY_DEFAULT.to_string() } else { i };
+    command(target, out).map(|c| format!("LOOK_INPUT='{}' {}", i, c))
 }
 
 // is there something to open yet? A page's file, or a server that answers; a program is only known when it runs
@@ -389,10 +419,66 @@ pub fn judge(report: &str, shows: bool, drew: bool, later: &[String], known: &[S
         }
         return Seen::Bad(l.to_string(), vec![]);
     }
+    // the play: nothing answered the input, or the page failed once the input came
+    if let Some(l) = report.lines().find(|l| l.trim_start().starts_with("after the input the page said: ")) {
+        return Seen::Bad(format!("after the input: {}", l.trim().trim_start_matches("after the input the page said: ").trim_start_matches("error: ")), vec![l.trim().to_string()]);
+    }
+    if report.contains("NOTHING ANSWERED THE INPUT") && !blank {
+        let input = line("the play: input ").map(|l| l.trim_start_matches("the play: input ").to_string()).unwrap_or_default();
+        return Seen::Bad(format!("it did not answer the input ({}): the picture stood still before it and stayed the same after it", input), vec![]);
+    }
     if blank && (shows || drew) {
         return Seen::Bad(if drew { "nothing is drawn any more: the whole picture is one colour, and it was not before this step".into() } else { "nothing is drawn: the whole picture is one colour".into() }, vec![]);
     }
     Seen::Fine(!blank)
+}
+
+#[cfg(test)]
+mod play_tests {
+    use super::*;
+
+    #[test]
+    fn the_input_is_kept_to_what_the_script_takes_and_a_play_that_got_no_answer_fails() {
+        assert_eq!(input_of("key:space click key:Up; rm -rf / click:10,20 click:x,1 key:$(x)"), "key:space click key:Up click:10,20");
+        let report = "the program was still running after 4 seconds\npicture: a.png, 1280x800, 30 colours\nthe play: input key:space\n  it stands still without input\n  NOTHING ANSWERED THE INPUT: the picture is the same before and after it, and it was standing still\n";
+        match judge(report, true, false, &[], &[]) {
+            Seen::Bad(why, _) => assert!(why.contains("did not answer the input (key:space)"), "{}", why),
+            s => panic!("{:?}", s),
+        }
+        let report = "picture: a.png, 1280x800, 30 colours\nthe page said nothing: no error, no console line\nthe play: input click\n  it moves by itself: 900 pixels changed in one second without input\n  after the input: 1200 pixels changed\n  after the input the page said: error: TypeError: bird is undefined\n";
+        match judge(report, true, false, &[], &[]) {
+            Seen::Bad(why, _) => assert!(why.contains("after the input: TypeError: bird is undefined"), "{}", why),
+            s => panic!("{:?}", s),
+        }
+        let fine = "picture: a.png, 1280x800, 30 colours\nthe play: input click\n  it stands still without input\n  after the input: 5000 pixels changed\n";
+        assert_eq!(judge(fine, true, false, &[], &[]), Seen::Fine(true));
+    }
+
+    #[test]
+    fn the_script_plays_a_window_and_says_whether_it_answered() {
+        let sh = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).output().unwrap();
+        // needs a hidden display, xdotool, compare and a Tk window here
+        if !can_play() || own().is_some() || !sh("python3.12 -c 'import tkinter'").status.success() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("hurairah-play-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let app = |name: &str, bind: bool| {
+            let p = d.join(name);
+            let hit = if bind { "r.bind('<space>', hit); r.bind('<Button-1>', hit)" } else { "" };
+            std::fs::write(&p, format!("import tkinter as tk\nr = tk.Tk(); r.geometry('1280x800+0+0'); c = tk.Canvas(r, width=1280, height=800, bg='#203040'); c.pack()\nc.create_text(640, 300, text='hello', fill='white', font=('Sans', 40))\ndef hit(e=None): c.create_rectangle(400, 400, 900, 700, fill='red')\n{}\nr.mainloop()\n", hit)).unwrap();
+            p
+        };
+        let script = format!("{}/include/look.sh", env!("CARGO_MANIFEST_DIR"));
+        let run = |p: &std::path::Path| sh(&format!("LOOK_INPUT='click key:space' sh {} {} 3 python3.12 {}", script, d.join("x.png").display(), p.display()));
+        let yes = run(&app("yes.py", true));
+        let out = String::from_utf8_lossy(&yes.stdout).to_string();
+        assert!(yes.status.success() && out.contains("it stands still without input") && out.contains("after the input:"), "{}", out);
+        let no = run(&app("no.py", false));
+        let out = String::from_utf8_lossy(&no.stdout).to_string();
+        assert!(!no.status.success() && out.contains("NOTHING ANSWERED THE INPUT"), "{}", out);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 #[cfg(test)]

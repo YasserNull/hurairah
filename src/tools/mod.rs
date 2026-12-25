@@ -164,7 +164,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
         ),
         "todo" => (
             "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
-            vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false, \"context\": \"what it needs from earlier steps (optional)\"}]"), ("open", "string?", "for work that shows a page or a window: how the user opens it, the page's file or address alone or the command that starts the program; leave it out for work with nothing to look at")],
+            vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false, \"context\": \"what it needs from earlier steps (optional)\"}]"), ("open", "string?", "for work that shows a page or a window: how the user opens it, the page's file or address alone or the command that starts the program; leave it out for work with nothing to look at"), ("input", "string?", "for work the user plays or uses with keys or the mouse: the input that shows it working, as key:NAME (xdotool's key names), click or click:X,Y, separated by spaces, for example \"click key:space\"")],
         ),
         "expert" => (
             "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",

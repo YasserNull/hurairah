@@ -1132,6 +1132,7 @@ pub struct Repl {
     run_asked: bool,           // the testing turn was asked once to run the program it only looked at
     shown: bool, // the request's last test ended with `Result: works`
     look_at: Option<String>, // how the user opens the result, from the plan (tools::look::target)
+    play_input: Option<String>, // how the user uses it (keys, clicks), from the plan: the last look tries it
     disk_asked: bool,        // a plan was sent back once for a server the user did not speak of
     open_asked: bool,        // a plan was sent back once for saying nothing of it
     drew: bool,              // a look showed something drawn, in this request
@@ -1756,6 +1757,7 @@ impl Repl {
             unshown: None,
             shown: false,
             look_at: None,
+            play_input: None,
             disk_asked: false,
             open_asked: false,
             drew: false,
@@ -2846,6 +2848,7 @@ impl Repl {
         self.unshown = None;
         self.shown = false;
         self.look_at = None;
+        self.play_input = None;
         self.disk_asked = false;
         self.open_asked = false;
         self.drew = false;
@@ -5457,7 +5460,13 @@ impl Repl {
         }
         let _ = self.refresh_index();
         let at = self.result_at()?;
-        let cmd = tools::look::command(&at, &look_picture())?;
+        // the work is also used the way the user uses it, where the look can play here: keys and clicks from the plan, or
+        // the ones most work answers to (a real game's start screen passed every look and broke at the first key)
+        let cmd = if tools::look::can_play() {
+            tools::look::command_play(&at, &look_picture(), self.play_input.as_deref().unwrap_or(""))?
+        } else {
+            tools::look::command(&at, &look_picture())?
+        };
         Some(self.open_result(PROVE, at, cmd, tx))
     }
 
@@ -6567,6 +6576,10 @@ impl Repl {
                         self.todo_new = true;
                         self.listed = true;
                         self.fetch_libs();
+                        // how the user uses the result (its keys and clicks): the look that a test's "works" has to stand tries it
+                        if let Some(i) = call.json().and_then(|v| v.get("input").and_then(|x| x.as_str()).map(tools::look::input_of)).filter(|i| !i.is_empty()) {
+                            self.play_input = Some(i);
+                        }
                         if let Some(t) = self.opened_as(open_said(&call)).filter(|t| self.look_at.as_ref() != Some(t) && self.sw.steps && tools::look::can()) {
                             out(&format!("{}· opened after each step, as the user does: {}{}\n", self.c(DIM), cut(&t, 120), self.c(RESET)));
                             self.look_at = Some(t);

@@ -2,6 +2,8 @@
 #   sh look.sh OUT.png SECONDS PAGE            (a page's file or address: a browser installed here opens it)
 #   sh look.sh OUT.png SECONDS COMMAND [ARGUMENTS]
 # runs the command there, takes a picture after SECONDS, stops it, and says what the picture and the program show.
+# With LOOK_INPUT='click key:space key:Up' (xdotool's key names; click or click:X,Y) it then plays: a second picture a
+# second later, the input sent, a third picture, and it says whether the work moves by itself and answers the input.
 out=$1; secs=$2; shift 2
 case $out in /*) ;; *) out=$PWD/$out ;; esac
 d=$(mktemp -d) && chmod 700 "$d" || exit 1
@@ -13,9 +15,11 @@ rm -f "$out"
 again=$((secs < 10 ? 10 : secs)); [ "$again" -gt 20 ] && again=20
 again=${LOOK_AGAIN:-$again}
 # what the page said that matters (its errors, its console), each line once; the browser's own lines are left out
+# ($1: the log to read, the whole of it when none is given)
 said() {
+  log=${1:-$d/app.log}
   # its scripts that were asked for and never came
-  sed -n 's/.*ScriptLoadRequest (\([0-9a-f]*\)): Start \([A-Za-z]*\) Load (url = \(.*\))$/S \1 \2 \3/p; s/.*ScriptLoadRequest (\([0-9a-f]*\)): Stream complete.*/E \1/p' "$d/app.log" | awk '
+  sed -n 's/.*ScriptLoadRequest (\([0-9a-f]*\)): Start \([A-Za-z]*\) Load (url = \(.*\))$/S \1 \2 \3/p; s/.*ScriptLoadRequest (\([0-9a-f]*\)): Stream complete.*/E \1/p' "$log" | awk '
     $1 == "E" { got[$2] = 1; any = 1 } $1 == "S" && $4 ~ /^(file|https?):/ { how[$2] = $3; url[$2] = $4; ids[++n] = $2 }
     END { for (i = 1; i <= n; i++) if (got[ids[i]]) done[url[ids[i]]] = 1
       for (i = 1; i <= n; i++) { k = ids[i]; u = url[k]; if (!(u in done) && (any || (how[k] == "Module" && u ~ /^file:/))) { done[u] = 1; print how[k], u } } }' | while read -r how u; do
@@ -24,11 +28,32 @@ said() {
         *) echo "error: $u had not loaded when the picture was taken" ;;
       esac
     done
-  sed -n 's/.*ScriptLoadRequest ([0-9a-f]*): Start [A-Za-z]* Load (url = file:\/\/\(.*\))$/\1/p' "$d/app.log" | sort -u | while read -r f; do [ -e "$f" ] || case $f in *%*) ;; *) echo "error: there is no file $f" ;; esac; done
-  grep -aE '^(JavaScript (error|warning)|console\.(error|warn|log|info|debug)): ' "$d/app.log" | grep -avE 'resource://|chrome://|moz-extension|RSLoader|un-needed interventions|still-not-active|"%c%s' |
+  sed -n 's/.*ScriptLoadRequest ([0-9a-f]*): Start [A-Za-z]* Load (url = file:\/\/\(.*\))$/\1/p' "$log" | sort -u | while read -r f; do [ -e "$f" ] || case $f in *%*) ;; *) echo "error: there is no file $f" ;; esac; done
+  grep -aE '^(JavaScript (error|warning)|console\.(error|warn|log|info|debug)): ' "$log" | grep -avE 'resource://|chrome://|moz-extension|RSLoader|un-needed interventions|still-not-active|"%c%s' |
     sed 's/^JavaScript //; s/^\(warning\|error\): , line 0: /\1: /' | awk '!seen[$0]++'
 }
 colours() { command -v convert >/dev/null && convert "$1" -format %k info: 2>/dev/null; }
+# pixels that differ between two pictures (small shades of difference left out)
+differ() { compare -metric AE -fuzz 4% "$1" "$2" null: 2>&1 | sed -n '1s/^\([0-9.e+]*\).*/\1/p' | awk '{ printf "%d", $1 }'; }
+# the play: the log's length is marked, a second picture is taken a second later, the input is sent with xdotool on the
+# X display $1, and a third picture is taken; what it found goes to $d/play. ($2: how a picture is taken.) The pointer is
+# moved over the window first: with no window manager the keys go to the window under it.
+play() {
+  wc -l < "$d/app.log" > "$d/mark"
+  cp "$out" "$d/p1.png"; sleep 1; $2; cp "$out" "$d/p2.png"
+  for i in $LOOK_INPUT; do
+    case $i in
+      key:*) DISPLAY=$1 xdotool mousemove 640 400 key "${i#key:}" ;;
+      click:*) xy=${i#click:}; DISPLAY=$1 xdotool mousemove "${xy%,*}" "${xy#*,}" click 1 ;;
+      click) DISPLAY=$1 xdotool mousemove 640 400 click 1 ;;
+    esac >/dev/null 2>&1
+    sleep 0.3
+  done
+  sleep "${LOOK_PLAY_SECS:-2}"; $2; cp "$out" "$d/p3.png"
+  : > "$d/played"
+}
+# can the play run on this display? (the input needs xdotool, and an X display for the window)
+plays() { [ -n "$LOOK_INPUT" ] && command -v xdotool >/dev/null && command -v compare >/dev/null; }
 
 # (the word of the lines above, taken along with the address)
 [ "$1" = PAGE ] && [ $# -gt 1 ] && shift
@@ -92,6 +117,10 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   fi
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
   begin() { env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!; }
+  # the play sends its input with xdotool, which reaches only windows of the X display (Xwayland): the window goes there
+  if plays && [ -n "$n" ]; then
+    begin() { env -u WAYLAND_DISPLAY DISPLAY=$n XDG_RUNTIME_DIR="$d" XDG_SESSION_TYPE=x11 MOZ_ENABLE_WAYLAND=0 GDK_BACKEND=x11 "$@" >"$d/app.log" 2>&1 & app=$!; }
+  fi
   begin "$@"
   sleep "$secs"
   # the graphics card had no room for the page (a model can fill its memory): that is no fault of the work, so the page
@@ -112,10 +141,28 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
     w=0; while [ $w -lt "$again" ] && [ "$(colours "$out")" = 1 ]; do s=$((again - w < 3 ? again - w : 3)); sleep $s; w=$((w + s)); shoot; done
     secs="$secs and again after $w more"
   fi
+  if ! plays || [ -z "$n" ]; then
+    [ -n "$LOOK_INPUT" ] && echo "the play could not run here: it needs xdotool, ImageMagick's compare and the hidden display's X server (Xwayland)" > "$d/noplay"
+  elif kill -0 $app 2>/dev/null && [ "$(colours "$out")" != 1 ]; then play "$n" shoot
+  fi
 else
-  export again; xvfb-run -a -s '-screen 0 1280x800x24' sh -c 'out=$1; secs=$2; d=$3; shift 3
+  play=; plays && play=yes
+  [ -n "$LOOK_INPUT" ] && [ -z "$play" ] && echo "the play could not run here: it needs xdotool and ImageMagick's compare" > "$d/noplay"
+  export again LOOK_INPUT LOOK_PLAY_SECS play; xvfb-run -a -s '-screen 0 1280x800x24' sh -c 'out=$1; secs=$2; d=$3; shift 3
     "$@" >"$d/app.log" 2>&1 & a=$!; sleep "$secs"; kill -0 $a 2>/dev/null && : >"$d/alive"; import -window root "$out"
-    if [ -e "$d/alive" ] && [ "$(convert "$out" -format %k info:)" = 1 ]; then sleep "$again"; import -window root "$out"; : > "$d/again"; fi; kill $a' look "$out" "$secs" "$d" "$@"
+    if [ -e "$d/alive" ] && [ "$(convert "$out" -format %k info:)" = 1 ]; then sleep "$again"; import -window root "$out"; : > "$d/again"; fi
+    if [ -n "$play" ] && kill -0 $a 2>/dev/null && [ "$(convert "$out" -format %k info:)" != 1 ]; then
+      wc -l < "$d/app.log" > "$d/mark"; cp "$out" "$d/p1.png"; sleep 1; import -window root "$d/p2.png"
+      for i in $LOOK_INPUT; do
+        case $i in
+          key:*) xdotool mousemove 640 400 key "${i#key:}" ;;
+          click:*) xy=${i#click:}; xdotool mousemove "${xy%,*}" "${xy#*,}" click 1 ;;
+          click) xdotool mousemove 640 400 click 1 ;;
+        esac >/dev/null 2>&1
+        sleep 0.3
+      done
+      sleep "${LOOK_PLAY_SECS:-2}"; import -window root "$d/p3.png"; cp "$d/p3.png" "$out"; : > "$d/played"
+    fi; kill $a' look "$out" "$secs" "$d" "$@"
   [ -e "$d/alive" ] && alive=yes || alive=no
   # (said as the other display says it: the picture was taken once more after a second wait)
   [ -e "$d/again" ] && secs="$secs and again after $again more"
@@ -155,4 +202,18 @@ if [ -n "$page" ] && [ -s "$d/app.log" ]; then
 else
   grep -avE 'Gdk-|gdk_seat|dconf|glxtest|UA override|DBus|OnProxyReady|nsSigHandlers|MESA|failed to open device|^ *$' "$d/app.log" | tail -8 | cut -c1-300 | sed 's/^/program: /'
 fi
-[ "${c:-2}" -gt 1 ]
+# the play: does it move by itself, does it answer the input, and what did it say after the input
+answered=yes
+if [ -e "$d/played" ] && [ -s "$d/p2.png" ] && [ -s "$d/p3.png" ]; then
+  self=$(differ "$d/p1.png" "$d/p2.png"); after=$(differ "$d/p2.png" "$d/p3.png")
+  echo "the play: input $LOOK_INPUT"
+  if [ "${self:-0}" -gt 200 ]; then echo "  it moves by itself: ${self} pixels changed in one second without input"; else echo "  it stands still without input"; fi
+  if [ "${after:-0}" -gt 200 ]; then echo "  after the input: ${after} pixels changed"
+  elif [ "${self:-0}" -le 200 ]; then answered=no; echo "  NOTHING ANSWERED THE INPUT: the picture is the same before and after it, and it was standing still"
+  else echo "  after the input: ${after} pixels changed"; fi
+  tail -n +$(( $(cat "$d/mark" 2>/dev/null || echo 0) + 1 )) "$d/app.log" > "$d/after.log"
+  if [ -n "$page" ]; then said "$d/after.log" | grep '^error' | head -5 | cut -c1-300 | sed 's/^/  after the input the page said: /'; fi
+  [ -n "$page" ] && said "$d/after.log" | grep -q '^error' && answered=no
+elif [ -e "$d/noplay" ]; then cat "$d/noplay"
+fi
+[ "${c:-2}" -gt 1 ] && [ $answered = yes ]
