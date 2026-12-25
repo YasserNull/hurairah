@@ -115,8 +115,10 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
 else
   export again; xvfb-run -a -s '-screen 0 1280x800x24' sh -c 'out=$1; secs=$2; d=$3; shift 3
     "$@" >"$d/app.log" 2>&1 & a=$!; sleep "$secs"; kill -0 $a 2>/dev/null && : >"$d/alive"; import -window root "$out"
-    if [ -e "$d/alive" ] && [ "$(convert "$out" -format %k info:)" = 1 ]; then sleep "$again"; import -window root "$out"; fi; kill $a' look "$out" "$secs" "$d" "$@"
+    if [ -e "$d/alive" ] && [ "$(convert "$out" -format %k info:)" = 1 ]; then sleep "$again"; import -window root "$out"; : > "$d/again"; fi; kill $a' look "$out" "$secs" "$d" "$@"
   [ -e "$d/alive" ] && alive=yes || alive=no
+  # (said as the other display says it: the picture was taken once more after a second wait)
+  [ -e "$d/again" ] && secs="$secs and again after $again more"
 fi
 
 if [ $alive = yes ]; then echo "the program was still running after $secs seconds"; else echo "the program had ended before the picture was taken$code"; fi
