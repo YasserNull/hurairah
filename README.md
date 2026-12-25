@@ -139,6 +139,18 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   them (`~/.hurairah/look.flip` keeps the answer for that version).
   When the graphics card gives the page no WebGL (a model can fill its memory), the page is opened again and drawn by the
   processor, and the report says so.
+  The play: with `LOOK_INPUT='click key:space'` before it (xdotool's key names, `click` or `click:X,Y`), after the
+  picture it takes a second one a second later, sends that input with `xdotool` on the hidden display's X server (Xvfb,
+  or Xwayland for weston), takes a third, and says whether the work moves by itself, whether it answered the input
+  (`NOTHING ANSWERED THE INPUT`), and what the page said after it. A work that stood still and did not answer, or a page
+  error after the input, fails the look. It needs `xdotool` and ImageMagick's `compare`; without them the report says
+  the play could not run. The plan gives the keys and clicks the user uses (`input` in the to-do list), and the look that
+  a test's "works" has to stand plays with them (or with a click, Space, Enter and Up when the plan gives none).
+- Logic is tested without a screen: the programmer keeps rules, state, movement, maths and scoring in functions with no
+  drawing or input in them, each with a test on real cases (a page's script stays a plain script that node can load
+  too, where node is installed), and the planner puts that step before the one that draws it. A step the plan says shows
+  nothing, that wrote code and was checked only by a look, is asked once for a test of its logic
+  (`· step 2/5: its only check was a look at the screen, asking for a test of its logic`).
 - The result is opened after each step (needs what `look.sh` needs, and `/command auto` or a yes for the chat). The
   plan says how the user opens it (`open` in the to-do list: a page's file or address, or the program's command) and what
   must be seen after each step that changes it (`shows`); a plan that says neither for work with a page, or shows
