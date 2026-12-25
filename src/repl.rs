@@ -5116,6 +5116,17 @@ impl Repl {
                 self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
                 return Some(self.submit_now(&prompt, tx));
             }
+            // a step the plan says shows nothing (its logic) whose only check was a look at the screen: a picture says
+            // nothing of rules and sums, so it is asked once for a test that runs its logic without a screen
+            if !dr.asked && dr.wrote && self.sw.command.on() && n < todo::MAX_STEPS && self.shows_of(&dr.text).trim().is_empty() && self.look_at.is_some() && dr.check.as_ref().map(|c| tools::look::is_look(&c.cmd)).unwrap_or(false) {
+                let i = self.todo.iter().position(|t| t.text == dr.text).unwrap_or(0);
+                let total = self.todo.len();
+                out(&format!("{}· step {}/{}: its only check was a look at the screen, asking for a test of its logic{}\n", dim, i + 1, total, r));
+                let prompt = todo::logic_prompt(i, total, &dr.text);
+                self.sum.steps += 1;
+                self.drive = Some(Drive { n: n + 1, asked: true, ..dr });
+                return Some(self.submit_now(&prompt, tx));
+            }
             // its check was cut off (it ran on past the time limit, or a signal ended it): that says nothing of the work.
             // Once more in a form that ends, before the step is called failed for it (a real run's step was reported
             // not completed for a program that has no end, and its work was right)
