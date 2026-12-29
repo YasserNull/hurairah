@@ -63,7 +63,15 @@ impl Repl {
             return None;
         };
         let p = self.part.as_mut()?;
-        let after = diff::take(&root);
+        let mut after = diff::take(&root);
+        // what was made only to test the work is no part of it: a real run's testing turn wrote a tool that sends clicks,
+        // and more than an hour went into reviews and fixes of that tool, for a calculator that was done
+        if let Some(b) = &self.before_test {
+            for f in diff::made_for_test(b, &after) {
+                after.files.remove(&f);
+                p.snap.files.remove(&f);
+            }
+        }
         let changes = diff::text(&p.snap, &after, review::MAX_DIFF);
         if changes.trim().is_empty() {
             self.part = None;

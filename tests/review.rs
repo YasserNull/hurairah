@@ -164,3 +164,23 @@ fn the_reviewer_traces_the_entry_flow() {
     let r = hurairah::review::REVIEWER;
     assert!(r.contains("Trace the flow from the program's entry point") && r.contains("builds but never starts its work"));
 }
+
+#[test]
+fn a_file_made_while_testing_is_the_tests_own_unless_the_work_names_it() {
+    use std::collections::BTreeMap;
+    let snap = |v: &[(&str, &str)]| diff::Snapshot { files: v.iter().map(|(p, t)| (p.to_string(), diff::Seen::Text(t.to_string()))).collect::<BTreeMap<_, _>>() };
+    let before = ["main.c", "app.py", "Makefile"].iter().map(|s| s.to_string()).collect();
+    let made = |v: &[(&str, &str)]| {
+        let mut all = vec![("main.c", "#include \"font.h\"\nint xs = 1; /* sender */"), ("app.py", "from calc import f\nimport os"), ("Makefile", "app: main.c\n\tcc main.c")];
+        all.extend_from_slice(v);
+        diff::made_for_test(&before, &snap(&all))
+    };
+    // a tool that sends clicks and a test: nothing of the work speaks of them (a word that is the same is no name)
+    assert_eq!(made(&[("xs.c", "int main(){}"), ("sender.c", "x"), ("test.js", "require('./app')")]), ["sender.c", "test.js", "xs.c"]);
+    // modules the test found missing: named with the end of their name or brought in without it, and what those bring in
+    assert!(made(&[("font.h", "int f();"), ("font.c", "#include \"font.h\""), ("calc.py", "import tokens"), ("tokens.py", "")]).is_empty());
+    // what only a test's own file names is the test's own
+    assert_eq!(made(&[("try.c", "#include \"probe.h\""), ("probe.h", "")]), ["probe.h", "try.c"]);
+    // these languages name no file; notes are no code
+    assert_eq!(made(&[("b.go", "package main"), ("b_test.go", "package main"), ("notes.md", "x")]), ["b_test.go"]);
+}

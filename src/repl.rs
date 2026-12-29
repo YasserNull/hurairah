@@ -1144,6 +1144,7 @@ pub struct Repl {
     before: Option<String>,  // what that look saw, for the first prompt of the request
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
+    before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
@@ -1769,6 +1770,7 @@ impl Repl {
             report: None,
             look_errors: vec![],
             look_known: vec![],
+            before_test: None,
             unplanned: 0,
             sized: false,
             text_code_asked: false,
@@ -2860,6 +2862,7 @@ impl Repl {
         self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
+        self.before_test = None;
         self.unplanned = 0;
         self.sized = false;
         self.text_code_asked = false;
@@ -6102,6 +6105,14 @@ impl Repl {
         self.stopped_request = false;
     }
 
+    // the code files that were made only to test this request's work
+    fn test_files(&self) -> Vec<String> {
+        match (&self.before_test, self.project_root()) {
+            (Some(b), Some(root)) => crate::review::diff::made_for_test(b, &crate::review::diff::take(&root)),
+            _ => vec![],
+        }
+    }
+
     // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
     // them: run or write tests, read the output and logs, fix until it passes. Once per request.
     fn test_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
@@ -6111,11 +6122,16 @@ impl Repl {
             return None;
         }
         let _ = self.refresh_index();
-        let changed = changed_files(&self.at_start, &self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>());
+        let mut changed = changed_files(&self.at_start, &self.index.iter().map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>());
+        let own = self.test_files();
+        changed.retain(|p| !own.contains(p));
         if changed.is_empty() {
             return None;
         }
         self.tested = true;
+        if self.before_test.is_none() {
+            self.before_test = self.project_root().map(|r| crate::review::diff::take(&r).files.into_keys().collect());
+        }
         out(&format!("{}· tests: {} file{} changed, testing them{}\n", self.c(DIM), changed.len(), if changed.len() == 1 { "" } else { "s" }, self.c(RESET)));
         // the steps of this request are over: the testing turn is not one of them
         self.drive = None;
@@ -6212,8 +6228,10 @@ impl Repl {
             None => "not shown - the test gave no result".into(),
         };
         let _ = self.refresh_index();
-        // (its scripts in hidden folders are no change to the work, and what it says in other words is no other result)
-        let now = self.index.iter().filter(|f| !f.path.split('/').any(|p| p.starts_with('.'))).map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>();
+        // (its scripts in hidden folders and the files made only for the test are no change to the work, and what it says in
+        // other words is no other result)
+        let own = self.test_files();
+        let now = self.index.iter().filter(|f| !f.path.split('/').any(|p| p.starts_with('.')) && !own.contains(&f.path)).map(|f| (f.path.clone(), f.hash.clone())).collect::<Vec<_>>();
         if self.result_rounds >= todo::MAX_GO_ON || self.result_before.as_ref() == Some(&now) {
             self.testing = false;
             self.unshown = Some(why);
@@ -7378,7 +7396,12 @@ impl Repl {
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn
         if call.name == "command" && self.fix_on() {
             let cwd = std::env::current_dir().unwrap_or_default();
-            let errs = tools::errors::failed(text, &cwd);
+            let mut errs = tools::errors::failed(text, &cwd);
+            // errors in what was made only for the test get no steps: the turn that wrote it fixes it or leaves it
+            if let (false, Some(root)) = (errs.is_empty(), self.project_root()) {
+                let own: Vec<std::path::PathBuf> = self.test_files().iter().map(|f| root.join(f)).collect();
+                errs.retain(|e| !own.contains(&cwd.join(&e.file)));
+            }
             // few of them, or work small enough to have no plan: the turn that met them fixes them where it is
             let small = !self.listed && (1..=todo::UNPLANNED_MOST).contains(&self.unplanned);
             if errs.len() > tools::errors::FEW && !small {

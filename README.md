@@ -112,7 +112,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it
   passes. Once per request, after its steps; it needs `/command` on and a project index. What the testing turn
-  changes is read by the code reviewer like any other part. The testing turn runs the program itself, with a time
+  changes is read by the code reviewer like any other part. A code file it makes that nothing else in the project names
+  is there only for the test (a script, a tool that sends clicks): it is not reviewed, its errors become no steps, and a
+  change to it is no change to the work. The testing turn runs the program itself, with a time
   limit, and reads its output and exit code: `ls`, `file` or a build only show that it exists. A program that keeps
   running (a window, a server) passes only with evidence (a server answering, its logs, `xvfb-run` with `xdotool`
   or `xwininfo` where installed), and when it cannot be checked the model says so. A testing turn that only looked

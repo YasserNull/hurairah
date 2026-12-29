@@ -4,7 +4,7 @@
 // (the programmer expert asks it to), so `git diff` of the working tree would often show nothing.
 
 use crate::init::scan;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -193,6 +193,36 @@ pub fn text(before: &Snapshot, after: &Snapshot, max: usize) -> String {
         }
     }
     crate::tools::head_tail(&s, max / 2)
+}
+
+// The code files that came while the work was tested (`before`: the files there were) and that nothing else in the project
+// speaks of: a test's own tools, no part of the work. A module that the test found missing is named by the file that uses it.
+pub fn made_for_test(before: &BTreeSet<String>, after: &Snapshot) -> Vec<String> {
+    let mut made: Vec<&String> = after.files.keys().filter(|p| !before.contains(*p) && is_code(p) && !joins_unnamed(p)).collect();
+    loop {
+        let used = made.iter().position(|p| after.files.iter().any(|(q, s)| !made.contains(&q) && is_code(q) && matches!(s, Seen::Text(t) if speaks_of(t, p))));
+        match used {
+            Some(i) => drop(made.remove(i)),
+            None => return made.into_iter().cloned().collect(),
+        }
+    }
+}
+
+// languages whose files are part of a program without any file naming them: such a file is taken for the work, unless its
+// own name says that it is a test
+fn joins_unnamed(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    ["go", "java", "kt", "cs", "swift", "scala"].iter().any(|e| name.ends_with(&format!(".{}", e))) && !name.to_ascii_lowercase().contains("test")
+}
+
+// is the file named in this text: by its name (`#include "a.h"`, `src="js/a.js"`), or by its stem where one is brought in
+// (`import a`, `mod a;`, `require("./a")`)
+fn speaks_of(text: &str, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map(|s| s.0).filter(|s| !s.is_empty()).unwrap_or(name);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let at = |l: &str, w: &str| l.match_indices(w).any(|(i, _)| !l[..i].ends_with(|c: char| word(c) || c == '-') && !l[i + w.len()..].starts_with(word));
+    text.lines().any(|l| at(l, name) || (["include", "import", "from", "mod", "use", "require", "source"].iter().any(|k| at(l, k)) && at(l, stem)))
 }
 
 // every file that differs between two snapshots (prose and plain text too), in path order: what /fission's report
