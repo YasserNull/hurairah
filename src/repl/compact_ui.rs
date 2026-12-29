@@ -8,6 +8,14 @@
 use super::*;
 use crate::compact;
 
+// what goes on once the chat is compacted
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Then {
+    Idle,   // /compact: nothing
+    Ask,    // a turn is under way: its request
+    Review, // the code review, which had no room at the end of the chat
+}
+
 impl Repl {
     // the next prompt's size in tokens, as near as this side can tell
     pub(super) fn next_prompt(&self) -> u64 {
@@ -23,7 +31,7 @@ impl Repl {
     }
 
     // something new since the last compaction (a compacted chat that is still large is not compacted again and again)
-    fn grew(&self) -> bool {
+    pub(super) fn grew(&self) -> bool {
         let real = self.messages.iter().filter(|m| !compact::is_summary(m) && m.get("role").and_then(Json::as_str) != Some("system")).count();
         real >= 2 && self.compacted_at.map(|n| self.messages.len() > n).unwrap_or(true)
     }
@@ -38,13 +46,13 @@ impl Repl {
     // every request of the chat goes through here: compacted first when it is time
     pub(super) fn request(&mut self, tx: &Sender<Ev>) -> Step {
         if self.compact_due() {
-            return self.compact_start(true, tx);
+            return self.compact_start(Then::Ask, tx);
         }
         Step::Answering(self.ask(tx.clone()))
     }
 
-    // /compact (open: false, between turns) or /auto-compact before a request (open: true)
-    pub(super) fn compact_start(&mut self, open: bool, tx: &Sender<Ev>) -> Step {
+    // /compact (between turns), /auto-compact before a request, or before a review that does not fit
+    pub(super) fn compact_start(&mut self, then: Then, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let used = self.next_prompt();
         let of = match self.model.ctx {
@@ -54,7 +62,7 @@ impl Repl {
         let room = self.model.ctx.map(|c| compact::budget(used, c)).unwrap_or(Some(compact::MIN_ROOM * 4));
         let Some(max) = room else {
             out(&format!("{}· compacting{}: no room left for a summary, so the chat goes on from what is kept word for word{}\n", d, of, r));
-            return self.compact_apply(open, String::new(), tx);
+            return self.compact_apply(then, String::new(), tx);
         };
         out(&format!("{}· compacting{}: the model writes a summary of the chat{}\n", d, of, r));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -71,24 +79,27 @@ impl Repl {
         if let Json::Obj(kv) = &mut req {
             kv.push(("max_tokens".to_string(), Json::Num(max as f64)));
         }
-        crate::debuglog::log("compact start", vec![("used", Json::Num(used as f64)), ("max", Json::Num(max as f64)), ("open", Json::Bool(open))]);
+        crate::debuglog::log("compact start", vec![("used", Json::Num(used as f64)), ("max", Json::Num(max as f64)), ("then", Json::str(&format!("{:?}", then)))]);
         let (ep, c2, tx) = (self.ep.clone(), cancel.clone(), tx.clone());
         thread::spawn(move || {
             // only the summary's text: thinking is not a summary
             let res = learn::server::ask(&ep, &req, None, c2).map(|v| v.content);
-            let _ = tx.send(Ev::CompactEnd(open, res));
+            let _ = tx.send(Ev::CompactEnd(then, res));
         });
         Step::Learning(Learning { cancel, started: Instant::now(), phase: String::new() })
     }
 
-    pub(super) fn compact_done(&mut self, l: Learning, open: bool, res: Result<String, String>, tx: &Sender<Ev>) -> Step {
+    pub(super) fn compact_done(&mut self, l: Learning, then: Then, res: Result<String, String>, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let summary = match res {
             Err(e) if e == "stopped" || l.cancel.load(Ordering::Relaxed) => {
                 out(&format!("{}compacting stopped: the chat is as it was{}\n\n", d, r));
-                if open {
+                if then != Then::Idle {
                     self.stopped_request = true;
                     self.drive = None;
+                    if then == Then::Review {
+                        self.part = None;
+                    }
                     self.end_jobs();
                 }
                 return Step::Idle;
@@ -105,10 +116,10 @@ impl Repl {
                 s
             }
         };
-        self.compact_apply(open, summary, tx)
+        self.compact_apply(then, summary, tx)
     }
 
-    fn compact_apply(&mut self, open: bool, summary: String, tx: &Sender<Ev>) -> Step {
+    fn compact_apply(&mut self, then: Then, summary: String, tx: &Sender<Ev>) -> Step {
         let (d, r) = (self.c(DIM), self.c(RESET));
         let before = self.next_prompt();
         let mut todo = if self.todo.is_empty() { vec![] } else { todo::lines(&self.todo) };
@@ -123,7 +134,10 @@ impl Repl {
         } else {
             self.archive.push(old);
         }
-        self.messages = compact::rebuild(&self.messages, &summary, &todo, open);
+        self.messages = match then {
+            Then::Review => compact::rebuild_answered(&self.messages, &summary, &todo),
+            _ => compact::rebuild(&self.messages, &summary, &todo, then == Then::Ask),
+        };
         self.prompt_used = 0;
         self.used_len = 0;
         self.compacted_at = Some(self.messages.len());
@@ -131,11 +145,14 @@ impl Repl {
         crate::debuglog::log("compact", vec![("before", Json::Num(before as f64)), ("after", Json::Num(after as f64)), ("summary_chars", Json::Num(summary.chars().count() as f64))]);
         out(&format!("{}· compacted: ~{} tokens → ~{}{}\n", d, before, after, r));
         self.save();
-        if open {
-            return Step::Answering(self.ask(tx.clone()));
+        match then {
+            Then::Ask => Step::Answering(self.ask(tx.clone())),
+            Then::Review => self.review_again(tx),
+            Then::Idle => {
+                out("\n");
+                Step::Idle
+            }
         }
-        out("\n");
-        Step::Idle
     }
 
     // /compact
@@ -144,7 +161,7 @@ impl Repl {
             out(&format!("{}nothing to compact yet{}\n", self.c(DIM), self.c(RESET)));
             return Step::Idle;
         }
-        self.compact_start(false, tx)
+        self.compact_start(Then::Idle, tx)
     }
 }
 

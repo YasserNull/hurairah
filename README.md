@@ -226,7 +226,9 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   the check again (`· fixing what the review found (round 1 of 2)`); after 2 such rounds a last review says what is
   still open, which is written to `.hurairah/review.md`. Notes, plain text and lock files are not reviewed. The
   reviewer asks at the end of the chat (like the advisor), so the server's cache is kept, and its message is not
-  kept in the chat. Each step, a piece of about 150 lines, is written, checked and reviewed before the next; a
+  kept in the chat. When the chat is too full for the review to fit after it, the chat is compacted first (as
+  `/compact` does, with your last message and its answer kept after the summary) and then reviewed; with
+  `/auto-compact off` the work goes on without that review. Each step, a piece of about 150 lines, is written, checked and reviewed before the next; a
   line that is there for a reason the code does not show (a version, a system, a compiler, a bug it works around)
   gets a short comment saying it. The request's summary line counts the reviews (`3 reviews (2 findings to fix, 1
   open)`).

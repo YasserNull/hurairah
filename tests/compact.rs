@@ -141,3 +141,19 @@ fn the_estimate_counts_text_and_calls() {
     let e = compact::estimate(&chat());
     assert!(e > 20 && e < 200, "{}", e);
 }
+
+#[test]
+fn a_chat_compacted_for_a_review_keeps_the_last_message_and_its_answer() {
+    let mut c = chat();
+    c.push(call("c4", "command", r#"{"command":"cargo test"}"#));
+    c.push(result("c4", "1 passed"));
+    c.push(m("assistant", "tests added\nResult: works"));
+    let out = compact::rebuild_answered(&c, "Goal: parser", &[]);
+    assert_eq!(out.len(), 5);
+    assert!(compact::is_summary(&out[1]) && content(&out[2]) == compact::ACK);
+    // answered, so nothing says that work on it goes on
+    assert_eq!(content(&out[3]), "now add tests");
+    assert_eq!(content(&out[4]), "tests added\nResult: works");
+    // a worker's report is its last answer, not the line that takes the summary
+    assert_eq!(hurairah::fission::worker_summary(&out), "tests added\nResult: works");
+}

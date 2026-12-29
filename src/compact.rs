@@ -227,6 +227,25 @@ pub fn rebuild(messages: &[Json], summary: &str, todo: &[String], open: bool) ->
     out
 }
 
+// The chat compacted between two turns to make room for a helper's request at its end (the code review). The user's last
+// message and the answer to it follow the summary: with the answer in the summary only, the next turn did not see that
+// the message was answered, and a worker's report would be the line that takes the summary.
+pub fn rebuild_answered(messages: &[Json], summary: &str, todo: &[String]) -> Vec<Json> {
+    let mut out = rebuild(messages, summary, todo, true);
+    let from = messages.iter().rposition(|m| role(m) == "user").map(|i| i + 1).unwrap_or(messages.len());
+    let answer = messages[from..].iter().rev().find(|m| role(m) == "assistant" && !text(m).trim().is_empty()).map(|m| ends(text(m).trim(), MAX_FIRST));
+    // (no message of the user's follows an earlier summary: there is nothing to answer)
+    if let (Some(answer), Some("user")) = (answer, out.last().map(role)) {
+        if let Some(Json::Obj(kv)) = out.last_mut() {
+            for (_, v) in kv.iter_mut().filter(|(k, _)| k == "content") {
+                *v = Json::str(v.as_str().unwrap_or("").trim_end_matches(CONTINUE_NOTE).trim_end());
+            }
+        }
+        out.push(Json::obj(vec![("role", Json::str("assistant")), ("content", Json::str(&answer))]));
+    }
+    out
+}
+
 // tokens a list of messages may take: UTF-8 bytes over 3 (code is about 3.5 bytes a token, Arabic about 2 to 3:
 // this guesses high, so the chat is compacted a little early rather than late)
 pub fn estimate(messages: &[Json]) -> u64 {

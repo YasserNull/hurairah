@@ -219,3 +219,68 @@ fn no_review_when_nothing_changed_or_it_is_off() {
     assert!(out.contains("code-reviewer off") && !out.contains("code review:"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 2);
 }
+
+// a model with a context of 10000 tokens; the turn that writes calc.py ends with `used` of them taken. `refuse`: the
+// server takes no review before the chat is compacted
+fn with_context(used: u64, refuse: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+    server(Box::new(move |path, body, n| {
+        if path.starts_with("/v1/models") {
+            return http("application/json", r#"{"object":"list","data":[{"id":"m","object":"model","context_length":10000}]}"#);
+        }
+        if let Some(r) = base(path) {
+            return r;
+        }
+        if body.contains("The context of this chat is nearly full") {
+            return reviewed("Goal: a calc. Done: start() is written.");
+        }
+        if body.contains("You are the code reviewer") {
+            if refuse && !body.contains("Goal: a calc.") {
+                let e = r#"{"error":{"message":"request exceeds the context window: prompt (12000 tokens) leaves no room to answer"}}"#;
+                return format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", e.len(), e);
+            }
+            return reviewed("OK");
+        }
+        if n == 1 {
+            return sse(&[call("c1", "command", r#"{"cmd": "printf 'def start():\n    state = 2\n' > calc.py && python3 -c 1"}"#), done("tool_calls")]);
+        }
+        let end = format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":{},"completion_tokens":10}}}}"#, used);
+        sse(&[content("WROTE-START it is done."), end])
+    }))
+}
+
+const SMALL: &str = "/command auto\n/tests off\n/edit-only off\n/auto-compact 95\nmake start\n";
+
+fn of<'a>(got: &'a [String], what: &str) -> Vec<&'a String> {
+    got.iter().filter(|b| b.contains(what)).collect()
+}
+
+#[test]
+fn a_review_with_no_room_in_the_chat_is_asked_after_a_compaction() {
+    // no room as this side counts it, and room as it counts but not for the server
+    for (used, refuse) in [(8500, false), (2000, true)] {
+        let (port, got) = with_context(used, refuse);
+        let (out, _) = run(port, SMALL);
+        assert!(out.contains("the chat is compacted first") && out.contains("· code review: nothing to fix"), "{}", out);
+        assert!(!out.contains("code review failed") && out.contains("1 review") && !out.contains("2 reviews"), "{}", out);
+        let got = got.lock().unwrap();
+        assert_eq!(of(&got, "The context of this chat is nearly full").len(), 1, "{}", out);
+        let reviews = of(&got, "You are the code reviewer");
+        assert_eq!(reviews.len(), if refuse { 2 } else { 1 }, "{}", out);
+        // it reads the summary, the answer and what changed
+        let r = reviews.last().unwrap();
+        assert!(r.contains("Goal: a calc.") && r.contains("WROTE-START") && r.contains("+def start():"), "{}", r);
+        assert_eq!(got.len(), if refuse { 5 } else { 4 }, "{}", out);
+    }
+}
+
+#[test]
+fn a_review_that_fits_compacts_nothing_and_neither_does_auto_compact_off() {
+    let (port, got) = with_context(2000, false);
+    let (out, _) = run(port, SMALL);
+    assert!(!out.contains("· compact"), "{}", out);
+    assert!(out.contains("· code review: nothing to fix"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 3, "{}", out);
+    let (port, _) = with_context(2000, true);
+    let (out, _) = run(port, &SMALL.replace("compact 95", "compact off"));
+    assert!(out.contains("code review failed") && !out.contains("· compact"), "{}", out);
+}

@@ -888,7 +888,7 @@ enum Ev {
     AdviseText(Box<AdvisePending>, Result<String, String>), // /advisor: the model's rewrite
     ReviewEnd(Result<String, String>), // /code-reviewer: the reviewer's answer on the part just written
     ServerBack(bool),                  // /continue: the server answers again (false: the wait was stopped or ran out)
-    CompactEnd(bool, Result<String, String>), // /compact, /auto-compact: the model's summary (true: a turn waits on it)
+    CompactEnd(compact_ui::Then, Result<String, String>), // /compact, /auto-compact: the model's summary, and what waits on it
     Web(hub::Input),  // the web page: a line, an option's key, or stop
     WebKeys(Vec<u8>), // a web input as the bytes a terminal would send (taken as Bytes)
 }
@@ -2733,9 +2733,9 @@ impl Repl {
                         next = Some(self.advise_text(l, *p, res, &tx));
                     }
                 }
-                Ev::CompactEnd(open, res) => {
+                Ev::CompactEnd(then, res) => {
                     if let Step::Learning(l) = std::mem::replace(&mut busy, Step::Idle) {
-                        next = Some(self.compact_done(l, open, res, &tx));
+                        next = Some(self.compact_done(l, then, res, &tx));
                     }
                 }
                 Ev::ReviewEnd(res) => {
@@ -4982,7 +4982,7 @@ impl Repl {
                 out(&format!("{}· the server says the request is longer than the context ({}): compacting{}\n", dim, cut(&e, 120), r));
                 self.prompt_used = self.prompt_used.max(self.model.ctx.unwrap_or(0));
                 self.used_len = self.messages.len();
-                self.compact_start(true, tx)
+                self.compact_start(compact_ui::Then::Ask, tx)
             }
             Err(StreamError::Failed(e)) if a.sent_tools && a.content.is_empty() && self.mode == Mode::Native && refuses_tools(&e) => {
                 // llama-server without --jinja takes no tools in the request: the model writes calls as text

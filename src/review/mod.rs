@@ -18,6 +18,8 @@ pub const MAX_ROUNDS: usize = 2; // review, fix, review, fix: then the work goes
 pub const MAX_FINDINGS: usize = 12; // only stops a broken reply from filling the turn
 pub const MAX_DIFF: usize = 16_000; // bytes of changes the reviewer reads at most (the start and the end are kept)
 
+pub const ANSWER_ROOM: u64 = 2048; // tokens of the context left for the reviewer's answer: one cut short reads as "nothing to fix"
+
 pub const NOTE: &str = "[This message is from the assistant's code reviewer, not the user, and it is not part of the chat: answer it with text only, in the form it asks for, and call no tool.]";
 
 #[derive(Debug, Clone, Copy, PartialEq)]

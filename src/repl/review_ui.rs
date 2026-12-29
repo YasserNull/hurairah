@@ -5,6 +5,7 @@
 // still open, which is written to .hurairah/review.md. A part that changed no code is not reviewed.
 
 use super::*;
+use super::compact_ui::{too_long, Then};
 use crate::review::{self, diff};
 
 pub(super) struct Part {
@@ -79,16 +80,34 @@ impl Repl {
             self.part = None;
             return None;
         }
-        p.round += 1;
         let files = diff::paths(&p.snap, &after);
-        let msgs = review::request(&p.text, &changes, p.round);
-        let what = if p.round == 1 { "reading what this part changed".to_string() } else { format!("reading the part again after the fixes (review {})", p.round) };
+        let round = p.round + 1;
+        let msgs = review::request(&p.text, &changes, round);
+        // no room for it at the end of the chat: a real run's review was refused by the server (32445 tokens of 32036) and
+        // the work went on unreviewed. The chat is compacted first, which its next turn needed anyway
+        let need = self.next_prompt() + crate::compact::estimate(&msgs) + review::ANSWER_ROOM;
+        if self.model.ctx.map(|c| need > c).unwrap_or(false) && self.sw.compact > 0 && self.grew() {
+            out(&format!("{}· code review: no room for it at the end of the chat, so the chat is compacted first{}\n", self.c(DIM), self.c(RESET)));
+            return Some(self.compact_start(Then::Review, tx));
+        }
+        if let Some(p) = self.part.as_mut() {
+            p.round = round;
+        }
+        let what = if round == 1 { "reading what this part changed".to_string() } else { format!("reading the part again after the fixes (review {})", round) };
         out(&format!("{}· code review: {} ({}){}\n", self.c(DIM), what, cut(&files.join(", "), 100), self.c(RESET)));
         self.sum.reviews += 1;
         let tx2 = tx.clone();
         Some(self.in_chat_thread(msgs, review::NOTE, move |res| {
             let _ = tx2.send(Ev::ReviewEnd(res));
         }))
+    }
+
+    // the chat was compacted to make room for the review: it is asked now
+    pub(super) fn review_again(&mut self, tx: &Sender<Ev>) -> Step {
+        match self.review_part(tx) {
+            Some(s) => s,
+            None => self.after_review(tx),
+        }
     }
 
     // the reviewer's answer: nothing to fix (the work goes on), findings (a turn that fixes them), or, after
@@ -103,6 +122,15 @@ impl Repl {
                 self.stopped_request = true;
                 self.end_jobs();
                 return Step::Idle;
+            }
+            // it took more tokens than this side guessed: once more, after a compaction (then nothing is new since the last one)
+            Err(e) if too_long(&e) && self.part.is_some() && self.sw.compact > 0 && self.grew() => {
+                out(&format!("{}· code review: the server says it is longer than the context ({}): the chat is compacted first{}\n", d, cut(&e, 120), r));
+                if let Some(p) = self.part.as_mut() {
+                    p.round -= 1;
+                }
+                self.sum.reviews = self.sum.reviews.saturating_sub(1);
+                return self.compact_start(Then::Review, tx);
             }
             Err(e) => {
                 out(&format!("{}· code review failed ({}): the work goes on without it{}\n", d, cut(&e, 100), r));
