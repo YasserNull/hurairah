@@ -2905,12 +2905,14 @@ impl Repl {
         if self.sw.experts && crate::experts::mentioned(line).iter().any(|n| n == "planner") {
             self.planner_named = true;
         }
+        let mut window_note = None;
         // the first prompt of a request is the user's (or the advisor's rewrite of it): /fission's workers get it
         if self.request_line.is_none() {
             self.request_line = Some(line.to_string());
             tools::look::for_request(line);
+            window_note = tools::look::asks_empty(line).then(|| tools::look::EMPTY_NOTE.to_string());
         }
-        let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
+        let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note, window_note].into_iter().flatten().collect();
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };
         let mut m = msg("user", &text);
         // the lessons and a matching topic's verified lines go before the message (kept apart from it)

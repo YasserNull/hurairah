@@ -1445,3 +1445,18 @@ fn a_test_that_fails_at_the_limit_of_calls_goes_on_with_what_failed_and_stops_wh
     assert!(out.contains("· this work is not shown to work: fails - it still ends with 5"), "{}", out);
     assert_eq!(got.len(), 12, "{}", out);
 }
+
+#[test]
+fn a_request_for_an_empty_interface_says_that_it_is_a_window() {
+    let noted = |asked: &str| {
+        let (port, got) = server(Box::new(|path, _body, _n| match models_and_props(path, "") {
+            Some(r) => r,
+            None => sse(&[content("ok"), done("stop")]),
+        }));
+        run(port, &format!("{}\n", asked));
+        let got = got.lock().unwrap();
+        got.iter().any(|b| b.contains("An empty interface is a window"))
+    };
+    assert!(noted("تطبيق بلغة c واجهة فارغة"));
+    assert!(!noted("fix the blank window"));
+}

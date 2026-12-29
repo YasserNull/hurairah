@@ -27,7 +27,7 @@ fn text(m: &Json, k: &str) -> String {
 
 // a question as it was typed, without the note an @mention or a skill added
 pub fn asked(t: &str) -> &str {
-    let end = ["\n\n(The user named", "\n\n(The work needs skills", "\n\n(Load the saved skills"].iter().filter_map(|m| t.find(m)).min().unwrap_or(t.len());
+    let end = ["\n\n(The user named", "\n\n(The work needs skills", "\n\n(Load the saved skills", "\n\n(An empty interface is"].iter().filter_map(|m| t.find(m)).min().unwrap_or(t.len());
     t[..end].trim_end()
 }
 

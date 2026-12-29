@@ -38,6 +38,10 @@ pub fn asks_empty(request: &str) -> bool {
     })
 }
 
+// goes with such a request: three real runs of three wrote a program that opens no window ("an empty interface: nothing
+// is shown") and made the window only when it was tested
+pub const EMPTY_NOTE: &str = "(An empty interface is a window that opens, stays open until the user closes it, and has nothing in it.)";
+
 // every look from now on, the model's own too, is told whether an empty window is right (look.sh reads it)
 pub fn for_request(request: &str) {
     if asks_empty(request) {
