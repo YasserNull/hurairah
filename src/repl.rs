@@ -1144,6 +1144,7 @@ pub struct Repl {
     before: Option<String>,  // what that look saw, for the first prompt of the request
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
+    unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
@@ -1768,6 +1769,7 @@ impl Repl {
             report: None,
             look_errors: vec![],
             look_known: vec![],
+            unplanned: 0,
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2858,6 +2860,7 @@ impl Repl {
         self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
+        self.unplanned = 0;
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -5169,9 +5172,6 @@ impl Repl {
         self.start_next(n, tx)
     }
 
-    // /steps with the experts: no plan was made for this request yet (no planner, no to-do list, no step), so a
-    // change to the code waits for it: the plan comes first for every work request, whether or not the advisor
-    // named the planner (a prompt it passed as clear went straight to the code)
     // what the request named that has to come before code: experts not called yet, and named skills not saved yet
     // (with the skills expert not called). Steps' turns and /fission workers are past it.
     fn named_first(&self) -> Vec<String> {
@@ -5196,8 +5196,40 @@ impl Repl {
         v
     }
 
+    // /steps with the experts: no plan was made for this request yet (no planner, no to-do list, no step). More code than
+    // a small program or change has (past_unplanned) waits for it, whether or not the advisor named the planner
     fn plan_first(&self) -> bool {
         self.sw.steps && self.sw.todo && self.sw.experts && self.drive.is_none() && !self.planner_used && !self.todo_new && !self.listed && !self.plan_only && self.fission.as_ref().map(|f| !f.working()).unwrap_or(true)
+    }
+
+    // would this call's code go past what a request writes with no plan?
+    fn past_unplanned(&self, call: &Call) -> bool {
+        // (what a testing turn or a review's fix turn writes is a test or a repair of work that is there)
+        let fixing = self.testing || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false);
+        !fixing && self.plan_first() && self.code_written(call).map(|n| self.unplanned + n > todo::UNPLANNED_LINES).unwrap_or(false)
+    }
+
+    // the lines of code a write, an edit or a command that writes a file adds; None when it writes no code file. Lines
+    // that an edit puts in the place of others are no new ones
+    fn code_written(&self, call: &Call) -> Option<usize> {
+        let lines = |a: &str| call.arg(a).map(|t| t.lines().count()).unwrap_or(0);
+        match call.name.as_str() {
+            "write" => call.arg("path").filter(|p| crate::review::diff::is_code(p.trim())).map(|_| lines("content")),
+            "edit" => call.arg("path").filter(|p| crate::review::diff::is_code(p.trim())).map(|_| {
+                let at = |a: &str| call.json().and_then(|v| v.get(a).and_then(Json::as_f64)).map(|n| n as usize);
+                let gone = at("start").zip(at("end")).map(|(s, e)| (e + 1).saturating_sub(s)).unwrap_or(lines("old"));
+                lines("new").saturating_sub(gone)
+            }),
+            "command" => tools::write::writes_code(&call.arg("cmd")?, &std::env::current_dir().unwrap_or_default()).map(|_| lines("cmd")),
+            _ => None,
+        }
+    }
+
+    // code written outside a step, before there is a list
+    fn count_unplanned(&mut self, call: &Call) {
+        if self.drive.is_none() && !self.listed {
+            self.unplanned += self.code_written(call).unwrap_or(0);
+        }
     }
 
     // /steps: the plan was saved outside a step and no step runs yet: the planning answer is closing
@@ -5226,6 +5258,10 @@ impl Repl {
     fn plan_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
         // `listed`, not todo_new: the testing turn sets todo_new back, and a list made and gone through is a list
         if !self.sw.steps || !self.sw.todo || !(self.planner_used || self.planner_named) || self.plan_asked || self.listed || self.todo_new || self.drive.is_some() {
+            return None;
+        }
+        // the work was small and is written: no steps to go through (its review and its testing turn come next)
+        if (1..=todo::UNPLANNED_LINES).contains(&self.unplanned) {
             return None;
         }
         self.plan_asked = true;
@@ -6606,9 +6642,9 @@ impl Repl {
                     self.tool_line(&format!("{} · not run: first {}", name, first.join(", ")));
                     self.add_result(&call, &todo::named_first_note(&first));
                 }
-                "edit" | "write" if self.plan_first() && call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false) => {
-                    self.tool_line(&format!("{} · not run: plan first (the planner, then the steps)", name));
-                    self.add_result(&call, todo::PLAN_FIRST);
+                "edit" | "write" if self.past_unplanned(&call) => {
+                    self.tool_line(&format!("{} · not run: over {} lines of code, plan first (the planner, then the steps)", name, todo::UNPLANNED_LINES));
+                    self.add_result(&call, &todo::plan_first_note());
                 }
                 "write" if self.later_step_file(&call.arg("path").unwrap_or_default()).is_some() => {
                     let (rel, note) = self.later_step_file(&call.arg("path").unwrap_or_default()).unwrap_or_default();
@@ -6674,12 +6710,12 @@ impl Repl {
                             continue;
                         }
                     }
-                    // no plan yet for this request: a command that writes a code file waits for the plan
-                    if self.plan_first() {
+                    // no plan yet for this request: a command that writes much code waits for the plan
+                    if self.past_unplanned(&call) {
                         let cwd = std::env::current_dir().unwrap_or_default();
                         if let Some(f) = tools::write::writes_code(&cmd, &cwd) {
-                            self.tool_line(&format!("Did not run {} · it writes {}: plan first (the planner, then the steps)", cut(&cmd, 60), f));
-                            self.add_result(&call, todo::PLAN_FIRST);
+                            self.tool_line(&format!("Did not run {} · it writes {}, over {} lines of code: plan first (the planner, then the steps)", cut(&cmd, 60), f, todo::UNPLANNED_LINES));
+                            self.add_result(&call, &todo::plan_first_note());
                             continue;
                         }
                     }
@@ -7040,6 +7076,7 @@ impl Repl {
                     if w.started {
                         self.written.insert(w.path.clone());
                     }
+                    self.count_unplanned(call);
                     if let Some(d) = self.drive.as_mut() {
                         d.changed = true;
                         d.wrote = true;
@@ -7072,6 +7109,7 @@ impl Repl {
         });
         match got {
             Ok((text, e)) => {
+                self.count_unplanned(call);
                 if let Some(p) = checked {
                     let t = self.touched.entry(p).or_insert((e.before, 0));
                     t.1 += e.removed.len();
@@ -7304,6 +7342,7 @@ impl Repl {
             // `git commit` exiting 0
             let cmd = call.arg("cmd").unwrap_or_default();
             let strong = tools::command::runs_or_builds(&cmd);
+            self.count_unplanned(call);
             // a step tried again has to show that it works, also when its new worker wrote nothing
             let again = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) > 0)).unwrap_or(false);
             if let (Some(d), true) = (self.drive.as_mut(), strong) {

@@ -348,7 +348,6 @@ pub fn result(items: &[Item]) -> String {
 // what the model is told once its list is written outside a step, and when it runs a command after that
 pub const PLAN_ONLY: &str = "Not run now: the plan is saved, so this planning answer only finishes in text, and each step comes to you as a turn of its own. Do this in its step.";
 
-// what a change to the project's code gets back when no plan was made for this request yet
 // what a code write gets back while the request's named experts or skills have not been brought in yet
 pub fn named_first_note(first: &[String]) -> String {
     format!("Not done: this request named what comes before any code, and it has not been done yet: {}. Call the expert tool for each named expert (and for a missing skill, the expert tool with name skills, then save and load the skill), follow them, and then write the code in the steps.", first.join("; "))
@@ -373,7 +372,13 @@ pub const TEXT_CODE_LINES: usize = 15;
 // the note for an answer that wrote the program as text before any plan
 pub const TEXT_CODE_NOTE: &str = "Your last answer wrote the program as code in the text, before any plan, so it was dropped: code in an answer's text is not written to any file and skips the plan and the steps. Bring in the experts the request named with the expert tool, save the plan with the to-do tool, and the steps then write the code with the write and edit tools, one part per step.";
 
-pub const PLAN_FIRST: &str = "Not done: work that changes the project's code starts with a plan. Call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.";
+// Code a request may write with no plan, in lines. A small program or change is written, run and tested at once: a real
+// run's whole small page (101 lines, written in under a minute) was dropped for a plan of seven steps
+pub const UNPLANNED_LINES: usize = 250;
+
+pub fn plan_first_note() -> String {
+    format!("Not done: a request writes at most {} lines of code without a plan, and this goes past that. Nothing was written. Work of this size starts with a plan: call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.", UNPLANNED_LINES)
+}
 
 // the note at the end of the planning answer's last request (no tools are offered there)
 pub const PLAN_CLOSE: &str = "The plan is saved in the to-do list. Finish this planning answer now in text only, in a few lines: no tool runs in it (none is offered), and no code is written here. Step 1 then comes to you as a turn of its own, with your tools.";

@@ -1097,16 +1097,17 @@ fn a_step_cannot_mark_the_others_done() {
     assert!(got[3].contains("Not marked done, still open: unit two; unit three"), "the model is told");
 }
 
-// No plan yet for this request (the advisor passed the prompt, no planner was named): the first write of a code
-// file is not run and the model is told to plan first; after the planner and the list, the steps write the code
+// No plan yet for this request (the advisor passed the prompt, no planner was named): a write of more code
+// than a small program has is not run and the model is told to plan first; after the planner and the list, the steps write the code
 #[test]
-fn code_waits_for_a_plan_on_every_work_request() {
+fn much_code_waits_for_a_plan() {
     let (port, got) = server(Box::new(|path, _body, n| {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
         }
+        let long = format!("cat > main.c << 'EOF'\\n{}EOF", "int x;\\n".repeat(300));
         match n {
-            1 => sse(&[command_call(1, "echo 'int main(void){return 0;}' > main.c"), done("tool_calls")]),
+            1 => sse(&[command_call(1, &long), done("tool_calls")]),
             2 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
             3 => sse(&[todo_call("t1", r#"[{"text": "unit one"}]"#), done("tool_calls")]),
             4 => sse(&[content("Planned."), done("stop")]),
@@ -1115,10 +1116,10 @@ fn code_waits_for_a_plan_on_every_work_request() {
         }
     }));
     let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it\n");
-    assert!(out.contains("it writes main.c: plan first (the planner, then the steps)"), "{}", out);
+    assert!(out.contains("it writes main.c, over 250 lines of code: plan first (the planner, then the steps)"), "{}", out);
     assert!(out.contains("· step 1/1: unit one") && out.contains("· Ran echo"), "{}", out);
     let got = got.lock().unwrap();
-    assert!(got[1].contains("starts with a plan. Call the expert tool with name planner"), "the model is told");
+    assert!(got[1].contains("starts with a plan: call the expert tool with name planner"), "the model is told");
     // a command that writes no code file is not held back
     drop(got);
     let (port, _) = server(Box::new(|path, _body, n| {
@@ -1183,6 +1184,42 @@ fn a_list_that_was_gone_through_is_not_asked_for_again() {
     let out = run(port, "/command auto\n/code-reviewer off\nmake it\n");
     assert!(out.contains("· step 1/1: unit one") && out.contains("· tests:"), "{}", out);
     assert!(!out.contains("no to-do list was written"), "{}", out);
+}
+
+// A real run wrote a small page whole in its first answer; it was dropped for a plan, the plan was refused nine times for
+// "steps that do too much", and an hour went by with nothing done. Small code is written with no plan, all of a
+// request's parts counted together, and it is not asked for a list after.
+#[test]
+fn a_small_program_is_written_with_no_plan() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let write = |id: &str, lines: usize, append: bool| named_call(id, "write", &format!(r#"{{"path": "calc.py", "content": "{}", "append": {}}}"#, "x = 1\\n".repeat(lines), append));
+        match n {
+            1 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
+            2 => sse(&[write("w1", 101, false), done("tool_calls")]),
+            n => sse(&[content(&format!("Written, turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it\n");
+    assert!(out.contains("Wrote calc.py · 101 lines") && !out.contains("plan first"), "{}", out);
+    assert!(!out.contains("no to-do list was written") && !out.contains("· step 1"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 3);
+    // the parts of a request count together
+    let (port, _) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        let write = |id: &str, lines: usize, append: bool| named_call(id, "write", &format!(r#"{{"path": "calc.py", "content": "{}", "append": {}}}"#, "x = 1\\n".repeat(lines), append));
+        match n {
+            1 => sse(&[write("w1", 200, false), done("tool_calls")]),
+            2 => sse(&[write("w2", 100, true), done("tool_calls")]),
+            n => sse(&[content(&format!("Written, turn {}.", n)), done("stop")]),
+        }
+    }));
+    let out = run(port, "/command auto\n/code-reviewer off\n/tests off\nmake it\n");
+    assert!(out.contains("Wrote calc.py · 200 lines") && out.contains("write · not run: over 250 lines of code, plan first"), "{}", out);
 }
 
 // A plan of many small steps is sent back once for its size, and the same list sent again is its answer: saved, and no

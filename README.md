@@ -192,10 +192,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   `"keep": true` is saved as it is. The list there is given again (to mark a step done) is never checked. The planner brings the programmer's instructions and keeps the steps to
   what your answers chose. Each step's message lists the files later steps create, and a step
   (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
-  belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner, and every work
-  request is planned first: with no planner, list or step yet in a request, a write or edit of a code file (or a
-  command that writes one) is not run (`plan first (the planner, then the steps)`), even when the advisor passed
-  the prompt as clear. Naming `@experts/planner` is not calling it: the gate stays until its instructions come back.
+  belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner. Small
+  work has no plan: a request writes up to 250 lines of code directly, then its review and its testing turn come. Past
+  that, with no planner, list or step yet, a write or edit of a code file (or a command that writes one) is not run
+  (`over 250 lines of code, plan first (the planner, then the steps)`), even when the advisor passed the prompt as clear. Naming `@experts/planner` is not calling it: the gate stays until its instructions come back.
   What the request names comes before code: a code write waits for every named expert and every named skill that is
   not saved yet (`write · not run: first the planner expert, ...`), and loading such a skill says to make it first.
   In a request that named its experts, an answer that writes the program as code blocks in its text before any plan
