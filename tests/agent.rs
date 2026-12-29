@@ -969,7 +969,7 @@ fn the_planner_used_with_no_to_do_list_gets_a_turn_that_asks_for_it() {
     assert!(out.contains("the planner was used but no to-do list was written: asking for it"), "{}", out);
     assert!(out.contains("· step 1/2: unit one") && out.contains("· step 2/2: unit two"), "{}", out);
     let got = got.lock().unwrap();
-    assert!(got[2].contains("no to-do list was written") && got[2].contains("one unit of code"), "{}", got[2]);
+    assert!(got[2].contains("no to-do list was written") && got[2].contains("as few as the work needs"), "{}", got[2]);
     assert_eq!(out.matches("asking for it, so the work").count(), 1, "asked once");
 }
 
@@ -1246,7 +1246,7 @@ fn a_plan_is_sent_back_for_its_size_once_and_then_saved() {
     assert!(got[1].contains("5 steps for one file (page.js)") && got[1].contains("at most 3 steps"), "{}", &got[1][got[1].len().saturating_sub(800)..]);
 }
 
-// The planner called alone brings the programmer's instructions, so the plan's steps are the code's units (a real
+// The planner called alone brings the programmer's instructions (a real
 // run called only the planner and planned the whole game as one step)
 #[test]
 fn the_planner_brings_the_programmer() {
@@ -1264,7 +1264,7 @@ fn the_planner_brings_the_programmer() {
     let out = run(port, "/command off\nmake the thing\n");
     assert!(out.contains("Expert planner · its instructions, with the programmer's"), "{}", out);
     let got = got.lock().unwrap();
-    assert!(got[1].contains("planner on this request") && got[1].contains("its units are the plan's steps") && got[1].contains("careful programmer"), "the programmer's text is in the result");
+    assert!(got[1].contains("planner on this request") && got[1].contains("careful programmer"), "the programmer's text is in the result");
 }
 
 fn named_call(id: &str, name: &str, args: &str) -> String {

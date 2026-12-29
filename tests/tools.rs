@@ -413,7 +413,7 @@ fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
     let body: String = (0..250).map(|i| format!("line {}\n", i)).collect();
     let heredoc = format!("cat > out.txt << 'EOF'\n{}EOF", body);
     let n = command::parts_note(&heredoc).expect("a note");
-    assert!(n.contains("252 lines") && n.contains("append true") && n.contains("80 lines") && n.contains("edit tool"), "{}", n);
+    assert!(n.contains("252 lines") && n.contains("append true") && n.contains("150 lines") && n.contains("edit tool"), "{}", n);
     // short, or long but writing no file: no note
     assert_eq!(command::parts_note("cat > a.txt << 'EOF'\nhi\nEOF"), None);
     let script: String = (0..250).map(|i| format!("echo {}\n", i)).collect();
@@ -423,7 +423,7 @@ fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
 #[test]
 fn the_write_tool_asks_for_files_in_parts_and_commands_point_to_it() {
     let d = tools::defs(&all_on()).dump();
-    assert!(d.contains("Write a new file in parts") && d.contains("append true"), "{}", d);
+    assert!(d.contains("A longer one goes in parts of about that size") && d.contains("append true"), "{}", d);
     assert!(d.contains("Do not write files with commands") && d.contains("changed with the edit tool"), "{}", d);
 }
 

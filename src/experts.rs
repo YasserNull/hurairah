@@ -23,7 +23,7 @@ pub const LAYER_USE: &str = include_str!("../include/experts/advisor/layer_use.t
 // the experts there are, by name, with what the model reads them for
 pub const ALL: [(&str, &str); 3] = [
     ("programmer", "software: code, builds, tests, libraries, bugs, projects"),
-    ("planner", "for every request to make or change something: research first, then the parts and the order, written one part at a time"),
+    ("planner", "for work of more than about 150 lines of code or of several parts: what is not known is looked up, then a few steps in order. A small program or change needs no planner"),
     ("skills", "designs a skill (only when the user asks by name, or an advisor says so)"),
 ];
 
@@ -68,11 +68,12 @@ mod tests {
     }
 
     #[test]
-    fn code_is_written_unit_by_unit_with_the_why_commented() {
-        // the programmer writes the units and comments a line's reason; the planner makes each unit a step
-        assert!(PROGRAMMER.contains("units") && PROGRAMMER.contains("what it takes and gives back"));
+    fn small_work_is_written_at_once_and_larger_work_in_few_steps_with_the_why_commented() {
+        assert!(PROGRAMMER.contains("A small program (about 150 lines or less) is written in one go") && PROGRAMMER.contains("what each takes and gives back"));
         assert!(PROGRAMMER.contains("Comment the why") && PROGRAMMER.contains("compiler version"));
-        assert!(PLANNER.contains("each unit becomes one step"));
+        assert!(PLANNER.contains("Judge its size first") && PLANNER.contains("never one function alone") && PLANNER.contains("6 at most"));
+        // the size they speak of is the one the to-do list is held to
+        assert!(PLANNER.contains(&format!("about {} lines", crate::tools::todo::STEP_LINES)) && crate::tools::todo::MAX_PLAN == 6 && crate::tools::todo::MAX_ONE_FILE == 3);
         for t in [PROGRAMMER, PLANNER] {
             let l = t.to_lowercase();
             for w in ["game", "bird", "button", "menu", "flappy"] {
@@ -95,8 +96,8 @@ mod tests {
         assert!(ADVISOR_SKILLS.contains("never the thing this request builds"));
         // a short message leaves the user's layer open; short words can settle the builder's layer
         assert!(LAYER_USE.contains("A short message leaves most of this layer open") && LAYER_BUILD.contains("a single letter, an abbreviation or a lowercase name"));
-        // the programmer splits code into units, one per step, never all at once
-        assert!(PROGRAMMER.contains("Never write a whole program") && PROGRAMMER.contains("one unit per step"));
+        // larger code is written in pieces that are run
+        assert!(PROGRAMMER.contains("A larger one is written in pieces"));
         assert!(ADVISOR_QUESTIONS.contains("The foundation comes first") && ADVISOR_QUESTIONS.contains("libraries") && ADVISOR_QUESTIONS.contains("how it is laid out"));
         // the chat's model is not offered them
         for n in ["questions", "prompt"] {

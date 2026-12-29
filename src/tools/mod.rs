@@ -163,11 +163,11 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             vec![("question", "string", "the full question to research")],
         ),
         "todo" => (
-            "Keep a to-do list for a request with several steps: give the whole list each time, with what is done.",
+            "Keep a to-do list for larger work, as few steps as it needs (each about 150 lines of code that can be run; small work has no list): give the whole list each time, with what is done.",
             vec![("items", "array", "the steps: [{\"text\": \"...\", \"done\": false, \"context\": \"what it needs from earlier steps (optional)\"}]"), ("open", "string?", "for work that shows a page or a window: how the user opens it, the page's file or address alone or the command that starts the program; leave it out for work with nothing to look at")],
         ),
         "expert" => (
-            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for every request to make, build, write, change, fix or design something: research first, then a plan of parts written one at a time). An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
+            "Get the instructions of a specialist for the kind of task at hand, then follow them for this request. The experts: programmer (code, builds, tests, bugs) and planner (for work of more than about 150 lines of code or of several parts: a plan of a few steps, each done in its own turn). A small program or change needs no expert: write it at once and run it. An expert may call another one when its part needs it. The skills expert (designs a skill) only when the user asked for it by name (@experts/skills) or an advisor said to design a skill: never call it on your own.",
             vec![("name", "string", "the expert: programmer or planner (skills only when asked)")],
         ),
         "edit" => (
@@ -181,7 +181,7 @@ fn spec(name: &str) -> (&'static str, Vec<(&'static str, &'static str, &'static 
             ],
         ),
         "write" => (
-            "Write a new file, or one that is empty. A file that exists and has text is not written again: change it with the edit tool. Write a new file in parts: one call for each part of at most about 80 lines (the first part, then the next ones with append true, which adds to the file this request started), and check each part (run it, or read it back) before you write the next; a whole file at once is slow to write and hard to fix when one part is wrong. Folders on the path are made.",
+            "Write a new file, or one that is empty. A file that exists and has text is not written again: change it with the edit tool. A file of up to about 150 lines goes in one call. A longer one goes in parts of about that size (the first part, then the next ones with append true, which adds to the file this request started), and each part is run before the next. Folders on the path are made.",
             vec![
                 ("path", "string", "the file's path from the folder you work in"),
                 ("content", "string", "the text of the file, or of this part of it"),

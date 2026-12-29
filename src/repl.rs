@@ -5254,7 +5254,7 @@ impl Repl {
 
     // /steps: the planner was brought in for this request but the answer ended with no to-do list (a model can
     // follow the plan in its head and write everything at once): one turn asks for the list, so the work then
-    // goes one step, one unit of code, at a time. Once per request.
+    // goes one step at a time. Once per request.
     fn plan_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
         // `listed`, not todo_new: the testing turn sets todo_new back, and a list made and gone through is a list
         if !self.sw.steps || !self.sw.todo || !(self.planner_used || self.planner_named) || self.plan_asked || self.listed || self.todo_new || self.drive.is_some() {
@@ -6398,20 +6398,18 @@ impl Repl {
                         // not had the planner yet (a model or an advisor can name the programmer alone)
                         Some(t) if name == "programmer" && !self.planner_used && self.sw.steps && self.sw.todo => {
                             self.planner_used = true;
-                            self.tool_line("Expert programmer · its instructions, with the planner's (code work is planned first)");
-                            self.add_result(&call, &format!("The planner's instructions come first, because code work is planned before any code is written. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", self.planner_text(), t));
+                            self.tool_line("Expert programmer · its instructions, with the planner's");
+                            self.add_result(&call, &format!("The planner's instructions come first, because they say whether this work is small enough to write at once. Follow them, then the programmer's, for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions:\n\n{}", self.planner_text(), t));
                         }
                         Some(t) => {
                             if name == "planner" {
                                 self.planner_used = true;
                             }
-                            // the planner splits code into the programmer's units: its instructions come along, so
-                            // a model that calls the planner alone still plans one unit per step (one planned the
-                            // whole game as one step)
+                            // the programmer's instructions come along: a model calls the planner alone and plans code
                             if name == "planner" && self.sw.steps && self.sw.todo {
-                                self.tool_line("Expert planner · its instructions, with the programmer's (code is planned as units)");
+                                self.tool_line("Expert planner · its instructions, with the programmer's");
                                 let p = crate::experts::text("programmer").unwrap_or_default();
-                                self.add_result(&call, &format!("The planner expert's instructions. Follow them for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions, for the code parts (its units are the plan's steps):\n\n{}", self.planner_text(), p));
+                                self.add_result(&call, &format!("The planner expert's instructions. Follow them for this request:\n\n{}\n\n---\n\nThe programmer expert's instructions, for the code:\n\n{}", self.planner_text(), p));
                                 continue;
                             }
                             self.tool_line(&format!("Expert {} · its instructions for this request", name));
