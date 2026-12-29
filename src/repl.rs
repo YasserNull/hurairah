@@ -5623,7 +5623,10 @@ impl Repl {
                 self.drew |= drawn;
                 self.still_blank &= !drawn;
                 say(self, false, if drawn { "it shows something and reports no error" } else { "no error, nothing drawn yet" });
-                if drawn && tools::look::visible(&shows) && !dr.compared && dr.n < todo::MAX_STEPS {
+                // (after the last step the testing turn comes, which opens the result and goes through the request: the
+                // same comparison twice in a row was a turn of minutes for each request)
+                let tested_next = self.sw.tests && self.sw.map_here && !self.tested && !self.todo.iter().any(|t| !t.done && t.text != dr.text);
+                if drawn && tools::look::visible(&shows) && !dr.compared && !tested_next && dr.n < todo::MAX_STEPS {
                     let prompt = todo::look_prompt(i, total, &dr.text, &at, &shows, None, report, &cmd);
                     let mut dr = dr;
                     dr.look_is_right();

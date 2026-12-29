@@ -1133,6 +1133,29 @@ fn a_picture_that_is_right_is_compared_once_with_what_the_step_was_to_show() {
 }
 
 #[test]
+fn the_last_steps_picture_is_left_to_the_testing_turn() {
+    // the testing turn opens the result again and goes through the request: the comparison just before it was the same
+    // work twice. A step with others after it is compared as before
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = base(path) {
+            return r;
+        }
+        match n {
+            1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "the page", "shows": "a red disc"}, {"text": "the frame", "shows": "a blue frame"}], "open": "page.html"}"#), done("tool_calls")]),
+            3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "drawn\n"}"#), done("tool_calls")]),
+            4 | 8 => sse(&[call(&format!("c{}", n), "command", &format!(r#"{{"cmd": "sh -c 'test {} -gt 0'"}}"#, n)), done("tool_calls")]),
+            7 => sse(&[call("e1", "edit", r#"{"path": "page.html", "old": "drawn", "new": "drawn framed"}"#), done("tool_calls")]),
+            n => sse(&[content(&format!("Turn {}.\nResult: works", n)), done("stop")]),
+        }
+    }));
+    let (out, _) = run_looking(port, "/command auto\n/code-reviewer off\n/experts off\n/fission on\nmake it\n", &[], true);
+    let got = got.lock().unwrap();
+    assert!(out.contains("Step 2/2 Completed") && out.contains("· tests: "), "{}", out);
+    let compared: Vec<&String> = got.iter().filter(|b| asked(b).contains("Compare the two")).collect();
+    assert!(compared.len() == 1 && asked(compared[0]).contains("a red disc"), "{} compared\n{}", compared.len(), out);
+}
+
+#[test]
 fn a_step_whose_result_never_works_does_not_end_well_and_the_request_ends() {
     let (port, got) = server(Box::new(|path, body, n| {
         if let Some(r) = base(path) {
