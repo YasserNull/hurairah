@@ -631,8 +631,8 @@ fn a_request_that_changed_files_ends_with_a_testing_turn() {
     assert!(got[4].contains("so the request is not over") && got[4].contains("no command ran the program"), "{}", got[4]);
     assert!(out.contains("· this work is not shown to work: not shown - no command ran the program"), "{}", out);
     // notes are not what tests are for
-    assert!(got[2].contains("You changed these files in this request: app.py.") && got[2].contains("add logs where it fails"), "{}", got[2]);
-    assert!(got[2].contains("never say it runs when no run showed it"), "{}", got[2]);
+    assert!(got[2].contains("You changed these files in this request: app.py."), "{}", got[2]);
+    assert!(got[2].contains("write no test file") && got[2].contains("shows nothing of this"), "{}", got[2]);
     assert!(got[3].contains("Your testing only looked at the files or built them"), "{}", got[3]);
 }
 

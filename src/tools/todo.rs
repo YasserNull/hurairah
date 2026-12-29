@@ -833,6 +833,32 @@ fn with_look(s: &str, look: &str) -> String {
 }
 
 // the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
+// work of at most this many lines gets a short test: a real run of a 34-line script had it right after 23 seconds, tried
+// it in seven more commands, wrote 110 lines of tests for it and tried it in seven more, 228 seconds in all
+pub const SMALL_LINES: usize = 150;
+pub const SMALL_CALLS: usize = 4; // calls of its testing turn after which it is asked for its result
+
+// after the first run that went well in the turn that wrote it: its test comes after the answer
+pub const RAN_NOTE: &str = "(That went well. This work is small, and its test is a turn of its own right after your answer, so try no more cases here. If this output shows something wrong, fix that; else give your answer now, in a few lines.)";
+// the thinking of hurairah's own turns in small work (its test, the fix of what its review found): at the user's xhigh a
+// 47-line script was thought over for a minute before its test ran, and that long again for each fix
+pub fn small_effort(user: Option<&str>, levels: &[String]) -> Option<String> {
+    (matches!(user, Some("high") | Some("xhigh") | Some("max")) && levels.iter().any(|l| l == "medium")).then(|| "medium".to_string())
+}
+pub const ENOUGH_NOTE: &str = "(The work is small, and this is enough testing of it. If something above came out wrong, fix that and run it once more; else give your answer now with its result line, and try no more cases.)";
+
+pub fn small_test_prompt(changed: &[String], request: &str, look: &str) -> String {
+    let s = format!(
+        "You changed these files in this request: {}.\nNow test the work before you call it done. It is small, so its test is short: write no test file. In one command, with a time limit, run the program itself the way it is used, on up to eight inputs one after the other: ordinary ones, those at the edges (nothing, zero, a negative number, the order of operations, whatever applies here) and a wrong one. For each, say before you run it what must come out, worked out by yourself and not by the program, and compare. A build, `ls` or `file` shows nothing of this. A program that exits at once with an error, or runs with no sign of doing its work, fails the test. When something is wrong, fix it with the edit tool (only the lines that need it) and run the same command again. When nothing is, stop there: the same thing is not shown again in another way, and what the request does not ask for is not added. Remove what you made only for the test. Then say in a line or two what you tested and the result.{}{}{}",
+        changed.join(", "),
+        // (an empty window has nothing to click)
+        if crate::tools::look::asks_empty(request) { "" } else { NO_SENDER },
+        RESULT_LINE,
+        asked_for(request)
+    );
+    with_look(&s, look)
+}
+
 pub fn test_prompt(changed: &[String], request: &str, look: &str) -> String {
     let mut list: Vec<String> = changed.iter().take(20).cloned().collect();
     if changed.len() > 20 {

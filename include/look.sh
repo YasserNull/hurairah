@@ -154,7 +154,7 @@ if command -v convert >/dev/null; then
       sed -n 's/^\([0-9]*\),.*#\([0-9A-F][0-9A-F]\).*/\1 \2/p' | awk 'BEGIN { l = " .:-=+*#%@"; h = "0123456789ABCDEF" } { v = (index(h, substr($2, 1, 1)) - 1) * 16 + index(h, substr($2, 2, 1)) - 1; s = s substr(l, v < 12 ? 1 : 2 + int(v * 8 / 255), 1); if ($1 == 63) { sub(/ +$/, "", s); print "|" s; s = "" } }'
   fi
   if empty; then
-    echo "THE WINDOW IS OPEN AND EMPTY, as the request asks: it fills the picture with $(colour "$out"), and the display without it is $was."
+    echo "THE WINDOW IS OPEN AND EMPTY, as the request asks: it fills the picture with $(colour "$out"), and the display without it is $was. This is the proof that it opens: nothing more is needed to show it."
     c=2
   elif opened; then echo "NOTHING IS DRAWN: a window is open ($(colour "$out"); the display without it is $was), but it is empty: the whole picture is one colour."
   elif [ "$c" -le 1 ]; then echo "NOTHING IS DRAWN: the whole picture is one colour. The work does not show anything here."; fi

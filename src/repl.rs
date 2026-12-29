@@ -1146,6 +1146,7 @@ pub struct Repl {
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
+    ran_told: bool, // small work ran well once: told that its test is a turn of its own
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
@@ -1774,6 +1775,7 @@ impl Repl {
             by_hand: None,
             before_test: None,
             unplanned: 0,
+            ran_told: false,
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2867,6 +2869,7 @@ impl Repl {
         self.by_hand = None;
         self.before_test = None;
         self.unplanned = 0;
+        self.ran_told = false;
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -3294,6 +3297,11 @@ impl Repl {
         if let Some(dr) = self.drive.as_ref() {
             let step = self.todo.iter().find(|i| i.text == dr.text).map(|i| i.effort.clone()).unwrap_or_default();
             return todo::step_effort(self.effort.as_deref(), &step, &self.model.efforts);
+        }
+        if self.small_work() && (self.testing || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false)) {
+            if let Some(l) = todo::small_effort(self.effort.as_deref(), &self.model.efforts) {
+                return Some(l);
+            }
         }
         if self.effort.as_deref() != Some("auto") {
             return self.effort.clone();
@@ -6123,6 +6131,28 @@ impl Repl {
         }
     }
 
+    // written with no plan, in few lines: tested in short
+    pub(super) fn small_work(&self) -> bool {
+        !self.listed && self.sum.steps == 0 && (1..=todo::SMALL_LINES).contains(&self.unplanned)
+    }
+
+    // What a run in small work is told: in the turn that wrote it, that its test comes later (once); in the testing turn,
+    // that it is enough
+    fn small_note(&mut self, call: &Call, text: &str) -> Option<String> {
+        if call.name != "command" || !self.sw.tests || self.drive.is_some() || !self.small_work() {
+            return None;
+        }
+        if self.testing {
+            return (self.turn_calls >= todo::SMALL_CALLS).then(|| todo::ENOUGH_NOTE.to_string());
+        }
+        let cmd = call.json().and_then(|v| v.get("cmd").and_then(Json::as_str).map(|s| s.to_string()))?;
+        if self.ran_told || self.tested || !text.starts_with("exit code 0") || !tools::command::runs_or_builds(&cmd) {
+            return None;
+        }
+        self.ran_told = true;
+        Some(todo::RAN_NOTE.to_string())
+    }
+
     // /tests: once a request is over (its steps too), the files it changed get a turn of their own that tests
     // them: run or write tests, read the output and logs, fix until it passes. Once per request.
     fn test_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
@@ -6159,7 +6189,8 @@ impl Repl {
         let passed = self.fission.as_ref().map(|f| f.passed.join("; ")).unwrap_or_default();
         let note = if passed.is_empty() { String::new() } else { format!("\nThese steps were passed over and are not completed, so say plainly in your answer that they are not done: {}.", passed) };
         let note = note + &self.look_at.as_ref().map(|t| format!("\nThe user opens the result this way: {}. Test it opened exactly so.", t)).unwrap_or_default();
-        Some(self.submit_now(&(todo::test_prompt(&changed, self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &note), tx))
+        let prompt = if self.small_work() { todo::small_test_prompt } else { todo::test_prompt };
+        Some(self.submit_now(&(prompt(&changed, self.request_line.as_deref().unwrap_or(""), &tools::look::note()) + &note), tx))
     }
 
     // /tests: the testing turn is over and no command in it ran the program, only looked at the files or built
@@ -7409,7 +7440,7 @@ impl Repl {
         let note = self.drive.as_mut().filter(|d| !d.wrote && !d.nudged && used * 2 >= limit && limit >= 8).map(|d| {
             d.nudged = true;
             todo::reading_note(used, limit)
-        }).or_else(|| (self.planning() && self.plan_looks == todo::PLAN_LOOKS).then(|| todo::plan_now_note(self.plan_looks)));
+        }).or_else(|| (self.planning() && self.plan_looks == todo::PLAN_LOOKS).then(|| todo::plan_now_note(self.plan_looks))).or_else(|| self.small_note(&call, text));
         let noted = note.map(|n| format!("{}\n\n{}", text, n));
         let text = noted.as_deref().unwrap_or(text);
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn

@@ -20,6 +20,10 @@ pub const MAX_DIFF: usize = 16_000; // bytes of changes the reviewer reads at mo
 
 pub const ANSWER_ROOM: u64 = 2048; // tokens of the context left for the reviewer's answer: one cut short reads as "nothing to fix"
 
+// a small script's reviewer found that a word counter miscounts the bytes of a file that is not text; the fix took longer
+// than the script
+pub const SMALL: &str = "(This is a small program. Report only what goes wrong when it is used the way the request means it; rare input that the request says nothing of is no finding.)";
+
 pub const NOTE: &str = "[This message is from the assistant's code reviewer, not the user, and it is not part of the chat: answer it with text only, in the form it asks for, and call no tool.]";
 
 #[derive(Debug, Clone, Copy, PartialEq)]

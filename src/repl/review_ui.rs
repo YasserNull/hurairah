@@ -59,6 +59,12 @@ impl Repl {
             self.part = None;
             return None;
         }
+        let small = self.small_work();
+        // small work is not read again after its fix: its test comes right after
+        if small && self.sw.tests && !self.testing && self.part.as_ref().map(|p| p.round > 0).unwrap_or(false) {
+            self.part = None;
+            return None;
+        }
         let Some(root) = self.project_root() else {
             self.part = None;
             return None;
@@ -82,7 +88,7 @@ impl Repl {
         }
         let files = diff::paths(&p.snap, &after);
         let round = p.round + 1;
-        let msgs = review::request(&p.text, &changes, round);
+        let msgs = review::request(&if small { format!("{}\n{}", p.text, review::SMALL) } else { p.text.clone() }, &changes, round);
         // no room for it at the end of the chat: a real run's review was refused by the server (32445 tokens of 32036) and
         // the work went on unreviewed. The chat is compacted first, which its next turn needed anyway
         let need = self.next_prompt() + crate::compact::estimate(&msgs) + review::ANSWER_ROOM;
