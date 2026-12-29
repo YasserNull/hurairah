@@ -7263,7 +7263,7 @@ impl Repl {
         let what = format!("running {}", cut(&cmd, 60));
         thread::spawn(move || {
             let (text, line) = match tools::command::run(&cmd, Duration::from_secs(60), &c) {
-                Ok(ran) => match tools::command::parts_note(&cmd).or_else(|| tools::command::lookup_note(&cmd)) {
+                Ok(ran) => match tools::command::parts_note(&cmd).or_else(|| tools::command::lookup_note(&cmd)).or_else(|| tools::command::link_note(&cmd, &ran.text())) {
                     Some(n) => (format!("{}\n\n{}", ran.text(), n), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
                     None => (ran.text(), format!("Ran {} · {}", cut(&cmd, 60), ran.summary())),
                 },

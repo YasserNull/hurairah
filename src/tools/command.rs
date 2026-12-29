@@ -77,6 +77,31 @@ pub fn lookup_note(cmd: &str) -> Option<String> {
     Some(format!("(sh's `command -v` looks up its first name only. Of the {} names asked, {}.)", names.len(), list))
 }
 
+// The linker takes a library only for what the files before it asked for: with the libraries before the source, each of
+// their functions is "undefined", and the message does not say why (a real run searched the whole disk for five minutes).
+pub fn link_note(cmd: &str, output: &str) -> Option<String> {
+    if !output.contains("undefined reference to") && !output.contains("undefined symbol: ") {
+        return None;
+    }
+    let lines = crate::tools::write::command_lines(cmd).join("\n");
+    // `$(pkg-config ...)` as one word: it stands for libraries when it asks for them
+    let mut text = lines.replace('`', " ` ");
+    while let Some(i) = text.find("$(pkg-config") {
+        let end = text[i..].find(')').map(|e| i + e + 1)?;
+        let libs = text[i..end].contains("--libs");
+        text.replace_range(i..end, if libs { "-lpkg" } else { "" });
+    }
+    let early = text.split(['\n', ';', '&', '|']).any(|seg| {
+        let w: Vec<&str> = seg.split_whitespace().collect();
+        let Some(c) = w.iter().position(|x| matches!(x.rsplit('/').next().unwrap_or(x), "gcc" | "cc" | "g++" | "c++" | "clang" | "clang++")) else { return false };
+        let source = |x: &&str| !x.starts_with('-') && [".c", ".cc", ".cpp", ".cxx", ".o", ".a"].iter().any(|e| x.ends_with(e));
+        let last = w[c..].iter().rposition(|x| source(&x));
+        let first = w[c..].iter().position(|x| x.starts_with("-l"));
+        matches!((first, last), (Some(l), Some(s)) if l < s)
+    });
+    early.then(|| "(The libraries stand before the source file in this command, and the linker takes a library only for what the files before it need. Nothing is missing on this machine: put the source files first and the libraries, `-l...` or `$(pkg-config --libs ...)`, at the end of the command.)".to_string())
+}
+
 // the note itself (the write tool gives it too, for a long part)
 pub fn parts_text(lines: usize) -> String {
     format!(
@@ -476,6 +501,14 @@ mod check_tests {
 
     #[test]
     fn asking_for_several_programs_at_once_is_answered_for_each() {
+        let undef = "main.c:(.text+0x1e): undefined reference to `gtk_init'";
+        for c in ["cd /p && gcc -Wall $(pkg-config --cflags --libs gtk+-3.0) -o app main.c && ls", "gcc -lm -o a a.c", "gcc -lm a.o"] {
+            assert!(super::link_note(c, undef).unwrap().contains("source files first"), "{}", c);
+            assert_eq!(super::link_note(c, "error: x"), None);
+        }
+        for c in ["gcc $(pkg-config --cflags gtk4) main.c -o app $(pkg-config --libs gtk4)", "gcc a.c -lm", "make", "gcc a.c -o a"] {
+            assert_eq!(super::link_note(c, undef), None, "{}", c);
+        }
         let n = lookup_note("command -v no-such-a no-such-b sh ls 2>/dev/null; echo x").unwrap();
         assert!(n.contains("Of the 4 names asked, installed here: sh, ls."), "{}", n);
         assert!(lookup_note("cd /p && command -v no-such-a no-such-b").unwrap().contains("none of them is installed"));
