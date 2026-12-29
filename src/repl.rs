@@ -1146,6 +1146,7 @@ pub struct Repl {
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
+    run_told: bool, // a new small program was written: told to run it
     ran_told: bool, // small work ran well once: told that its test is a turn of its own
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
@@ -1776,6 +1777,7 @@ impl Repl {
             before_test: None,
             unplanned: 0,
             ran_told: false,
+            run_told: false,
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2870,6 +2872,7 @@ impl Repl {
         self.before_test = None;
         self.unplanned = 0;
         self.ran_told = false;
+        self.run_told = false;
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -3298,7 +3301,7 @@ impl Repl {
             let step = self.todo.iter().find(|i| i.text == dr.text).map(|i| i.effort.clone()).unwrap_or_default();
             return todo::step_effort(self.effort.as_deref(), &step, &self.model.efforts);
         }
-        if self.small_work() && (self.testing || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false)) {
+        if self.small_work() && (self.testing || self.new_work() || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false)) {
             if let Some(l) = todo::small_effort(self.effort.as_deref(), &self.model.efforts) {
                 return Some(l);
             }
@@ -6136,10 +6139,23 @@ impl Repl {
         !self.listed && self.sum.steps == 0 && (1..=todo::SMALL_LINES).contains(&self.unplanned)
     }
 
+    // the project had no code before this request: what is there is what it wrote, and once it is written, running it finds
+    // more than thinking does. (A change to a program that was there can be a hard one, and keeps the user's level.)
+    fn new_work(&self) -> bool {
+        !self.at_start.iter().any(|(p, _)| crate::review::diff::is_code(p))
+    }
+
     // What a run in small work is told: in the turn that wrote it, that its test comes later (once); in the testing turn,
     // that it is enough
     fn small_note(&mut self, call: &Call, text: &str) -> Option<String> {
-        if call.name != "command" || !self.sw.tests || self.drive.is_some() || !self.small_work() {
+        if self.drive.is_some() || !self.small_work() {
+            return None;
+        }
+        if call.name == "write" && self.sw.command.on() && !self.testing && self.new_work() && !self.run_told && text.starts_with("wrote ") {
+            self.run_told = true;
+            return Some(todo::RUN_NOTE.to_string());
+        }
+        if call.name != "command" || !self.sw.tests {
             return None;
         }
         if self.testing {
