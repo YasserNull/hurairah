@@ -5223,7 +5223,7 @@ impl Repl {
     fn past_unplanned(&self, call: &Call) -> bool {
         // (what a testing turn or a review's fix turn writes is a test or a repair of work that is there)
         let fixing = self.testing || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false);
-        !fixing && self.plan_first() && self.code_written(call).map(|n| self.unplanned + n > todo::UNPLANNED_MOST).unwrap_or(false)
+        !fixing && self.plan_first() && self.code_written(call).map(|n| self.unplanned + n > todo::UNPLANNED_MOST && !(self.unplanned > 0 && n <= todo::REPAIR_LINES)).unwrap_or(false)
     }
 
     // the lines of code a write, an edit or a command that writes a file adds; None when it writes no code file. Lines

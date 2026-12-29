@@ -108,7 +108,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   can differ from what the first answer would have written. While an answer is written it is saved with the chat
   every 2 s, so if hurairah itself stops, `/resume` shows the chat as `its last answer was cut off` and asks the same
   question when it is opened.
-- Small work (written with no plan, at most 150 lines) is kept short: after its first run that went well the model is
+- Small work (written with no plan, at most 350 lines) is kept short: after its first run that went well the model is
   told that the test comes in a turn of its own, that test is one command with up to eight inputs and no test file,
   what the review found is fixed once and not reviewed again, and these turns think at `medium` when your level is
   higher. The program itself is written at your level.

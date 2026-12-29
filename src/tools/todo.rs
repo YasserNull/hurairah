@@ -379,6 +379,10 @@ pub const UNPLANNED_LINES: usize = 250;
 // real run's minutes of thinking for nothing (one had its whole program refused four times over before a line was saved)
 pub const UNPLANNED_MOST: usize = with_slack(UNPLANNED_LINES);
 
+// lines that may still be added past that: a real run's calculator of 341 lines was written, run and right, and the last
+// small fix of it was refused for a plan of four steps
+pub const REPAIR_LINES: usize = 40;
+
 pub const fn with_slack(lines: usize) -> usize {
     lines + lines * 2 / 5
 }
@@ -833,9 +837,9 @@ fn with_look(s: &str, look: &str) -> String {
 }
 
 // the turn that tests a request's changes: the files it changed, then run the tests, read the logs, fix
-// work of at most this many lines gets a short test: a real run of a 34-line script had it right after 23 seconds, tried
+// work of at most this many lines (what is written with no plan) gets a short test: a real run of a 34-line script had it right after 23 seconds, tried
 // it in seven more commands, wrote 110 lines of tests for it and tried it in seven more, 228 seconds in all
-pub const SMALL_LINES: usize = 150;
+pub const SMALL_LINES: usize = UNPLANNED_MOST;
 pub const SMALL_CALLS: usize = 4; // calls of its testing turn after which it is asked for its result
 
 // after the first run that went well in the turn that wrote it: its test comes after the answer
