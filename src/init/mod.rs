@@ -259,6 +259,7 @@ pub fn add_checks(notes: &str, lines: &[String]) -> String {
 pub enum Auto {
     Nothing,        // an index is there already (or no project)
     Empty,          // an empty folder: .hurairah/, an AGENTS.md from the request, and an empty index that grows
+    Small(usize),   // a few short files (how many): the index alone, they are read faster than they are learned
     Files,          // files but no index: the whole /init runs first, with no questions and no review
 }
 
@@ -269,6 +270,11 @@ pub fn starting_agents(root: &Path, request: &str) -> String {
     let quoted: Vec<String> = req.lines().map(|l| format!("> {}", l)).collect();
     format!("{}\n# {}\n\nThis project starts from this request:\n\n{}\n\nNothing is built yet. Run /init once there are files, to write this file from them.\n", MARKER, name, quoted.join("\n"))
 }
+
+// A project this small is not learned before the first message: a real run learned a calculator of one file and 71 lines for
+// 101 seconds, and then changed it in 95
+pub const SMALL_FILES: usize = 6;
+pub const SMALL_LINES: usize = 500;
 
 pub fn auto(root: &Path, request: &str) -> std::io::Result<Auto> {
     if map_file(root).exists() {
@@ -283,6 +289,10 @@ pub fn auto(root: &Path, request: &str) -> std::io::Result<Auto> {
         }
         scan::save_map(&map_file(root), &[])?;
         return Ok(Auto::Empty);
+    }
+    if files.len() <= SMALL_FILES && files.iter().map(|f| std::fs::read(root.join(f)).map(|b| b.iter().filter(|c| **c == b'\n').count()).unwrap_or(0)).sum::<usize>() <= SMALL_LINES {
+        scan::save_map(&map_file(root), &scan::scan(root, &[]).files)?;
+        return Ok(Auto::Small(files.len()));
     }
     Ok(Auto::Files)
 }

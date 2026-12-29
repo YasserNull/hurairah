@@ -91,6 +91,14 @@ fn the_first_request_sets_up_a_project_with_no_index() {
     std::fs::create_dir_all(&full).unwrap();
     std::fs::write(full.join("a.py"), "import b\n").unwrap();
     std::fs::write(full.join("b.py"), "def f(): pass\n").unwrap();
+    // a few short files: the index alone
+    let small = base.join("small");
+    std::fs::create_dir_all(&small).unwrap();
+    std::fs::write(small.join("a.py"), "def f(): pass\n").unwrap();
+    assert_eq!(auto(&small, "fix it").unwrap(), Auto::Small(1));
+    assert!(!small.join("AGENTS.md").exists() && std::fs::read_to_string(map_file(&small)).unwrap().contains("a.py"));
+    assert_eq!(auto(&small, "again").unwrap(), Auto::Nothing);
+    std::fs::write(full.join("c.py"), "x = 1\n".repeat(600)).unwrap();
     // files and no index: the whole /init runs (in the REPL); nothing written here
     assert_eq!(auto(&full, "fix it").unwrap(), Auto::Files);
     assert!(!full.join("AGENTS.md").exists() && !map_file(&full).exists());

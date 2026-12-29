@@ -283,6 +283,7 @@ fn project_lessons_need_learn_on_and_n_saves_none() {
 fn the_first_message_in_a_project_with_no_index_learns_it_first() {
     let (port, seen) = fake();
     let (home, proj) = setup("auto");
+    std::fs::write(proj.join("src/more.rs"), "// more\n".repeat(600)).unwrap();
     let out = run(port, &home, &proj, "what does this project do?\n");
     for l in ["· this project has no index yet: learning it first", "· learned the project", "wrote AGENTS.md and .hurairah/notes.md", "hello back"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);

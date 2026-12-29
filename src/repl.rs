@@ -6330,6 +6330,9 @@ impl Repl {
                 let when = self.project_now();
                 out(&format!("{}· empty project: made .hurairah/ and AGENTS.md from this request; the index follows the files from now on ({}){}\n", d, when, r));
             }
+            Ok(crate::init::Auto::Small(n)) => {
+                out(&format!("{}· small project ({} file{}): indexed, and not learned first; /init writes its AGENTS.md{}\n", d, n, if n == 1 { "" } else { "s" }, r));
+            }
             Ok(crate::init::Auto::Files) => {
                 // the whole /init first (no questions, no review, no checks), then this message
                 out(&format!("{}· this project has no index yet: learning it first (AGENTS.md, notes and the index, no questions), then your message goes{}\n", d, r));
