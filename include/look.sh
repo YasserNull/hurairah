@@ -69,9 +69,12 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   # the display is started; when it does not come up in 10 s, once more with 30 s (a machine under load), drawn without
   # the graphics card
   most=100
+  # a black window on the display's own black cannot be told from none: a real run opened one. Where an empty window is
+  # asked for, the display has a colour that no window has
+  conf=; [ -n "$LOOK_EMPTY" ] && printf '[shell]\nbackground-color=0xff2f6b4d\n' > "$d/weston.ini" && conf=--config=$d/weston.ini
   start() {
     env -u DISPLAY -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$d" "$@" weston --backend=headless --renderer=gl --width=1280 --height=800 \
-      --socket=look --shell=kiosk-shell.so --idle-time=0 --debug $x >"$d/srv.log" 2>&1 & srv=$!
+      --socket=look --shell=kiosk-shell.so --idle-time=0 --debug $conf $x >"$d/srv.log" 2>&1 & srv=$!
     i=0; while [ ! -S "$d/look" ] && [ $i -lt $most ] && kill -0 $srv 2>/dev/null; do sleep 0.1; i=$((i+1)); done
     [ -S "$d/look" ] && return 0
     if kill -0 $srv 2>/dev/null; then why="still waiting after $((most / 10)) s"; kill -9 $srv; else wait $srv; why="it ended with exit code $?"; fi

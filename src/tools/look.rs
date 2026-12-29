@@ -470,6 +470,10 @@ mod tests {
             let (t, code) = sh("", "weston-image -f w.png");
             assert!(t.contains("NOTHING IS DRAWN: a window is open") && blank(&t) == Some(true) && code == Some(1), "{}", t);
         }
+        // a black one too: the display has another colour then
+        std::process::Command::new("convert").args(["-size", "1280x800", "xc:black"]).arg(d.join("w.png")).status().unwrap();
+        let (t, code) = sh("LOOK_EMPTY=1", "weston-image -f w.png");
+        assert!(!whole || t.contains("fills the picture with #000000") && code == Some(0), "{}", t);
         // asked for, and no window came
         let (t, code) = sh("LOOK_EMPTY=1", "sleep 20");
         assert!(t.contains("NOTHING IS DRAWN: the whole picture") && blank(&t) == Some(true) && code == Some(1), "{}", t);

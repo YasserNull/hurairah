@@ -157,7 +157,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour).
   When the request itself asks for an empty window ("تطبيق بلغة c واجهة فارغة", "an empty window in C"), a picture of one
   colour is right, as long as a window did open: `look.sh` takes the display's colour before the program starts and
-  compares (a window of the display's own black cannot be told from none). While
+  compares (the display is dark green then, so a black window is told from none too). While
   nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
 - A message that says something is wrong ("the screen is black, find why", "ما تشتغل") is looked into before the model
   starts: the page it names, or the project's own, is opened as the user does (`· opened index.html before the work: ...`),
