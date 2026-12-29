@@ -371,16 +371,6 @@ pub fn inline_script(cmd: &str) -> bool {
     })
 }
 
-// Is the last thing the command does a run of a program? Then its exit code is that program's own, whatever feeds it
-// (`printf '1+1' | python3 calc.py`); in `python3 calc.py | tail -1` or `...; echo done` it is another's.
-pub fn ends_in_run(cmd: &str) -> bool {
-    let lines = crate::tools::write::command_lines(cmd);
-    let last = lines.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
-    let words = crate::tools::write::words(&last);
-    let parts: Vec<&[String]> = words.split(|w| matches!(w.as_str(), ";" | "&&" | "|")).filter(|s| !s.is_empty()).collect();
-    !words.iter().any(|w| matches!(w.as_str(), "||" | "&")) && parts.last().map(|p| runs_program(&p.join(" "))).unwrap_or(false)
-}
-
 // Does its exit code 0 show that the part works? It ran a program or its tests, or built the work, and nothing in it
 // hides how that ended: a pipe, a later command after `;` or a new line, `||`, `&` and `echo $?` give an exit code of
 // their own. Stricter than is_check, for a step that ends on its check alone (a `find` or a `cat` that exits 0 is no

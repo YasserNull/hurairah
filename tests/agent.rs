@@ -1222,34 +1222,6 @@ fn a_small_program_is_written_with_no_plan() {
     assert!(out.contains("Wrote calc.py · 200 lines") && out.contains("write · not run: over 250 lines of code, plan first"), "{}", out);
 }
 
-// The same program run after its last change, with exit code 0: no second turn tests it. A run that failed, one whose
-// exit code is hidden, or a change after the run: the testing turn comes. What that turn writes needs no plan.
-#[test]
-fn small_work_that_ran_well_is_not_tested_twice() {
-    for (cmd, change, again) in [("python3 calc.py", false, false), ("cd . && printf 1 | python3 calc.py", false, false), ("python3 calc.py | tail -1", false, true), ("python3 calc.py; echo done", false, true), ("python3 calc.py", true, true), ("ls calc.py", false, true)] {
-        let (port, _) = server(Box::new(move |path, _body, n| {
-            if let Some(r) = models_and_props(path, NATIVE) {
-                return r;
-            }
-            let write = |id: &str, file: &str, lines: usize| named_call(id, "write", &format!(r#"{{"path": "{}", "content": "{}"}}"#, file, "x = 1\\n".repeat(lines)));
-            match n {
-                1 => sse(&[write("w1", "calc.py", 200), done("tool_calls")]),
-                2 => sse(&[named_call("c1", "command", &format!(r#"{{"cmd": "{}"}}"#, cmd)), done("tool_calls")]),
-                3 if change => sse(&[named_call("e1", "edit", r#"{"path": "calc.py", "start": 3, "end": 3, "new": "y = 1"}"#), done("tool_calls")]),
-                3 => sse(&[content("Written."), done("stop")]),
-                4 if change => sse(&[content("Changed."), done("stop")]),
-                4 | 5 if change || n == 4 => sse(&[write("w2", "test_calc.py", 100), done("tool_calls")]),
-                n => sse(&[content(&format!("Turn {}.\nResult: works", n)), done("stop")]),
-            }
-        }));
-        let out = run(port, "/command auto\n/code-reviewer off\n/tests on\nmake it\n");
-        assert_eq!(out.contains("testing them"), again, "{} {}\n{}", cmd, change, out);
-        assert_eq!(out.contains("its last run went well and nothing changed since"), !again, "{} {}\n{}", cmd, change, out);
-        assert_eq!(out.contains("Wrote test_calc.py"), again, "{} {}\n{}", cmd, change, out);
-        assert!(!out.contains("plan first"), "{}", out);
-    }
-}
-
 // A plan of many small steps is sent back once for its size, and the same list sent again is its answer: saved, and no
 // repeat (a real plan was refused until its calls were over). A step marked done later is not checked again.
 #[test]

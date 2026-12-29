@@ -421,16 +421,6 @@ fn a_long_file_written_in_one_command_gets_a_note_to_write_parts() {
 }
 
 #[test]
-fn a_commands_exit_code_is_the_programs_own_when_the_program_comes_last() {
-    for c in ["python3 calc.py", "cd x && printf '1+1\\nquit\\n' | python3 calc.py", "mkdir -p b; ./b/app", "python3 - <<'EOF'\nimport calc\nprint(calc.f() | 1)\nEOF"] {
-        assert!(command::ends_in_run(c), "{}", c);
-    }
-    for c in ["python3 calc.py | tail -1", "python3 calc.py; echo done", "python3 calc.py || true", "python3 calc.py &", "ls calc.py", "cat calc.py", "python3 -m py_compile calc.py", ""] {
-        assert!(!command::ends_in_run(c), "{}", c);
-    }
-}
-
-#[test]
 fn the_write_tool_asks_for_files_in_parts_and_commands_point_to_it() {
     let d = tools::defs(&all_on()).dump();
     assert!(d.contains("A longer one goes in parts of about that size") && d.contains("append true"), "{}", d);

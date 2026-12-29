@@ -196,8 +196,6 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   work has no plan: a request writes up to 250 lines of code directly, then its review and its testing turn come. Past
   that, with no planner, list or step yet, a write or edit of a code file (or a command that writes one) is not run
   (`over 250 lines of code, plan first (the planner, then the steps)`), even when the advisor passed the prompt as clear. Naming `@experts/planner` is not calling it: the gate stays until its instructions come back.
-  Small work written with no plan whose last run after its last change went well (exit code 0, the program's own) is not
-  tested by another turn (`· tests: its last run went well and nothing changed since`); hurairah still opens what can be opened.
   What the request names comes before code: a code write waits for every named expert and every named skill that is
   not saved yet (`write · not run: first the planner expert, ...`), and loading such a skill says to make it first.
   In a request that named its experts, an answer that writes the program as code blocks in its text before any plan
