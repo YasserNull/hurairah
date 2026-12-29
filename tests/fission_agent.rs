@@ -1416,7 +1416,7 @@ fn a_step_after_which_the_plan_says_nothing_is_seen_yet_is_not_sent_back() {
         }
         match n {
             1 => sse(&[
-                call("t1", "todo", r#"{"items": [{"text": "page.html loads late.txt as a plain file", "shows": "Page still blank; sh -n passes"}, {"text": "page.html: the disc, from late.txt", "shows": "a red disc"}, {"text": "page.html in two parts, the disc waits", "shows": "The page is still blank (no loop yet)"}, {"text": "page.html: the loop, with late.txt", "shows": "a red disc"}], "open": "page.html"}"#),
+                call("t1", "todo", r#"{"items": [{"text": "page.html loads late.txt as a plain file", "shows": "Page still blank; sh -n passes"}, {"text": "page.html: the disc, from late.txt", "shows": "a red disc"}, {"text": "page.html in two parts, the disc waits", "shows": "The page is still blank (no loop yet)"}, {"text": "page.html: the loop, with late.txt", "shows": "a red disc"}], "open": "page.html", "keep": true}"#),
                 done("tool_calls"),
             ]),
             3 => sse(&[call("w1", "write", r#"{"path": "page.html", "content": "waits\n"}"#), done("tool_calls")]),

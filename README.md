@@ -185,10 +185,11 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   adds the next. What the planning turn marks done before any code is written (its
   research) stays done: research is part of planning, never a step (this holds for a new plan only: on the list
   there is, a step is done only in its own turn). A new plan (one that shares no step with the list there is) is
-  checked before it is saved: a step that lists 6 parts or more, runs 300 characters or more, or needs 700 characters of context or more, is refused
-  (`todo · not saved: a step of the plan does too much`) and the model is asked for the programmer's units; after
-  such a refusal, a plan with fewer open steps is refused as steps put back together; a list sent with
-  `"keep": true` is saved as it is. The list there is given again (to mark a step done) is never checked again. The planner brings the programmer's instructions and keeps the steps to
+  sent back once in a request for its size, and the next one is saved: more than 6 steps, or more than 3 for one file
+  (`todo · not saved: 7 steps is a lot for this work, asked once`), since each step is a turn with its own look, check
+  and review; or a plan of one or two steps where one lists 10 parts of work or more. A step is a piece of about 150
+  lines that can be run, not one function. A list sent with
+  `"keep": true` is saved as it is. The list there is given again (to mark a step done) is never checked. The planner brings the programmer's instructions and keeps the steps to
   what your answers chose. Each step's message lists the files later steps create, and a step
   (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
   belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner, and every work

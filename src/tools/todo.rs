@@ -171,85 +171,61 @@ pub fn in_place_of(same: &[Option<usize>], i: usize) -> Vec<usize> {
     }
 }
 
-// the parts a text lists at its top level: pieces between commas and semicolons outside brackets and quotes
-// (a signature's arguments `f(a, b)` are one part)
+// the pieces of work a text lists at its top level: between commas and semicolons outside brackets and quotes. A
+// signature, a name in code, an operator or a number is something the step uses, not work of its own (a real plan of
+// four small steps was refused for a context that named six functions, and then refused nine times over)
 fn listed_parts(t: &str) -> usize {
-    let (mut depth, mut quote, mut parts, mut any) = (0i32, false, 0usize, false);
+    let (mut depth, mut quote, mut parts, mut piece) = (0i32, false, 0usize, String::new());
+    let work = |p: &str| !p.contains(['(', '`', '=', '_', '.', '{', '[']) && p.split_whitespace().any(|w| w.chars().filter(|c| c.is_alphabetic()).count() >= 3);
     for c in t.chars() {
         match c {
             '`' => quote = !quote,
             '(' | '[' | '{' if !quote => depth += 1,
             ')' | ']' | '}' if !quote => depth -= 1,
-            ',' | ';' if !quote && depth <= 0 => {
-                if any {
-                    parts += 1;
-                }
-                any = false;
-            }
-            c if !c.is_whitespace() => any = true,
             _ => {}
         }
+        if matches!(c, ',' | ';') && !quote && depth <= 0 {
+            parts += usize::from(work(&piece));
+            piece.clear();
+        } else {
+            piece.push(c);
+        }
     }
-    parts + usize::from(any)
+    parts + usize::from(work(&piece))
 }
 
-// a step that lists this many parts, or whose text and context run this long, is asked to be split once
-pub const MAX_PARTS: usize = 6;
-pub const MAX_CHARS: usize = 300;
-// its context holds signatures and formats, copied as they are: counted apart (a plan of two small steps was refused twice)
-pub const MAX_CONTEXT: usize = 700;
+// one step that lists this many pieces of work is asked to be split, once
+pub const MAX_PARTS: usize = 10;
+// a step is a piece of about this many lines, and a plan of more steps than these is asked to be put together, once
+pub const STEP_LINES: usize = 150;
+pub const MAX_PLAN: usize = 6;
+pub const MAX_ONE_FILE: usize = 3; // a plan that writes one file only
 
-// The first plan of a request is checked before it is saved: a step whose text or context lists many parts, or
-// runs long, is much of the work in one go (a real run planned "research" and one step for the
-// whole game with 15 features in its context, and the worker went silent for 14 minutes). The model is asked once
-// to split it into the programmer's units; the list sent with "keep": true is saved as it is (the same call again
-// would be a repeat).
-pub fn split_note(items: &[Item]) -> Option<String> {
+// The size of a new plan, looked at once in a request: what comes after is saved (a plan sent back again and again cost a
+// real run more than the work). Too many steps: each one is a worker's turn, a look, a review and a check, so a small page
+// planned function by function took hours. Too much in one step: a plan of one or two steps where one lists the parts of
+// a large program.
+pub fn size_note(items: &[Item]) -> Option<String> {
     let open: Vec<(usize, &Item)> = items.iter().enumerate().filter(|(_, i)| !i.done).collect();
-    if open.is_empty() {
+    let mut files: Vec<String> = open.iter().flat_map(|(_, i)| named_files(i)).filter(|f| crate::review::diff::is_code(f)).collect();
+    files.sort();
+    files.dedup();
+    let most = if files.len() == 1 { MAX_ONE_FILE } else { MAX_PLAN };
+    if open.len() > most {
+        let what = if files.len() == 1 { format!("{} steps for one file ({})", open.len(), files[0]) } else { format!("{} steps", open.len()) };
+        return Some(format!("not saved: {} is more than this work needs. Each step is a turn of its own with its own check and review, so many small steps take hours. Put together what is written and checked together: a step is a piece of the work of about {} lines that can be run, not one function; setup, git, notes and a last test are no steps. Send at most {} steps (one, when the whole work is under about {} lines). If the work is truly larger, send the list again as it is and it is saved.", what, STEP_LINES, most, STEP_LINES));
+    }
+    if open.len() > 2 {
         return None;
     }
-    let big: Vec<String> = open
-        .iter()
-        .filter_map(|(k, i)| {
-            let n = listed_parts(&i.text).max(listed_parts(&i.context));
-            let (len, needs) = (i.text.chars().count(), i.context.chars().count());
-            if n >= MAX_PARTS {
-                Some(format!("step {} lists {} parts", k + 1, n))
-            } else if len >= MAX_CHARS {
-                Some(format!("step {} takes {} characters to say", k + 1, len))
-            } else if needs >= MAX_CONTEXT {
-                Some(format!("step {} needs {} characters of context", k + 1, needs))
-            } else {
-                None
-            }
-        })
-        .collect();
-    if big.is_empty() {
-        return None;
-    }
-    let why = big.join(", ");
-    Some(format!("not saved: this plan does too much in one step ({}). A large step is written in one go, and long code written at once comes out wrong in many places (or the model goes silent). Split it into the programmer's units: each function, type or small part with what it takes and gives back is one step, in the order they depend on each other, each with its own check. Research is not a step. If a step truly is one unit, send the list again with \"keep\": true next to \"items\" and it is saved as it is.", why))
+    let (k, n) = open.iter().map(|(k, i)| (*k, listed_parts(&i.text).max(listed_parts(&i.context)))).max_by_key(|x| x.1).filter(|x| x.1 >= MAX_PARTS)?;
+    Some(format!("not saved: step {} lists {} parts, which is a large program in one go. Split it into pieces of about {} lines that can each be run, {} steps at most, in the order they depend on each other. If it is small, send the list again as it is and it is saved.", k + 1, n, STEP_LINES, MAX_PLAN))
 }
 
 // Is this list a new plan, not the list there is given again (to mark a step done, add or change a step)? It is
 // new when no step of it is a step of the list there is.
 pub fn new_plan(old: &[Item], new: &[Item]) -> bool {
     !new.iter().any(|n| old.iter().any(|o| o.text == n.text))
-}
-
-// A new plan's check before it is saved: a step that does too much (split_note), or, after a plan was refused for
-// that, a plan with fewer open steps than the refused one (steps put back together are not split: a real run sent
-// its one large step again with the others merged into it, and it was saved)
-pub fn plan_check(items: &[Item], rejected_open: Option<usize>) -> Option<String> {
-    if let Some(n) = split_note(items) {
-        return Some(n);
-    }
-    let open = items.iter().filter(|i| !i.done).count();
-    match rejected_open {
-        Some(k) if open < k => Some(format!("not saved: the plan refused before had {} open steps and this one has {}: steps put together are not split. Split the step that did too much into the programmer's units instead, each with its own check. If a step truly is one unit, send the list again with \"keep\": true next to \"items\".", k, open)),
-        _ => None,
-    }
 }
 
 // A plan for work that is looked at says how the user opens it (`open`), and one of its first two steps shows
@@ -664,16 +640,11 @@ mod plan_check_tests {
     }
 
     #[test]
-    fn an_update_is_not_a_new_plan_and_merged_steps_are_refused() {
+    fn an_update_is_not_a_new_plan() {
         let old = vec![it("a", false), it("b", false)];
         assert!(!new_plan(&old, &[it("a", true), it("b", false)]));
         assert!(new_plan(&old, &[it("c", false)]));
         assert!(new_plan(&[], &[it("a", false)]));
-        // refused with 14 open steps; 10 now: merged
-        let ten: Vec<Item> = (0..10).map(|i| it(&format!("s{}", i), false)).collect();
-        assert!(plan_check(&ten, Some(14)).unwrap().contains("had 14 open steps and this one has 10"));
-        assert!(plan_check(&ten, None).is_none());
-        assert!(plan_check(&ten, Some(9)).is_none());
     }
 }
 
@@ -708,19 +679,35 @@ mod split_tests {
     }
 
     #[test]
-    fn a_plan_in_one_large_step_is_asked_to_be_split() {
-        // the real run: research (done) and one step for everything
-        let one = vec![it("Research the parts", "", true), it("Create the complete game with all features", "canvas rendering, bird physics, pipe generation, collision detection, scoring, particles, screen shake", false)];
-        let n = split_note(&one).unwrap();
-        assert!(n.contains("step 2 lists 7 parts") && n.contains("\"keep\": true"), "{}", n);
-        assert!(split_note(&[it("a", "", false), it("b", "", false)]).is_none());
-        assert!(split_note(&[it(&"x".repeat(320), "", false)]).unwrap().contains("step 1 takes 320 characters"));
-        assert!(split_note(&[it("do it all", &"x".repeat(720), false)]).unwrap().contains("step 1 needs 720 characters of context"));
-        assert!(split_note(&[it("one part", &"x".repeat(420), false)]).is_none());
-        // units, with signatures in their contexts: saved
-        let units = vec![it("Write the state module", "provides `init(w, h)`, `step(dt)` and `reset()`", false), it("Write the input handler", "calls step(dt) from state.js", false), it("Write the renderer", "", false)];
-        assert!(split_note(&units).is_none());
-        assert_eq!(listed_parts("f(a, b), g(c)"), 2);
+    fn a_large_program_in_one_step_is_asked_to_be_split() {
+        let all = "canvas rendering, bird physics, pipe generation, collision detection, scoring, particles, screen shake, menus, sound effects, saved scores";
+        let n = size_note(&[it("Research the parts", "", true), it("Create the complete game", all, false)]).unwrap();
+        assert!(n.contains("step 2 lists 10 parts"), "{}", n);
+        // in a plan of several steps that is what a step needs, not all of the work
+        assert!(size_note(&[it("a", all, false), it("b", "", false), it("c", "", false)]).is_none());
+        assert!(size_note(&[it("a calculator with +, -, *, /, %, **, brackets, decimals and errors", "", false)]).is_none());
+    }
+
+    #[test]
+    fn names_a_step_uses_are_no_parts() {
+        // the context of a real plan's fourth step, refused as "6 parts"
+        assert_eq!(listed_parts("physics from step 3: flap(), update(), draw(), state, bird, pipes"), 3);
+        assert_eq!(listed_parts("f(a, b), g(c), W=400, `x, y`, +, 3.0"), 0);
+    }
+
+    #[test]
+    fn a_plan_of_many_small_steps_is_asked_to_be_put_together() {
+        let one = |n: usize| (0..n).map(|i| it(&format!("add part {} to flappy.html", i), "", false)).collect::<Vec<_>>();
+        assert!(size_note(&one(3)).is_none());
+        let n = size_note(&one(4)).unwrap();
+        assert!(n.contains("4 steps for one file (flappy.html)") && n.contains("at most 3 steps"), "{}", n);
+        let many = |n: usize| (0..n).map(|i| it(&format!("write src/part{}.js", i), "", false)).collect::<Vec<_>>();
+        assert!(size_note(&many(6)).is_none());
+        assert!(size_note(&many(7)).unwrap().contains("at most 6 steps"));
+        // steps that are done do not count
+        let mut half = many(8);
+        half.iter_mut().take(4).for_each(|i| i.done = true);
+        assert!(size_note(&half).is_none());
     }
 }
 

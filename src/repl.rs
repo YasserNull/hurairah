@@ -1144,7 +1144,7 @@ pub struct Repl {
     before: Option<String>,  // what that look saw, for the first prompt of the request
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
-    split_rejected: Option<usize>, // a new plan was refused as too large: how many open steps it had
+    sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
     as_text: bool,            // the next request asks for its calls as text: the last answer's calls came without their arguments
@@ -1768,7 +1768,7 @@ impl Repl {
             report: None,
             look_errors: vec![],
             look_known: vec![],
-            split_rejected: None,
+            sized: false,
             text_code_asked: false,
             part: None,
             as_text: false,
@@ -2858,7 +2858,7 @@ impl Repl {
         self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
-        self.split_rejected = None;
+        self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
         self.fission = None;
@@ -6500,21 +6500,24 @@ impl Repl {
                     }
                 }
                 "todo" => match todo::parse(&call.json().unwrap_or(Json::Null)) {
-                    // /steps: a new plan (not an update of the list there is) whose steps do too much, or that merges
-                    // the steps of a plan refused for that, is not saved: it is split into units first (a list sent with
-                    // "keep": true is saved as it is). Marking a step done in the list there is is never checked again.
-                    Ok(items) if self.sw.steps && self.sw.todo && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::new_plan(&self.todo, &items) && (todo::plan_check(&items, self.split_rejected).is_some() || self.open_missing(&call, &items).is_some()) => {
+                    // /steps: a new plan (not an update of the list there is) of too many steps, or with too much in one,
+                    // is sent back once in a request, and the next one is saved (a list sent with "keep": true at once).
+                    // Marking a step done in the list there is is never checked.
+                    Ok(items) if self.sw.steps && self.sw.todo && self.drive.is_none() && !call.json().and_then(|v| v.get("keep").cloned()).map(|k| matches!(k, Json::Bool(true))).unwrap_or(false) && todo::new_plan(&self.todo, &items) && (!self.sized && todo::size_note(&items).is_some() || self.open_missing(&call, &items).is_some()) => {
                         // both at once, so that a plan is not sent back twice
-                        let large = todo::plan_check(&items, self.split_rejected);
+                        let size = todo::size_note(&items).filter(|_| !self.sized);
                         let open = self.open_missing(&call, &items);
                         let served = open_said(&call).and_then(|t| tools::look::against(self.request_line.as_deref().unwrap_or(""), &t)).is_some() && !self.disk_asked;
                         let modules = !served && open.is_some() && self.modules_from_disk(&items).is_some();
                         let against = served || modules;
                         self.disk_asked |= against;
                         self.open_asked |= open.is_some() && !against;
-                        if large.is_some() {
-                            self.split_rejected = Some(self.split_rejected.unwrap_or(0).max(items.iter().filter(|i| !i.done).count()));
-                            self.tool_line("todo · not saved: a step of the plan does too much; asking for units");
+                        if size.is_some() {
+                            self.sized = true;
+                            // the same list sent again is its answer to this, no repeat
+                            self.repeats.clear();
+                            let n = items.iter().filter(|i| !i.done).count();
+                            self.tool_line(&format!("todo · not saved: {}, asked once", if n > 2 { format!("{} steps is a lot for this work", n) } else { "one step holds a large program".to_string() }));
                         } else if modules {
                             self.tool_line("todo · not saved: the page is opened from disk, and it loads module files, which a browser refuses there");
                         } else if against {
@@ -6522,7 +6525,7 @@ impl Repl {
                         } else {
                             self.tool_line("todo · not saved: asking for a first step that shows something, and how the result is opened");
                         }
-                        self.add_result(&call, &large.into_iter().chain(open).collect::<Vec<_>>().join("\n\n"));
+                        self.add_result(&call, &size.into_iter().chain(open).collect::<Vec<_>>().join("\n\n"));
                     }
                     Ok(items) => {
                         let items = todo::keep_context(&self.todo, items);
