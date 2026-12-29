@@ -7379,7 +7379,9 @@ impl Repl {
         if call.name == "command" && self.fix_on() {
             let cwd = std::env::current_dir().unwrap_or_default();
             let errs = tools::errors::failed(text, &cwd);
-            if !errs.is_empty() {
+            // few of them, or work small enough to have no plan: the turn that met them fixes them where it is
+            let small = !self.listed && (1..=todo::UNPLANNED_LINES).contains(&self.unplanned);
+            if errs.len() > tools::errors::FEW && !small {
                 self.add_result(call, &format!("{}\n\n{}", text, tools::errors::stop_note(errs.len())));
                 return self.errors_to_steps(call.arg("cmd").unwrap_or_default(), errs, tx);
             }
@@ -7393,7 +7395,7 @@ impl Repl {
         self.sw.fission && self.sw.steps && self.sw.todo
     }
 
-    // errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
+    // many errors become fix steps when no step drives the work (a turn of its own, the testing turn, a review's fix
     // turn); inside a step, the step fixes its own check (with the edit tool)
     fn fix_on(&self) -> bool {
         self.sw.steps && self.sw.todo && self.drive.is_none() && !self.plan_only && self.fix_planning.is_none() && self.fix_rounds < tools::errors::MAX_ROUNDS

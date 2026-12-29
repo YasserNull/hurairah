@@ -133,7 +133,13 @@ fn write_code() -> String {
     call("w1", "write", r#"{"path": "calc.py", "content": "def f():\n    a = 1\n    return y\n"}"#)
 }
 fn write_check() -> String {
-    call_at(1, "w2", "write", r#"{"path": "check.sh", "content": "if grep -q 'return y' calc.py; then echo 'calc.py:3:12: error: name y is not defined'; exit 1; fi\necho ok\n"}"#)
+    write_check_of(4, 300)
+}
+// `errors`: how many it reports; `lines`: how long the script is (more code than a request writes with no plan, or less)
+fn write_check_of(errors: usize, lines: usize) -> String {
+    let says: String = ["name y is not defined", "y has no value", "y has no type", "f gives nothing back"].iter().take(errors).map(|e| format!("echo 'calc.py:3:12: error: {}'; ", e)).collect();
+    let text = format!("{}if grep -q 'return y' calc.py; then {}exit 1; fi\necho ok\n", "# a check\n".repeat(lines), says);
+    call_at(1, "w2", "write", &hurairah::json::Json::obj(vec![("path", hurairah::json::Json::str("check.sh")), ("content", hurairah::json::Json::str(&text))]).dump())
 }
 fn check(id: &str) -> String {
     call(id, "command", r#"{"cmd": "sh check.sh"}"#)
@@ -175,7 +181,7 @@ fn a_failed_build_becomes_fix_steps_that_are_edited_and_reviewed() {
     let (out, files) = run(port, "/command auto\n/tests off\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     for l in [
-        "· sh check.sh failed with 1 error (calc.py:3): the planner makes them fix steps",
+        "· sh check.sh failed with 4 errors (calc.py:3, calc.py:3, calc.py:3, calc.py:3): the planner makes them fix steps",
         "· step 1/1: Fix calc.py:3 (y is not defined)",
         "· Edited calc.py · lines 3-3 → 1 lines",
         "· code review: reading what this part changed (calc.py, check.sh)",
@@ -188,12 +194,12 @@ fn a_failed_build_becomes_fix_steps_that_are_edited_and_reviewed() {
     assert_eq!(got.len(), 9, "{}", out);
     // the planner gets the errors (and its instructions: it had not been used in this request)
     let p = asked(&got[3]);
-    assert!(p.contains("`sh check.sh` failed with 1 error") && p.contains("calc.py:3: name y is not defined") && p.contains("The planner's instructions"), "{}", p);
+    assert!(p.contains("`sh check.sh` failed with 4 errors") && p.contains("calc.py:3: name y is not defined") && p.contains("The planner's instructions"), "{}", p);
     // the failing command's result says the turn ends, and the model did not get another go at it
     assert!(got[3].contains("They are not fixed in this turn") && got[3].contains("its errors become fix steps"), "{}", got[3]);
     // the fix step gets its error and the lines around it, and the edit tool and the same command as its check
     let s = asked(&got[5]);
-    assert!(s.contains("This step fixes 1 error that `sh check.sh` gave") && s.contains("    3>|     return y") && s.contains("    1 | def f():"), "{}", s);
+    assert!(s.contains("This step fixes 4 errors that `sh check.sh` gave") && s.contains("    3>|     return y") && s.contains("    1 | def f():"), "{}", s);
     assert!(s.contains("with the edit tool") && s.contains("run `sh check.sh` again"), "{}", s);
     // the reviewer reads the fix
     assert!(got[8].contains("The step: Fix calc.py:3") && got[8].contains("+    return a"), "{}", got[8]);
@@ -222,7 +228,7 @@ fn a_group_the_planner_left_out_gets_a_step_made_from_its_errors() {
     let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     assert!(out.contains("· 1 error group had no fix step in the to-do list: added"), "{}", out);
-    assert!(out.contains("· step 1/1: Fix calc.py:3 in `def f():`: name y is not defined (check: sh check.sh)"), "{}", out);
+    assert!(out.contains("· step 1/1: Fix calc.py:3") && out.contains("in `def f():`: name y is not defined; y has no value"), "{}", out);
     assert!(!out.contains("Ran echo never"), "{}", out);
     let got = got.lock().unwrap();
     assert!(got[3].contains("not run: the command failed, and its errors become fix steps first"), "{}", got[3]);
@@ -256,7 +262,7 @@ fn a_failure_in_the_testing_turn_becomes_fix_steps_too() {
     }));
     let (out, files) = run(port, "/command auto\n/tests on\n/experts off\nmake f\n", &["calc.py"]);
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
-    for l in ["· tests: 2 files changed, testing them", "· sh check.sh failed with 1 error (calc.py:3)", "· step 1/1: Fix calc.py:3", "· code review: reading what this part changed (calc.py)", "· step done: Fix calc.py:3"] {
+    for l in ["· tests: 2 files changed, testing them", "· sh check.sh failed with 4 errors (calc.py:3, ", "· step 1/1: Fix calc.py:3", "· code review: reading what this part changed (calc.py)", "· step done: Fix calc.py:3"] {
         assert!(out.contains(l), "{:?} not in {}", l, out);
     }
     let got = got.lock().unwrap();
@@ -286,4 +292,28 @@ fn inside_a_step_the_step_fixes_its_own_check() {
     assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
     assert!(!out.contains("the planner makes them fix steps"), "{}", out);
     assert_eq!(got.lock().unwrap().len(), 7, "{}", out);
+}
+
+#[test]
+fn few_errors_and_a_small_program_are_fixed_in_the_same_turn() {
+    // a real run's small program had one wrong case in its own test: it went to the planner for a fix step
+    for (errors, lines) in [(1, 300), (4, 5)] {
+        let (port, got) = server(Box::new(move |path, _body, n| {
+            if let Some(r) = base(path) {
+                return r;
+            }
+            match n {
+                1 => sse(&[write_code(), done("tool_calls")]),
+                2 => sse(&[write_check_of(errors, lines), done("tool_calls")]),
+                3 => sse(&[check("c1"), done("tool_calls")]),
+                4 => sse(&[fix(), done("tool_calls")]),
+                5 => sse(&[check("c2"), done("tool_calls")]),
+                _ => sse(&[content("Done."), done("stop")]),
+            }
+        }));
+        let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\nmake f\n", &["calc.py"]);
+        assert_eq!(files[0], "def f():\n    a = 1\n    return a\n", "{}", out);
+        assert!(!out.contains("the planner makes them fix steps") && !out.contains("· step 1"), "{}", out);
+        assert_eq!(got.lock().unwrap().len(), 6, "{}", out);
+    }
 }

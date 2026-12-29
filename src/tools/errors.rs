@@ -1,5 +1,5 @@
 // Build and test errors as fix steps. When a command fails outside a step (a turn of its own, the testing turn,
-// a review's fix turn) and its output names errors in the project's files, they are not fixed there: the
+// a review's fix turn) and its output names more than FEW errors in the project's files, they are not fixed there: the
 // errors (file, line, message) go to the planner, which adds one fix step per error, or per group of errors in
 // the same function, to the to-do list. Each fix step then gets only the lines around its errors and the
 // function's first line, changes them with the edit tool, runs the same command again as its check, and is
@@ -18,6 +18,9 @@ use std::path::Path;
 
 pub const MAX_ERRORS: usize = 20; // read from one command at most (the first ones: later errors often follow from them)
 pub const AROUND: usize = 20; // lines given to a fix step above and below its error
+// this many errors or fewer are fixed in the turn that met them: a planner's turn, a step, its review and a new test for
+// one wrong line cost a real run more than the program had
+pub const FEW: usize = 3;
 pub const MAX_ROUNDS: usize = 3; // failures made into fix steps in one request; past them the turn fixes as before
 
 #[derive(Debug, Clone, PartialEq)]

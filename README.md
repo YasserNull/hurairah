@@ -225,7 +225,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   line that is there for a reason the code does not show (a version, a system, a compiler, a bug it works around)
   gets a short comment saying it. The request's summary line counts the reviews (`3 reviews (2 findings to fix, 1
   open)`).
-  A build or a test that fails outside a step (a turn of its own, the testing turn, a review's fix turn) is not
+  A build or a test that fails outside a step (a turn of its own, the testing turn, a review's fix turn) with 3 errors
+  or fewer, or in work small enough to have no plan, is fixed in that turn. With more it is not
   fixed there: the turn ends (calls after it are not run), the errors in its output (file, line, message: the
   usual compiler and test-runner forms) go to the planner (`· cargo build failed with 2 errors (src/a.rs:12, ...):
   the planner makes them fix steps`), and it adds one fix step per error, or per group of errors in the same
