@@ -180,8 +180,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   written before it and the planning turn cannot loop. A step is marked done only in its own turn: other steps a turn marks done stay open
   (`· kept open (each is done in its own step): ...`) and still come as their own turns, where code that is written
   already is checked, tested and reviewed. A step's turn writes at most 150 lines at a time, and no more than 150 lines of code without a check between them: a write, an edit's new
-  text or a command that writes a code file over that is refused before anything is written
-  (`write big.py · not run: 200 lines at once (at most 150 in a step)`), and the model writes a part, checks it and
+  text or a command that writes a code file over that is refused before anything is written (a little over, up to 210, is let through)
+  (`write big.py · not run: 300 lines at once (at most 150 in a step)`), and the model writes a part, checks it and
   adds the next. What the planning turn marks done before any code is written (its
   research) stays done: research is part of planning, never a step (this holds for a new plan only: on the list
   there is, a step is done only in its own turn). A new plan (one that shares no step with the list there is) is
@@ -194,7 +194,7 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   (or a `/fission` worker) that creates one of them, with the write tool or a command, is refused with the step it
   belongs to (`write main.c · not run: a later step's file`); changing a file that exists is not refused. The programmer expert always comes with the planner. Small
   work has no plan: a request writes up to 250 lines of code directly, then its review and its testing turn come. Past
-  that, with no planner, list or step yet, a write or edit of a code file (or a command that writes one) is not run
+  that (a little over, up to 350, is let through), with no planner, list or step yet, a write or edit of a code file (or a command that writes one) is not run
   (`over 250 lines of code, plan first (the planner, then the steps)`), even when the advisor passed the prompt as clear. Naming `@experts/planner` is not calling it: the gate stays until its instructions come back.
   What the request names comes before code: a code write waits for every named expert and every named skill that is
   not saved yet (`write · not run: first the planner expert, ...`), and loading such a skill says to make it first.
@@ -235,7 +235,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   runs the same command again as its check and is reviewed like any other step. Inside a step, a failing check is
   fixed by that step. At most 3 failures per request become fix steps; it needs `/steps` and `/todo` on.
 - `/edit-only on|off`: on by default. A file that exists and has text is changed with the `edit` tool, only in the
-  lines that need it: the `write` tool refuses it, a command that would write a whole code file over it (`>`,
+  lines that need it: the `write` tool refuses it (but for a file of 40 lines or fewer that a program of three times its
+  length or more takes the place of), a command that would write a whole code file over it (`>`,
   `tee`, `cp`, `mv`, `dd of=`) or change it in place (`sed -i`, `perl -i`) is not run
   (`· Did not run ... · it writes src/a.rs again whole: use edit`), and an
   edit that replaces or takes out more than half of the lines of a file over 40 lines, alone or with the step's

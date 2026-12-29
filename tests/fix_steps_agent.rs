@@ -133,7 +133,7 @@ fn write_code() -> String {
     call("w1", "write", r#"{"path": "calc.py", "content": "def f():\n    a = 1\n    return y\n"}"#)
 }
 fn write_check() -> String {
-    write_check_of(4, 300)
+    write_check_of(4, 400)
 }
 // `errors`: how many it reports; `lines`: how long the script is (more code than a request writes with no plan, or less)
 fn write_check_of(errors: usize, lines: usize) -> String {
@@ -297,7 +297,7 @@ fn inside_a_step_the_step_fixes_its_own_check() {
 #[test]
 fn few_errors_and_a_small_program_are_fixed_in_the_same_turn() {
     // a real run's small program had one wrong case in its own test: it went to the planner for a fix step
-    for (errors, lines) in [(1, 300), (4, 5)] {
+    for (errors, lines) in [(1, 400), (4, 5)] {
         let (port, got) = server(Box::new(move |path, _body, n| {
             if let Some(r) = base(path) {
                 return r;

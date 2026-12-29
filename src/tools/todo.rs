@@ -375,6 +375,13 @@ pub const TEXT_CODE_NOTE: &str = "Your last answer wrote the program as code in 
 // Code a request may write with no plan, in lines. A small program or change is written, run and tested at once: a real
 // run's whole small page (101 lines, written in under a minute) was dropped for a plan of seven steps
 pub const UNPLANNED_LINES: usize = 250;
+// what is refused starts here: code that goes a little past what was asked for is written already, and to drop it costs a
+// real run's minutes of thinking for nothing (one had its whole program refused four times over before a line was saved)
+pub const UNPLANNED_MOST: usize = with_slack(UNPLANNED_LINES);
+
+pub const fn with_slack(lines: usize) -> usize {
+    lines + lines * 2 / 5
+}
 
 pub fn plan_first_note() -> String {
     format!("Not done: a request writes at most {} lines of code without a plan, and this goes past that. Nothing was written. Work of this size starts with a plan: call the expert tool with name planner, follow it, and save the steps with the to-do tool; each step then comes to you as its own turn and writes its own part.", UNPLANNED_LINES)

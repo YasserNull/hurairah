@@ -5206,7 +5206,7 @@ impl Repl {
     fn past_unplanned(&self, call: &Call) -> bool {
         // (what a testing turn or a review's fix turn writes is a test or a repair of work that is there)
         let fixing = self.testing || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false);
-        !fixing && self.plan_first() && self.code_written(call).map(|n| self.unplanned + n > todo::UNPLANNED_LINES).unwrap_or(false)
+        !fixing && self.plan_first() && self.code_written(call).map(|n| self.unplanned + n > todo::UNPLANNED_MOST).unwrap_or(false)
     }
 
     // the lines of code a write, an edit or a command that writes a file adds; None when it writes no code file. Lines
@@ -5261,7 +5261,7 @@ impl Repl {
             return None;
         }
         // the work was small and is written: no steps to go through (its review and its testing turn come next)
-        if (1..=todo::UNPLANNED_LINES).contains(&self.unplanned) {
+        if (1..=todo::UNPLANNED_MOST).contains(&self.unplanned) {
             return None;
         }
         self.plan_asked = true;
@@ -6625,9 +6625,9 @@ impl Repl {
                         self.add_result(&call, &e);
                     }
                 },
-                // a step's turn writes a part at a time: a write or an edit's new text over PART_LINES is refused
+                // a step's turn writes a part at a time: a write or an edit's new text over PART_MOST is refused
                 // before anything is written
-                "edit" | "write" if self.drive.is_some() && call.arg(if name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0) > tools::command::PART_LINES => {
+                "edit" | "write" if self.drive.is_some() && call.arg(if name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0) > tools::command::PART_MOST => {
                     let n = call.arg(if name == "write" { "content" } else { "new" }).map(|t| t.lines().count()).unwrap_or(0);
                     self.tool_line(&format!("{} {} · not run: {} lines at once (at most {} in a step)", name, cut(call.arg("path").unwrap_or_default().trim(), 60), n, tools::command::PART_LINES));
                     self.add_result(&call, &tools::command::part_refusal(if name == "write" { "write" } else { "edit" }, n));
@@ -6720,9 +6720,9 @@ impl Repl {
                             continue;
                         }
                     }
-                    // /steps: a command that writes a code file of more than PART_LINES lines at once (a
+                    // /steps: a command that writes a code file of more than PART_MOST lines at once (a
                     // here-document) is refused in a step's turn, as a write of that size is
-                    if self.drive.is_some() && cmd.lines().count() > tools::command::PART_LINES && (cmd.contains("<<") || cmd.contains('>')) {
+                    if self.drive.is_some() && cmd.lines().count() > tools::command::PART_MOST && (cmd.contains("<<") || cmd.contains('>')) {
                         let cwd = std::env::current_dir().unwrap_or_default();
                         if tools::write::writes_code(&cmd, &cwd).is_some() {
                             let n = cmd.lines().count();
@@ -7014,7 +7014,7 @@ impl Repl {
             let p = call.arg("path").unwrap_or_default();
             let path = tools::edit::resolve(&cwd, &p)?;
             let append = matches!(args.get("append"), Some(Json::Bool(true))) || args.get("append").and_then(|x| x.as_str()) == Some("true");
-            tools::write::check(&path, &tools::edit::shown(&cwd, &path), append, &self.written, self.sw.edit_only)?;
+            tools::write::check(&path, &tools::edit::shown(&cwd, &path), append, call.arg("content").map(|t| t.lines().count()).unwrap_or(0), &self.written, self.sw.edit_only)?;
             let content = args.get("content").and_then(|x| x.as_str()).ok_or("write needs \"content\"")?;
             let head: Vec<&str> = content.lines().take(12).collect();
             let more = content.lines().count().saturating_sub(12);
@@ -7380,7 +7380,7 @@ impl Repl {
             let cwd = std::env::current_dir().unwrap_or_default();
             let errs = tools::errors::failed(text, &cwd);
             // few of them, or work small enough to have no plan: the turn that met them fixes them where it is
-            let small = !self.listed && (1..=todo::UNPLANNED_LINES).contains(&self.unplanned);
+            let small = !self.listed && (1..=todo::UNPLANNED_MOST).contains(&self.unplanned);
             if errs.len() > tools::errors::FEW && !small {
                 self.add_result(call, &format!("{}\n\n{}", text, tools::errors::stop_note(errs.len())));
                 return self.errors_to_steps(call.arg("cmd").unwrap_or_default(), errs, tx);

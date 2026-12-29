@@ -41,14 +41,23 @@ pub fn in_place_refusal(shown: &str) -> String {
     )
 }
 
-// may the write go? guard: /edit-only; created: the files this request started with the write tool
-pub fn check(path: &Path, shown: &str, append: bool, created: &HashSet<PathBuf>, guard: bool) -> Result<(), String> {
+// A file this short that gets a program many times its size is a start that is filled in, not a fix that comes as the
+// whole file again: a real run's program was refused twice for the 17 lines of an empty window that it was to replace
+pub const SHORT_FILE: usize = 40;
+
+fn outgrown(old: usize, new: usize) -> bool {
+    old <= SHORT_FILE && new > SHORT_FILE && new >= old * 3
+}
+
+// may the write go? new: its lines; guard: /edit-only; created: the files this request started with the write tool
+pub fn check(path: &Path, shown: &str, append: bool, new: usize, created: &HashSet<PathBuf>, guard: bool) -> Result<(), String> {
     if !guard {
         return Ok(());
     }
     match has_text(path) {
         None => Ok(()),
         Some(_) if append && created.contains(path) => Ok(()),
+        Some(n) if !append && outgrown(n, new) => Ok(()),
         Some(n) => Err(refusal(shown, n)),
     }
 }
@@ -58,7 +67,7 @@ pub struct Wrote {
     pub text: String,    // what the model gets back
     pub path: PathBuf,   // the file
     pub lines: usize,    // lines written in this call
-    pub started: bool,   // the file was new or empty: this call started it
+    pub started: bool,   // the file was new or empty, or written over whole: this call started it
 }
 
 // the write: checked, then the folders made and the text written (or added at the end with append)
@@ -71,8 +80,10 @@ pub fn run(cwd: &Path, args: &Json, created: &HashSet<PathBuf>, guard: bool) -> 
     if path.is_dir() {
         return Err(format!("{} is a folder", name));
     }
-    check(&path, &name, append, created, guard)?;
-    let started = has_text(&path).is_none();
+    check(&path, &name, append, content.lines().count(), created, guard)?;
+    let was = has_text(&path);
+    // (written over whole, the file is this request's own: its next parts can be added)
+    let started = was.is_none() || !append;
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).map_err(|e| format!("could not make the folder for {}: {}", name, e))?;
     }
@@ -85,6 +96,9 @@ pub fn run(cwd: &Path, args: &Json, created: &HashSet<PathBuf>, guard: bool) -> 
     let lines = content.lines().count();
     let total = has_text(&path).unwrap_or(0);
     let mut text = if append { format!("added {} lines to {} (it has {} lines now)", lines, name, total) } else { format!("wrote {} lines to {}", lines, name) };
+    if let Some(n) = was.filter(|_| !append) {
+        text.push_str(&format!(" (in the place of the {} lines it had)", n));
+    }
     if lines > super::command::LONG_LINES {
         text.push_str(&format!("\n\n{}", super::command::parts_text(lines)));
     }

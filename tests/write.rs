@@ -35,6 +35,14 @@ fn write_takes_new_and_empty_files_only() {
     // a file that was there before: append is refused too
     fs::write(d.join("old.rs"), "fn old() {}\n").unwrap();
     assert!(write::run(&d, &args(r#"{"path": "old.rs", "content": "x\n", "append": true}"#), &made, true).is_err());
+    // a short file that a program many times its size takes the place of: written, and its next part can be added
+    let long = |k: usize| args(&format!(r#"{{"path": "old.rs", "content": "{}"}}"#, "x();\\n".repeat(k)));
+    assert!(write::run(&d, &long(40), &made, true).is_err());
+    let w = write::run(&d, &long(41), &made, true).unwrap();
+    assert!(w.started && w.text == "wrote 41 lines to old.rs (in the place of the 1 lines it had)", "{}", w.text);
+    // a file that is no longer short is not
+    assert!(write::run(&d, &long(200), &made, true).is_err());
+    fs::write(d.join("old.rs"), "fn old() {}\n").unwrap();
     // an empty file (or only spaces) is written
     fs::write(d.join("empty.rs"), "\n  \n").unwrap();
     assert!(write::run(&d, &args(r#"{"path": "empty.rs", "content": "fn e() {}\n"}"#), &made, true).unwrap().started);

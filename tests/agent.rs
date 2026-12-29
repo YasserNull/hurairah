@@ -1105,7 +1105,7 @@ fn much_code_waits_for_a_plan() {
         if let Some(r) = models_and_props(path, NATIVE) {
             return r;
         }
-        let long = format!("cat > main.c << 'EOF'\\n{}EOF", "int x;\\n".repeat(300));
+        let long = format!("cat > main.c << 'EOF'\\n{}EOF", "int x;\\n".repeat(400));
         match n {
             1 => sse(&[command_call(1, &long), done("tool_calls")]),
             2 => sse(&[expert_call("e1", "planner"), done("tool_calls")]),
@@ -1214,7 +1214,7 @@ fn a_small_program_is_written_with_no_plan() {
         let write = |id: &str, lines: usize, append: bool| named_call(id, "write", &format!(r#"{{"path": "calc.py", "content": "{}", "append": {}}}"#, "x = 1\\n".repeat(lines), append));
         match n {
             1 => sse(&[write("w1", 200, false), done("tool_calls")]),
-            2 => sse(&[write("w2", 100, true), done("tool_calls")]),
+            2 => sse(&[write("w2", 151, true), done("tool_calls")]),
             n => sse(&[content(&format!("Written, turn {}.", n)), done("stop")]),
         }
     }));

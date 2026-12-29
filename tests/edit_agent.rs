@@ -381,7 +381,7 @@ fn a_step_writes_at_most_150_lines_at_a_time_and_checks_them_before_more() {
         match n {
             1 => sse(&[call("t1", "todo", r#"{"items": [{"text": "write big.py"}]}"#), done("tool_calls")]),
             2 => sse(&[content("Planned."), done("stop")]),
-            3 => sse(&[w("w1", lines(200, 0), false), done("tool_calls")]),
+            3 => sse(&[w("w1", lines(211, 0), false), done("tool_calls")]),
             4 => sse(&[w("w2", lines(110, 0), false), done("tool_calls")]),
             5 => sse(&[w("w3", lines(50, 110), true), done("tool_calls")]),
             // reading the file back is no check
@@ -394,12 +394,12 @@ fn a_step_writes_at_most_150_lines_at_a_time_and_checks_them_before_more() {
         }
     }));
     let (out, files) = run(port, "/command auto\n/tests off\n/code-reviewer off\n/experts off\n/fission off\nmake it\n", &["big.py"]);
-    assert!(out.contains("write big.py · not run: 200 lines at once (at most 150 in a step)"), "{}", out);
+    assert!(out.contains("write big.py · not run: 211 lines at once (at most 150 in a step)"), "{}", out);
     assert_eq!(out.matches("write big.py · not run: 110 lines not checked yet, a check comes first").count(), 2, "{}", out);
     assert_eq!(files[0].lines().count(), 160, "{}", out);
     let got = got.lock().unwrap();
     assert!(got[5].contains("this step has written 110 lines of code since its last check, and this part has 50 more"), "{}", out);
-    assert!(got[3].contains("not done: that write holds 200 lines") && got[3].contains("Nothing was written"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
+    assert!(got[3].contains("not done: that write holds 211 lines") && got[3].contains("Nothing was written"), "{}", &got[3][got[3].len().saturating_sub(500)..]);
 }
 
 #[test]

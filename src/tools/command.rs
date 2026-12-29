@@ -90,6 +90,7 @@ pub fn parts_text(lines: usize) -> String {
 // (80 for some time, after a real run where steps that wrote 309, 116 and 84 lines before their first check had to be
 // done again; that made small files take many steps and turns, so it is the size of a step again)
 pub const PART_LINES: usize = crate::tools::todo::STEP_LINES;
+pub const PART_MOST: usize = crate::tools::todo::with_slack(PART_LINES); // a part over this is refused
 
 // The same number is the most code a step has written and not checked: past it the next part waits for a check
 pub fn unchecked_refusal(unchecked: usize, lines: usize) -> String {
