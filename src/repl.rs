@@ -1145,6 +1145,7 @@ pub struct Repl {
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
+    ran_well: bool,   // work with no list: the program was run after the last change to the code, and exited with 0
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
     text_code_asked: bool,     // an answer that wrote the program as text before any plan was dropped once
     part: Option<Part>,        // /code-reviewer: the part being written (a step, or the message), to review once it is over
@@ -1770,6 +1771,7 @@ impl Repl {
             look_errors: vec![],
             look_known: vec![],
             unplanned: 0,
+            ran_well: false,
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2861,6 +2863,7 @@ impl Repl {
         self.look_errors.clear();
         self.look_known.clear();
         self.unplanned = 0;
+        self.ran_well = false;
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -5228,8 +5231,15 @@ impl Repl {
     // code written outside a step, before there is a list
     fn count_unplanned(&mut self, call: &Call) {
         if self.drive.is_none() && !self.listed {
-            self.unplanned += self.code_written(call).unwrap_or(0);
+            let n = self.code_written(call);
+            self.unplanned += n.unwrap_or(0);
+            self.ran_well &= n.is_none();
         }
+    }
+
+    // small work that was written with no plan, where that is how small work goes
+    fn small_work(&self) -> bool {
+        self.sw.steps && self.sw.experts && !self.listed && (1..=todo::UNPLANNED_LINES).contains(&self.unplanned)
     }
 
     // /steps: the plan was saved outside a step and no step runs yet: the planning answer is closing
@@ -6116,6 +6126,17 @@ impl Repl {
             return None;
         }
         self.tested = true;
+        // small work whose own last run went well is not tested a second time (a real run's calculator passed its cases,
+        // and the turn that tested them again took longer than writing it): the result is opened, and the request's
+        // things are looked for in it, as after a test that says it works
+        if self.small_work() && self.ran_well {
+            out(&format!("{}· tests: its last run went well and nothing changed since: not tested again{}\n", self.c(DIM), self.c(RESET)));
+            self.drive = None;
+            self.testing = true;
+            self.result = Some(None);
+            self.test_steps = self.sum.steps;
+            return self.result_turn(tx);
+        }
         out(&format!("{}· tests: {} file{} changed, testing them{}\n", self.c(DIM), changed.len(), if changed.len() == 1 { "" } else { "s" }, self.c(RESET)));
         // the steps of this request are over: the testing turn is not one of them
         self.drive = None;
@@ -7344,6 +7365,12 @@ impl Repl {
             let cmd = call.arg("cmd").unwrap_or_default();
             let strong = tools::command::runs_or_builds(&cmd);
             self.count_unplanned(call);
+            // (a run that names a file of the work; one whose exit code another command hides proves nothing)
+            let names = |p: &PathBuf| p.file_stem().map(|s| cmd.contains(&*s.to_string_lossy())).unwrap_or(false);
+            if tools::command::runs_program(&cmd) && self.written.iter().chain(self.touched.keys()).any(names) {
+                let passed = crate::fission::check_of(&cmd, text).passed();
+                self.ran_well = passed && (self.ran_well || tools::command::ends_in_run(&cmd));
+            }
             // a step tried again has to show that it works, also when its new worker wrote nothing
             let again = self.fission.as_ref().and_then(|r| r.current.as_ref().map(|c| r.tries_of(&c.text) > 0)).unwrap_or(false);
             if let (Some(d), true) = (self.drive.as_mut(), strong) {
