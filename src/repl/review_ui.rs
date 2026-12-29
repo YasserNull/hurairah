@@ -71,6 +71,8 @@ impl Repl {
                 after.files.remove(&f);
                 p.snap.files.remove(&f);
             }
+            // (and one that was taken away again when the test was over)
+            p.snap.files.retain(|f, _| b.contains(f) || after.files.contains_key(f));
         }
         let changes = diff::text(&p.snap, &after, review::MAX_DIFF);
         if changes.trim().is_empty() {

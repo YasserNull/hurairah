@@ -334,12 +334,15 @@ fn what_a_testing_turn_makes_for_the_test_gets_no_review_and_no_steps() {
             4 => sse(&[call("w2", "write", r#"{"path": "sender.py", "content": "import nothing\n"}"#), done("tool_calls")]),
             5 => sse(&[call("c1", "command", r#"{"cmd": "for i in 1 2 3 4 5; do echo \"sender.py:$i:1: error: bad $i\"; done; exit 1"}"#), done("tool_calls")]),
             6 => sse(&[call("c2", "command", r#"{"cmd": "python3 app.py"}"#), done("tool_calls")]),
+            7 => sse(&[content("Not sure yet.\nResult: not shown - the 1 was not read"), done("stop")]),
+            // the turn that goes on takes the tool away again
+            8 => sse(&[call("c3", "command", r#"{"cmd": "rm sender.py; python3 app.py; echo read"}"#), done("tool_calls")]),
             _ => sse(&[content("It prints 1.\nResult: works"), done("stop")]),
         }
     }));
     let (out, _) = run(port, "/command auto\n/tests on\n/experts off\nmake f\n", &["app.py"]);
     assert!(!out.contains("the planner makes them fix steps") && !out.contains("(sender.py)") && !out.contains("· step"), "{}", out);
     assert_eq!(out.matches("· code review: reading").count(), 1, "{}", out);
-    assert!(!out.contains("not shown to work"), "{}", out);
-    assert_eq!(got.lock().unwrap().len(), 7, "{}", out);
+    assert!(!out.contains("· this work is not shown to work"), "{}", out);
+    assert_eq!(got.lock().unwrap().len(), 9, "{}", out);
 }
