@@ -2908,6 +2908,7 @@ impl Repl {
         // the first prompt of a request is the user's (or the advisor's rewrite of it): /fission's workers get it
         if self.request_line.is_none() {
             self.request_line = Some(line.to_string());
+            tools::look::for_request(line);
         }
         let notes: Vec<String> = [tools::mention_note(line, &self.sw), skill_note].into_iter().flatten().collect();
         let text = if notes.is_empty() { line.to_string() } else { format!("{}\n\n{}", line, notes.join("\n")) };

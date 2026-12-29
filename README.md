@@ -154,7 +154,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   blank where something was to be seen or was seen before goes back to the step with the report, twice at most, and
   then the step did not end well. A picture that is right is given to the step once, to compare with what it was to
   show; after the last step the testing turn does that. A look the step took itself in the same way since its last change counts. A page that only waits for a later
-  step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour). While
+  step's file is not failed, nor is a step whose `shows` says nothing a picture can tell (no error, one colour).
+  When the request itself asks for an empty window ("تطبيق بلغة c واجهة فارغة", "an empty window in C"), a picture of one
+  colour is right, as long as a window did open: `look.sh` takes the display's colour before the program starts and
+  compares (a window of the display's own black cannot be told from none). While
   nothing was ever drawn and later steps show more, a blank picture is passed on to them after the two turns, and told. `HURAIRAH_LOOK=/path/script` puts a script of your own in the place of `look.sh`.
 - A message that says something is wrong ("the screen is black, find why", "ما تشتغل") is looked into before the model
   starts: the page it names, or the project's own, is opened as the user does (`· opened index.html before the work: ...`),

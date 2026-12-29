@@ -28,6 +28,12 @@ said() {
   grep -aE '^(JavaScript (error|warning)|console\.(error|warn|log|info|debug)): ' "$d/app.log" | grep -avE 'resource://|chrome://|moz-extension|RSLoader|un-needed interventions|still-not-active|"%c%s' |
     sed 's/^JavaScript //; s/^\(warning\|error\): , line 0: /\1: /' | awk '!seen[$0]++'
 }
+# the first pixel's colour: the whole picture's, where it has only one
+colour() { convert "$1" -crop 1x1+0+0 -alpha off -depth 8 txt:- 2>/dev/null | sed -n 's/.*\(#[0-9A-Fa-f]\{6\}\).*/\1/p'; }
+# LOOK_EMPTY=1: an empty window is what was asked for. Is one open? The display showed another colour before the program
+empty() { [ -n "$LOOK_EMPTY" ] && opened; }
+opened() { [ "$alive" = yes ] && [ -n "$was" ] && [ "$(colours "$out")" = 1 ] && [ "$(colour "$out")" != "$was" ]; }
+was=
 colours() { command -v convert >/dev/null && convert "$1" -format %k info: 2>/dev/null; }
 
 # (the word of the lines above, taken along with the address)
@@ -92,6 +98,8 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
   fi
   n=$(sed -n 's/.*xserver listening on display \(:[0-9]*\).*/\1/p' "$d/srv.log" | head -1)
   begin() { env -u DISPLAY ${n:+DISPLAY=$n} XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look XDG_SESSION_TYPE=wayland MOZ_ENABLE_WAYLAND=1 "$@" >"$d/app.log" 2>&1 & app=$!; }
+  shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null && [ "$turn" = yes ] && convert "$out" -flip "$out"; }
+  shoot; [ "$(colours "$out")" = 1 ] && was=$(colour "$out"); rm -f "$out"
   begin "$@"
   sleep "$secs"
   # the graphics card had no room for the page (a model can fill its memory): that is no fault of the work, so the page
@@ -103,11 +111,10 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null; t
     sleep $((secs < 8 ? secs * 2 : secs))
   fi
   code=; if kill -0 $app 2>/dev/null; then alive=yes; else alive=no; wait $app; code=" (exit code $?)"; fi
-  shoot() { (cd "$d" && XDG_RUNTIME_DIR="$d" WAYLAND_DISPLAY=look timeout 10 weston-screenshooter >/dev/null 2>&1); mv "$d"/*.png "$out" 2>/dev/null && [ "$turn" = yes ] && convert "$out" -flip "$out"; }
   shoot
   # a slow start (a busy machine, graphics with no card) is not a blank work: once more after a second wait
   # (a page that says why it shows nothing gets a short one)
-  if [ $alive = yes ] && [ "$(colours "$out")" = 1 ]; then
+  if [ $alive = yes ] && [ "$(colours "$out")" = 1 ] && ! empty; then
     [ "$again" -gt 3 ] && said | grep -q '^error' && again=3
     w=0; while [ $w -lt "$again" ] && [ "$(colours "$out")" = 1 ]; do s=$((again - w < 3 ? again - w : 3)); sleep $s; w=$((w + s)); shoot; done
     secs="$secs and again after $w more"
@@ -143,7 +150,11 @@ if command -v convert >/dev/null; then
     convert "$out" -alpha off \( +clone -fill "$back" -colorize 100 \) -compose difference -composite -colorspace Gray -morphology Dilate Rectangle:21x33 -sample '64x25!' -depth 8 txt:- |
       sed -n 's/^\([0-9]*\),.*#\([0-9A-F][0-9A-F]\).*/\1 \2/p' | awk 'BEGIN { l = " .:-=+*#%@"; h = "0123456789ABCDEF" } { v = (index(h, substr($2, 1, 1)) - 1) * 16 + index(h, substr($2, 2, 1)) - 1; s = s substr(l, v < 12 ? 1 : 2 + int(v * 8 / 255), 1); if ($1 == 63) { sub(/ +$/, "", s); print "|" s; s = "" } }'
   fi
-  if [ "$c" -le 1 ]; then echo "NOTHING IS DRAWN: the whole picture is one colour. The work does not show anything here."; fi
+  if empty; then
+    echo "THE WINDOW IS OPEN AND EMPTY, as the request asks: it fills the picture with $(colour "$out"), and the display without it is $was."
+    c=2
+  elif opened; then echo "NOTHING IS DRAWN: a window is open ($(colour "$out"); the display without it is $was), but it is empty: the whole picture is one colour."
+  elif [ "$c" -le 1 ]; then echo "NOTHING IS DRAWN: the whole picture is one colour. The work does not show anything here."; fi
 else
   echo "picture: $out"
 fi

@@ -14,6 +14,39 @@ pub fn blank(output: &str) -> Option<bool> {
     Some(output[at..].contains("NOTHING IS DRAWN"))
 }
 
+// Does the request ask for an empty window? Its picture is one colour, and that is then right: a real run made such a
+// window in 83 seconds and looked for twelve minutes more for why "nothing is drawn". Only plain requests count: one that
+// tells of a fault ("fix the blank page") or asks for something in the window is no such request.
+pub fn asks_empty(request: &str) -> bool {
+    const OTHER: &[&str] = &[
+        "fix", "why", "bug", "wrong", "problem", "shows", "still", "stays", "not", "no", "with", "then", "draw", "add", "button", "game", "صلح", "اصلح", "أصلح", "ليش", "لماذا", "ليه", "مشكلة", "مشكله", "خطأ", "يظهر",
+        "تظهر", "تطلع", "يطلع", "حل", "ارسم", "أضف", "اضف", "زر", "ثم", "لعبة", "لعبه", "ما", "لا", "لكن", "مع", "فيها", "فيه",
+    ];
+    const WINDOW: &[&str] = &["window", "windows", "ui", "gui", "interface", "form", "screen", "واجهة", "واجهه", "نافذة", "نافذه", "شاشة", "شاشه"];
+    let low = request.to_lowercase();
+    let w: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if w.len() > 15 || w.iter().any(|x| OTHER.contains(&x.strip_prefix("ال").unwrap_or(x))) {
+        return false;
+    }
+    let window = |x: &&str| WINDOW.contains(x) || x.strip_prefix(['ب', 'و']).map(|x| WINDOW.contains(&x)).unwrap_or(false);
+    w.iter().enumerate().any(|(i, x)| match *x {
+        // "an empty GTK window"
+        "empty" | "blank" => w[i + 1..].iter().take(3).any(|x| window(x)),
+        // "واجهة رسومية فارغة"; "الواجهة فارغة" says that it is empty
+        "فارغة" | "فارغه" | "فاضية" | "فاضيه" | "خالية" | "خاليه" => w[i.saturating_sub(3)..i].iter().any(|x| window(x)),
+        _ => false,
+    })
+}
+
+// every look from now on, the model's own too, is told whether an empty window is right (look.sh reads it)
+pub fn for_request(request: &str) {
+    if asks_empty(request) {
+        std::env::set_var("LOOK_EMPTY", "1");
+    } else {
+        std::env::remove_var("LOOK_EMPTY");
+    }
+}
+
 fn has(name: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())).unwrap_or(false)
 }
@@ -62,7 +95,8 @@ pub fn picture() -> String {
 }
 
 pub fn note() -> String {
-    path().map(|p| note_for(&p, &picture())).unwrap_or_default()
+    let empty = if std::env::var_os("LOOK_EMPTY").is_some() { " This request asks for an empty window, so one colour is right when the report says that the window is open and empty." } else { "" };
+    path().map(|p| note_for(&p, &picture()) + empty).unwrap_or_default()
 }
 
 pub fn note_for(path: &str, picture: &str) -> String {
@@ -403,6 +437,45 @@ pub fn judge(report: &str, shows: bool, drew: bool, later: &[String], known: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_for_an_empty_window_is_told_from_one_about_a_blank_one() {
+        for t in ["تطبيق بلغة c واجهة فارغة", "سوي نافذة GTK فاضية", "برنامج بواجهة رسومية فارغة", "make an empty window in C", "a C app that opens a blank GTK4 window", "Empty GUI app in python"] {
+            assert!(asks_empty(t), "{}", t);
+        }
+        for t in ["the window is blank", "fix the blank window", "why is there an empty screen", "الشاشة فارغة صلحها", "ليش الواجهة فارغة", "an empty window with a red circle", "make a snake game", "النافذة تظهر فارغة", "empty the trash", ""] {
+            assert!(!asks_empty(t), "{}", t);
+        }
+    }
+
+    #[test]
+    fn an_empty_window_is_right_only_where_it_was_asked_for() {
+        if !can() || !has("convert") || !has("weston") || !has("weston-image") {
+            return; // needs a window to open on a hidden display on this machine
+        }
+        let d = std::env::temp_dir().join(format!("hurairah-look-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let sh = |env: &str, cmd: &str| {
+            let c = format!("cd {} && {} LOOK_AGAIN=1 sh {}/include/look.sh a.png 2 {}", d.display(), env, env!("CARGO_MANIFEST_DIR"), cmd);
+            let o = std::process::Command::new("sh").arg("-c").arg(c).env_remove("LOOK_EMPTY").output().unwrap();
+            (String::from_utf8_lossy(&o.stdout).to_string(), o.status.code())
+        };
+        // a picture of one colour, as large as the display, is the empty window
+        std::process::Command::new("convert").args(["-size", "1280x800", "xc:#F6F5F4"]).arg(d.join("w.png")).status().unwrap();
+        let (t, code) = sh("LOOK_EMPTY=1", "weston-image -f w.png");
+        let whole = t.contains(" 1 colours");
+        if whole {
+            assert!(t.contains("THE WINDOW IS OPEN AND EMPTY") && blank(&t) == Some(false) && code == Some(0), "{}", t);
+            assert_eq!(judge(&t, true, false, &[], &[]), Seen::Fine(true));
+            let (t, code) = sh("", "weston-image -f w.png");
+            assert!(t.contains("NOTHING IS DRAWN: a window is open") && blank(&t) == Some(true) && code == Some(1), "{}", t);
+        }
+        // asked for, and no window came
+        let (t, code) = sh("LOOK_EMPTY=1", "sleep 20");
+        assert!(t.contains("NOTHING IS DRAWN: the whole picture") && blank(&t) == Some(true) && code == Some(1), "{}", t);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(whole, "the window did not fill the picture: {}", t);
+    }
 
     #[test]
     fn the_script_says_when_nothing_is_drawn_and_leaves_nothing_running() {
