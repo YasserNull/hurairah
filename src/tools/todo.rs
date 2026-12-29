@@ -851,7 +851,7 @@ pub fn small_effort(user: Option<&str>, levels: &[String]) -> Option<String> {
 }
 // after the write of a new small program: a real run went through some thirty inputs of its calculator in its head, for
 // nearly two minutes, before it ran it once
-pub const RUN_NOTE: &str = "(Run it now, in one command, on a few ordinary inputs: what it prints shows a mistake sooner than reading the code again does. Do not go through inputs in your head.)";
+pub const RUN_NOTE: &str = "(Run it now, in one command, on a few ordinary inputs, under `timeout 5` (a program that waits for more input, or never ends, is stopped then): what it prints shows a mistake sooner than reading the code again does. Do not go through inputs in your head.)";
 pub const ENOUGH_NOTE: &str = "(The work is small, and this is enough testing of it. If something above came out wrong, fix that and run it once more; else give your answer now with its result line, and try no more cases.)";
 
 pub fn small_test_prompt(changed: &[String], request: &str, look: &str) -> String {
