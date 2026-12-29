@@ -123,7 +123,10 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   Its answer ends with a result line (`Result: works`, `Result: fails - ...` or `Result: not shown - ...`; asked for
   once when it is missing), and the request ends only on `works`: with any other result, or a last picture that is
   blank, the work goes on (`· tests: the work is not shown to work (...): going on with it (1 of 2)`), twice at most
-  and once when that changed nothing of the work (scripts in hidden folders do not count). Still not shown, the request ends with that in red (`· this work is not shown to
+  and once when that changed nothing of the work (scripts in hidden folders do not count). When only the
+  user's own clicks and keys were not shown, and no installed tool can send them (`xdotool` with `Xvfb`), nothing goes on
+  for that: the result is opened, and the request ends with `· try the clicks and keys yourself, ...`.
+  Still not shown, the request ends with that in red (`· this work is not shown to
   work: ...`). That holds too when the code reviewer reads the testing turn's changes first, or cannot read them.
   "Works" is believed once the result was opened after the last change: when no look since then showed it right, hurairah
   opens it itself, as the plan says or else the page the changed files belong to (`· tests: opened index.html: ...`). An

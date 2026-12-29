@@ -18,6 +18,11 @@ fn has(name: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())).unwrap_or(false)
 }
 
+// can clicks and keys be sent to a window here? (weston, which takes the pictures, has no tool for it)
+pub fn sends_input() -> bool {
+    has("xdotool") && (has("xvfb-run") || has("Xvfb"))
+}
+
 pub fn can() -> bool {
     if own().is_some() {
         return true;

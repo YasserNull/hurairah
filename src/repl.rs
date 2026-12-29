@@ -1144,6 +1144,7 @@ pub struct Repl {
     before: Option<String>,  // what that look saw, for the first prompt of the request
     report: Option<String>,  // the look that spoke against a test's "works", for the turn that goes on
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
+    by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
     sized: bool, // a new plan was sent back once for its size (too many steps, or too much in one)
@@ -1770,6 +1771,7 @@ impl Repl {
             report: None,
             look_errors: vec![],
             look_known: vec![],
+            by_hand: None,
             before_test: None,
             unplanned: 0,
             sized: false,
@@ -2862,6 +2864,7 @@ impl Repl {
         self.report = None;
         self.look_errors.clear();
         self.look_known.clear();
+        self.by_hand = None;
         self.before_test = None;
         self.unplanned = 0;
         self.sized = false;
@@ -6090,13 +6093,17 @@ impl Repl {
                 // the last test went through the whole request after them: they are no work left undone, but what
                 // their own check said is not hidden either
                 let steps = cut(&run.passed.join("; "), 300);
-                match self.shown {
+                match self.shown && self.by_hand.is_none() {
                     true => out(&format!("{}· passed over, their own check never passed: {} (the last test says the work works){}\n", self.c(DIM), steps, self.c(RESET))),
                     false => out(&format!("{}· not completed, passed over: {}{}\n", self.c(RED), steps, self.c(RESET))),
                 }
             }
             if let Some(why) = self.unshown.take().filter(|_| !self.stopped_request) {
                 out(&format!("{}· this work is not shown to work: {}{}\n", self.c(RED), cut(&why, 300), self.c(RESET)));
+            }
+            if let Some(why) = self.by_hand.take().filter(|_| !self.stopped_request) {
+                let what = why.trim_start_matches("not shown").trim_start_matches(|c: char| !c.is_alphanumeric());
+                out(&format!("{}· try the clicks and keys yourself, nothing here can send them: {}{}\n", self.c(BOLD), cut(what, 300), self.c(RESET)));
             }
             if self.sum.turns > 0 {
                 out(&format!("{}{}{}\n\n", self.c(DIM), summary_line(&self.sum, t.elapsed().as_secs_f64(), self.stopped_request), self.c(RESET)));
@@ -6156,6 +6163,14 @@ impl Repl {
     // them (a binary `ls` and `file` show can still do nothing when it runs): one turn asks for a real run. Asked
     // once; still no run, the user is told that the program's run was not checked.
     fn run_turn(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        // only clicks and keys are left, and nothing here sends them: the work is opened as for "works", and the user is told
+        // to try them. No turn goes on for that
+        if let Some(Some(why)) = self.result.clone().filter(|_| self.testing) {
+            if todo::input_only(&why) && !tools::look::sends_input() {
+                self.by_hand = Some(why);
+                self.result = Some(None);
+            }
+        }
         if self.run_check != Some(false) {
             self.run_check = None;
             return None;
@@ -6227,6 +6242,7 @@ impl Repl {
             }
             None => "not shown - the test gave no result".into(),
         };
+        self.by_hand = None;
         let _ = self.refresh_index();
         // (its scripts in hidden folders and the files made only for the test are no change to the work, and what it says in
         // other words is no other result)

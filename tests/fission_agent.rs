@@ -1491,6 +1491,28 @@ fn an_answer_that_says_it_works_is_believed_once_the_result_was_opened() {
 }
 
 #[test]
+fn clicks_that_nothing_here_can_send_are_left_to_the_user() {
+    // a real run went on for an hour for this result, with a program of its own that sends clicks
+    let why = "Result: not shown - the drawing is shown by runs, but no run showed a button press or key reaching the app";
+    let test = move |n: usize, _: &str| match n {
+        1 => sse(&[call("c1", "command", r#"{"cmd": "sh -c 'cat index.html; exit 0'"}"#), done("tool_calls")]),
+        2 => sse(&[content(why), done("stop")]),
+        3 => sse(&[call("e2", "edit", r#"{"path": "index.html", "old": " broken", "new": ""}"#), done("tool_calls")]),
+        _ => sse(&[content(why), done("stop")]),
+    };
+    if hurairah::tools::look::sends_input() {
+        return; // here they can be sent, and the request goes on for it
+    }
+    let (out, _, _) = page_tested("drawn", test);
+    assert!(out.contains("· try the clicks and keys yourself, nothing here can send them: the drawing is shown by runs, but"), "{}", out);
+    assert!(out.contains("· tests: opened index.html: it shows something and reports no error") && !out.contains("going on with it") && !out.contains("not shown to work"), "{}", out);
+    // the page itself is broken: that is gone on with first
+    let (out, _, file) = page_tested("drawn broken", test);
+    assert!(out.contains("broken is not defined): going on with it (1 of 2)") && !out.contains("(2 of 2)"), "{}", out);
+    assert!(out.contains("· try the clicks and keys yourself") && file == "<p>drawn</p>\n", "{}", out);
+}
+
+#[test]
 fn a_result_that_never_opens_well_does_not_end_as_done() {
     let (out, _, _) = page_tested("drawn broken", |n, _| match n % 2 {
         1 => sse(&[call(&format!("e{}", n), "command", &format!(r#"{{"cmd": "echo '<!-- {} -->' >> index.html"}}"#, n)), done("tool_calls")]),

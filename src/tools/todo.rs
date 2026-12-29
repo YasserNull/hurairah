@@ -771,6 +771,19 @@ mod scope_tests {
 // How a testing turn ends: hurairah goes by this line, not by the words before it
 pub const RESULT_LINE: &str = " End your answer with one line of its own that the application reads: `Result: works` only when your runs showed each thing the request asks for, as its words say it, and nothing you saw speaks against it; `Result: fails - what is wrong` when it does not; `Result: not shown - what is missing` when no run showed it, or when what you saw does not fit what it should be and you did not find out why.";
 
+// a real run had no tool that sends clicks: it wrote one, and that tool took an hour more than the program had
+pub const NO_SENDER: &str = " When the user's clicks and keys are all that is left to show, and no tool installed here can send them to the program, do not write a program that sends them: call the functions that handle them from a test, and when that cannot be done, end with `Result: not shown - clicks and keys were not tried`. The user tries them.";
+
+// Is it only the user's own clicks and keys that no run showed? Not when something was seen to be wrong.
+pub fn input_only(why: &str) -> bool {
+    let low = why.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
+    let any = |v: &[&str]| words.iter().any(|w| v.contains(w));
+    low.starts_with("not shown")
+        && (any(&["click", "clicks", "clicked", "press", "presses", "pressed", "keyboard", "keypress", "keystroke", "keystrokes", "hover", "mouse", "pointer", "touch", "tap", "taps", "swipe", "drag", "gesture", "gestures"]) || low.contains("key input") || low.contains("keys were not tried"))
+        && !any(&["error", "errors", "fail", "fails", "failed", "wrong", "crash", "crashes", "crashed", "blank", "nothing", "broken"])
+}
+
 // the request itself goes with the testing turns: they come long after it, and a real run tested what it had built and
 // called it working, which was not what the request had asked for
 fn asked_for(request: &str) -> String {
@@ -809,8 +822,8 @@ pub fn result_of(text: &str) -> Option<Option<String>> {
 // The test did not show that the work works, and the request is not over with that: the turn that goes on
 pub fn go_on_prompt(why: &str, request: &str, look: &str) -> String {
     let s = format!(
-        "The test did not show that the work does what the request asks ({}), so the request is not over. Go on with it now; do not end with a list for a next turn, there is none.\n1. Suspect the work first. Follow what happens from how the user opens or starts it to the first thing it shows or does: does each file load that way, does an error come up on the way, which values reach the part that should show it? Print them or log them, and look at the values, not at the code alone.\n2. Then suspect the way you tested: try the same way on something tiny that surely works. If that fails too, the way of testing is wrong, not the machine: use another one.\n3. Fix the cause with the edit tool (only the lines that need it), take out what you added to find it, and test again the way the user uses it.{}{}",
-        why, RESULT_LINE, asked_for(request)
+        "The test did not show that the work does what the request asks ({}), so the request is not over. Go on with it now; do not end with a list for a next turn, there is none.\n1. Suspect the work first. Follow what happens from how the user opens or starts it to the first thing it shows or does: does each file load that way, does an error come up on the way, which values reach the part that should show it? Print them or log them, and look at the values, not at the code alone.\n2. Then suspect the way you tested: try the same way on something tiny that surely works. If that fails too, the way of testing is wrong, not the machine: use another one.\n3. Fix the cause with the edit tool (only the lines that need it), take out what you added to find it, and test again the way the user uses it.{}{}{}",
+        why, NO_SENDER, RESULT_LINE, asked_for(request)
     );
     with_look(&s, look)
 }
@@ -826,8 +839,9 @@ pub fn test_prompt(changed: &[String], request: &str, look: &str) -> String {
         list.push(format!("and {} more", changed.len() - 20));
     }
     let s = format!(
-        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.{}{}",
+        "You changed these files in this request: {}.\nNow test the work before you call it done, with the command tool: run the project's tests, or write a test for what changed and run it, and run the program itself the way it is used. A build, `ls` or `file` only show that the program exists, not that it works: run it with a time limit (for example `timeout 10 ./program; echo \"exit $?\"`) and read its output and exit code. A program that keeps running (a window, a server, a loop that waits for input) passes only with evidence that it is doing its work: start it as a background job or under the time limit and look for signs of it, such as a server answering on its port, its log lines, or, for a window with no screen here, a headless display (`xvfb-run`) and a check that the window is there (`xdotool search --name` or `xwininfo -root -tree`) where those are installed (`command -v` shows it). A program that exits at once with an error, or runs with no sign of doing its work, fails the test. If you cannot verify that it works, say so plainly; never say it runs when no run showed it. Read the output and the logs. When something fails, add logs where it fails, run it again, find the cause, fix it with the edit tool (only the lines that need it), and take out the logs you added. Go on until it passes. Then say in a line or two what you tested and the result.{}{}{}",
         list.join(", "),
+        NO_SENDER,
         RESULT_LINE,
         asked_for(request)
     );
@@ -851,6 +865,18 @@ mod guard_tests {
         for t in ["It works.", "The result is good", "", "Résult: works"] {
             assert_eq!(result_of(t), None, "{}", t);
         }
+    }
+
+    #[test]
+    fn only_the_users_own_input_is_left_to_the_user() {
+        // the first is a real run's
+        for t in ["not shown - the pixel-art drawing and the calculator arithmetic are shown by runs, but no run showed a button press, hover or key reaching the app, so the input path is unverified.", "not shown - clicks and keys were not tried", "not shown** - the keyboard was not tried"] {
+            assert!(input_only(t), "{}", t);
+        }
+        for t in ["not shown - it prints nothing", "fails - a click does nothing", "not shown - after a click the picture is blank", "not shown - the API key is not read", "not shown - no command ran the program", "not shown - not found: road"] {
+            assert!(!input_only(t), "{}", t);
+        }
+        assert!(test_prompt(&[], "", "").contains("The user tries them.") && go_on_prompt("x", "", "").contains("The user tries them."));
     }
 
     #[test]
