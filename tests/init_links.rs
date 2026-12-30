@@ -95,7 +95,8 @@ fn the_first_request_sets_up_a_project_with_no_index() {
     let small = base.join("small");
     std::fs::create_dir_all(&small).unwrap();
     std::fs::write(small.join("a.py"), "def f(): pass\n").unwrap();
-    assert_eq!(auto(&small, "fix it").unwrap(), Auto::Small(1));
+    std::fs::write(small.join("en_US.lang"), "a=b\n".repeat(9000)).unwrap();
+    assert_eq!(auto(&small, "fix it").unwrap(), Auto::Small(2));
     assert!(!small.join("AGENTS.md").exists() && std::fs::read_to_string(map_file(&small)).unwrap().contains("a.py"));
     assert_eq!(auto(&small, "again").unwrap(), Auto::Nothing);
     std::fs::write(full.join("c.py"), "x = 1\n".repeat(600)).unwrap();
