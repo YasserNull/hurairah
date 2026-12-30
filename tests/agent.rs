@@ -1460,3 +1460,29 @@ fn a_request_for_an_empty_interface_says_that_it_is_a_window() {
     assert!(noted("تطبيق بلغة c واجهة فارغة"));
     assert!(!noted("fix the blank window"));
 }
+
+// one call of a tool, with its arguments
+fn one(id: usize, name: &str, args: &str) -> String {
+    let a = hurairah::json::Json::str(args).dump();
+    sse(&[format!(r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"c{}","type":"function","function":{{"name":"{}","arguments":{}}}}}]}}}}]}}"#, id, name, a), done("tool_calls")])
+}
+
+#[test]
+fn a_fourth_look_at_the_same_page_waits_for_a_change() {
+    let (port, _) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => one(n, "command", r#"{"cmd":"echo 'echo seen-$2' > look.sh; echo hi > a.html"}"#),
+            // (the fifth look: a script changed the page, so it runs)
+            6 => one(n, "command", r#"{"cmd":"python3 -c \"open('a.html','a').write('more')\""}"#),
+            2..=7 => one(n, "command", &format!(r#"{{"cmd":"sh look.sh p.png {} a.html"}}"#, n)),
+            _ => sse(&[content("that is it"), done("stop")]),
+        }
+    }));
+    let out = run(port, "/tests off\n/code-reviewer off\n/command auto\nlook at the page\n");
+    assert_eq!(out.matches("Ran sh look.sh").count(), 4, "{}", out);
+    assert_eq!(out.matches("look not run · 3 looks at the same thing").count(), 1, "{}", out);
+    assert!(out.contains("that is it"), "{}", out);
+}

@@ -1146,6 +1146,7 @@ pub struct Repl {
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
+    looks: Vec<(String, String)>, // the looks of this turn: what was opened, and the files as they were
     run_told: bool, // a new small program was written: told to run it
     ran_told: bool, // small work ran well once: told that its test is a turn of its own
     unplanned: usize, // lines of code this request wrote with no to-do list (todo::UNPLANNED_LINES at most before a plan)
@@ -1778,6 +1779,7 @@ impl Repl {
             unplanned: 0,
             ran_told: false,
             run_told: false,
+            looks: vec![],
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2873,6 +2875,7 @@ impl Repl {
         self.unplanned = 0;
         self.ran_told = false;
         self.run_told = false;
+        self.looks.clear();
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -2930,6 +2933,7 @@ impl Repl {
         }
         self.messages.push(m);
         self.queue.clear();
+        self.looks.clear();
         self.turn_calls = 0;
         self.capped = false;
         self.repeat_run = 0;
@@ -6456,6 +6460,19 @@ impl Repl {
                 self.log_loop("tool call", &crate::looplog::call_text(&name, &call.args), &format!("call {} of this request", n), &action);
                 self.add_result(&call, &crate::repeat::result_text(n, earlier.as_deref()));
                 continue;
+            }
+            if let Some(what) = call.arg("cmd").filter(|_| name == "command").and_then(|c| tools::look::opens(&c)) {
+                // (the files as they are now: a script may have changed them)
+                let _ = self.refresh_index();
+                let now = (what, self.index.iter().map(|f| f.hash.as_str()).collect::<String>());
+                if self.looks.iter().filter(|l| **l == now).count() >= tools::look::MOST_SAME {
+                    self.repeat_run += 1;
+                    self.stuck |= self.repeat_run >= crate::repeat::MAX_RUN;
+                    self.tool_line(&format!("look not run · {} looks at the same thing with nothing changed is the most", tools::look::MOST_SAME));
+                    self.add_result(&call, &tools::look::enough_note());
+                    continue;
+                }
+                self.looks.push(now);
             }
             self.repeat_run = 0;
             self.repeats.add_call(&call.id, &name, &call.args);

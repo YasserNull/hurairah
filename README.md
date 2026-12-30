@@ -402,7 +402,8 @@ request quotes, a size or a number from it is not saved, and the model is told w
 typing `@` shows them, greyed when off. A tool that is off is not offered, and the model is told it exists and how
 to turn it on, so `@search what is llm` with search off gets an answer saying so.
 
-At most 24 tool calls per turn (`/calls N` sets it, 1 to 200). A turn that reaches the limit says where it stopped and the work goes on in one new turn where the limit starts again (a step of `/steps` gets its own). When the context is over 80% full, older tool results are cut to a few lines.
+At most 24 tool calls per turn (`/calls N` sets it, 1 to 200). The same page or window is looked at 3 times in a turn at
+most while no file changes, whatever the seconds. A turn that reaches the limit says where it stopped and the work goes on in one new turn where the limit starts again (a step of `/steps` gets its own). When the context is over 80% full, older tool results are cut to a few lines.
 
 How the calls travel: when the model's chat template knows tools (read from `/props`), they go as OpenAI `tools`
 and come back as `tool_calls`. Otherwise, or when the server refuses tools (llama-server needs `--jinja`), the tools

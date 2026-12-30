@@ -144,6 +144,23 @@ pub fn target(said: &str) -> Option<String> {
     Some(t.lines().next()?.to_string())
 }
 
+// Looks at the same thing with the files as they are: this many, whatever their seconds. A real testing turn took seventeen
+// pictures of one page in a row, each a second later than the one before, and read past the note that it was enough.
+pub const MOST_SAME: usize = 3;
+
+// what a command that looks opens, without the picture's name and the seconds; None: it does not look
+pub fn opens(cmd: &str) -> Option<String> {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let i = words.iter().position(|w| w.trim_matches(['"', '\'', ';', '(']).rsplit('/').next() == Some("look.sh"))?;
+    let rest = &words[i + 1..];
+    let secs = rest.iter().position(|w| w.parse::<f32>().is_ok()).map(|k| k + 1).unwrap_or(0);
+    Some(words[..i].iter().chain(&rest[secs..]).copied().collect::<Vec<_>>().join(" "))
+}
+
+pub fn enough_note() -> String {
+    format!("not run: this was looked at {} times already with the files as they are, and a picture at another second shows no more. Decide from the pictures above: if something is wrong, change the file that makes it and look once more; else give your answer now. What a still picture cannot show (a speed, a change over time) is told from the code, in a line.", MOST_SAME)
+}
+
 // is it opened through a server on this machine?
 fn served(target: &str) -> bool {
     ["localhost", "127.0.0.1", "0.0.0.0", "http.server"].iter().any(|s| target.contains(s))
@@ -652,6 +669,14 @@ mod tests {
         let t = for_model(&r, 3000);
         assert!(t.starts_with("the page said:\nerror: b is not defined\nopened a.html") && t.chars().count() <= 3001, "{}", t);
         assert_eq!(for_model("opened a.html in x\nlook: no picture was taken", 3000), "opened a.html in x\nlook: no picture was taken");
+    }
+
+    #[test]
+    fn a_look_at_the_same_thing_is_known_whatever_its_seconds() {
+        let a = opens("sh /h/look.sh '/h/step.png' 5 /w/index.html");
+        assert!(a.is_some() && a == opens("sh /h/look.sh '/h/b.png' 19 /w/index.html"));
+        assert_ne!(a, opens("sh /h/look.sh '/h/step.png' 5 /w/other.html"));
+        assert_eq!((opens("cat look.txt"), opens("python3 a.py 5")), (None, None));
     }
 
     #[test]
