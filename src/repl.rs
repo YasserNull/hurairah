@@ -1146,6 +1146,7 @@ pub struct Repl {
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
+    batch: tools::batch::Batch, // what was read since something was written
     looks: Vec<(String, String)>, // the looks of this turn: what was opened, and the files as they were
     run_told: bool, // a new small program was written: told to run it
     ran_told: bool, // small work ran well once: told that its test is a turn of its own
@@ -1780,6 +1781,7 @@ impl Repl {
             ran_told: false,
             run_told: false,
             looks: vec![],
+            batch: tools::batch::Batch::default(),
             sized: false,
             text_code_asked: false,
             part: None,
@@ -2876,6 +2878,7 @@ impl Repl {
         self.ran_told = false;
         self.run_told = false;
         self.looks.clear();
+        self.batch = tools::batch::Batch::default();
         self.sized = false;
         self.text_code_asked = false;
         self.drive = None;
@@ -6149,6 +6152,25 @@ impl Repl {
         !self.at_start.iter().any(|(p, _)| crate::review::diff::is_code(p))
     }
 
+    // a call that only looks at files, outside of steps and of planning (these have limits of their own)
+    fn only_reads(&self, call: &Call) -> bool {
+        self.drive.is_none() && !self.planning() && match call.name.as_str() {
+            "map" => true,
+            "command" => call.arg("cmd").map(|c| tools::batch::reads(&c) && tools::look::opens(&c).is_none()).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn batch_note(&mut self, call: &Call, text: &str) -> Option<String> {
+        // (write and edit are counted where they end: written_result)
+        if call.name == "command" && text.starts_with("exit code 0") && call.arg("cmd").map(|c| tools::batch::writes(&c)).unwrap_or(false) {
+            self.batch.wrote();
+        } else if self.only_reads(call) {
+            return self.batch.read(text.chars().count(), self.model.ctx.unwrap_or(32_000) as usize);
+        }
+        None
+    }
+
     // What a run in small work is told: in the turn that wrote it, that its test comes later (once); in the testing turn,
     // that it is enough
     fn small_note(&mut self, call: &Call, text: &str) -> Option<String> {
@@ -6459,6 +6481,14 @@ impl Repl {
                 let action = format!("not run; the result of call {} went back to the model ({} repeated call{} in a row)", n, self.repeat_run, if self.repeat_run == 1 { "" } else { "s" });
                 self.log_loop("tool call", &crate::looplog::call_text(&name, &call.args), &format!("call {} of this request", n), &action);
                 self.add_result(&call, &crate::repeat::result_text(n, earlier.as_deref()));
+                continue;
+            }
+            // much to go through, and what was read of it lost once: a part is written before more is read
+            if self.batch.full() && self.only_reads(&call) {
+                self.repeat_run += 1;
+                self.stuck |= self.repeat_run >= crate::repeat::MAX_RUN;
+                self.tool_line(&format!("{} not run · the chat was compacted with nothing written, and {} more reads ran: asking for a part of the work first", name, tools::batch::MOST_AFTER_LOSS));
+                self.add_result(&call, &tools::batch::full_note());
                 continue;
             }
             if let Some(what) = call.arg("cmd").filter(|_| name == "command").and_then(|c| tools::look::opens(&c)) {
@@ -6996,6 +7026,9 @@ impl Repl {
     fn end_turn(&mut self, kind: &str, what: &str, call: &str, said: &str, tx: &Sender<Ev>) -> Step {
         let (dim, r) = (self.c(DIM), self.c(RESET));
         crate::debuglog::log("end_turn", vec![("what", Json::str(what))]);
+        if kind == "call limit" && self.drive.is_none() && self.batch.goes_on() {
+            self.went_on = false;
+        }
         if !kind.is_empty() {
             let action = if self.drive.is_some() {
                 "the turn ended; the step goes on in a turn of its own"
@@ -7044,6 +7077,10 @@ impl Repl {
     // A turn cut by the limit of calls: a step of /steps is marked cut (next_step gives it one more turn);
     // otherwise the message goes on in one new turn, where the limit starts again. A second cut ends it.
     fn after_limit(&mut self, tx: &Sender<Ev>) -> Option<Step> {
+        // (work in batches, where each turn wrote its part, goes on as long as they do)
+        if self.drive.is_none() && self.batch.goes_on() {
+            self.went_on = false;
+        }
         crate::debuglog::log("call limit", vec![("calls", Json::Num(self.turn_calls as f64)), ("step", Json::Bool(self.drive.is_some()))]);
         if let Some(dr) = self.drive.as_mut() {
             dr.cut = true;
@@ -7257,6 +7294,7 @@ impl Repl {
     // What a write or an edit gives back. The calls in the new text are first looked up in the source of the libraries
     // the project names (tools::libs), on a thread of its own; with nothing to look up the result is given at once.
     fn written_result(&mut self, call: &Call, text: &str, line: &str, tx: &Sender<Ev>) -> Option<Step> {
+        self.batch.wrote();
         let new = call.arg(if call.name == "write" { "content" } else { "new" }).unwrap_or_default();
         let cwd = std::env::current_dir().unwrap_or_default();
         let path = call.arg("path").and_then(|p| tools::edit::resolve(&cwd, p.trim()).ok());
@@ -7477,6 +7515,7 @@ impl Repl {
             d.nudged = true;
             todo::reading_note(used, limit)
         }).or_else(|| (self.planning() && self.plan_looks == todo::PLAN_LOOKS).then(|| todo::plan_now_note(self.plan_looks))).or_else(|| self.small_note(&call, text));
+        let note = self.batch_note(call, text).or(note);
         let noted = note.map(|n| format!("{}\n\n{}", text, n));
         let text = noted.as_deref().unwrap_or(text);
         // a build or a test that failed outside a step: its errors become fix steps, not a fix in this turn

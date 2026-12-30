@@ -1486,3 +1486,27 @@ fn a_fourth_look_at_the_same_page_waits_for_a_change() {
     assert_eq!(out.matches("look not run · 3 looks at the same thing").count(), 1, "{}", out);
     assert!(out.contains("that is it"), "{}", out);
 }
+
+#[test]
+fn much_that_is_read_is_done_in_batches_and_goes_on_past_the_limit() {
+    let (port, got) = server(Box::new(|path, body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        if !body.contains(r#""tools":["#) {
+            return sse(&[content(&format!("so far {}", n)), done("stop")]);
+        }
+        match n {
+            1..=5 => one(n, "command", &format!(r#"{{"cmd":"head -c 9000 /dev/zero | tr '\\0' {}"}}"#, n)),
+            6..=35 if n % 2 == 0 => one(n, "write", &format!(r#"{{"path":"out.txt","append":true,"content":"batch {}\n"}}"#, n)),
+            _ => one(n, "command", &format!(r#"{{"cmd":"echo next {}"}}"#, n)),
+        }
+    }));
+    let out = run(port, "/tests off\n/code-reviewer off\n/steps off\n/command auto\n/calls 8\ntranslate it all\n");
+    let got = got.lock().unwrap();
+    let told = got.iter().position(|b| b.contains("print at most 100 items")).unwrap_or(99);
+    assert_eq!(told, 4, "{}", out);
+    // each turn that wrote is followed by another; one that wrote nothing gets the one new turn of any work, and it ends
+    let turns = out.matches("going on in a new turn").count();
+    assert!((4..=6).contains(&turns), "{} turns: {}", turns, out);
+}

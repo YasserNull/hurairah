@@ -141,6 +141,7 @@ impl Repl {
         self.prompt_used = 0;
         self.used_len = 0;
         self.compacted_at = Some(self.messages.len());
+        self.batch.compacted();
         let after = self.next_prompt();
         crate::debuglog::log("compact", vec![("before", Json::Num(before as f64)), ("after", Json::Num(after as f64)), ("summary_chars", Json::Num(summary.chars().count() as f64))]);
         out(&format!("{}· compacted: ~{} tokens → ~{}{}\n", d, before, after, r));
