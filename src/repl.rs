@@ -3313,6 +3313,9 @@ impl Repl {
             let step = self.todo.iter().find(|i| i.text == dr.text).map(|i| i.effort.clone()).unwrap_or_default();
             return todo::step_effort(self.effort.as_deref(), &step, &self.model.efforts);
         }
+        if self.batch.on() && !self.planning() && !self.testing && matches!(self.effort.as_deref(), Some("medium") | Some("high") | Some("xhigh") | Some("max")) && self.model.efforts.iter().any(|e| e == "low") {
+            return Some("low".to_string());
+        }
         if self.small_work() && (self.testing || self.new_work() || self.part.as_ref().map(|p| p.round > 0).unwrap_or(false)) {
             if let Some(l) = todo::small_effort(self.effort.as_deref(), &self.model.efforts) {
                 return Some(l);

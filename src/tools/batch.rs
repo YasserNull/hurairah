@@ -44,6 +44,12 @@ impl Batch {
         (self.chars, self.reads) = (0, 0);
     }
 
+    // is work in batches going on? (each of them is quick work, and thinks at low: at the user's xhigh a real run thought
+    // for a minute before each)
+    pub fn on(&self) -> bool {
+        self.told
+    }
+
     // does no other read run now?
     pub fn full(&self) -> bool {
         self.lost && self.reads >= MOST_AFTER_LOSS
@@ -67,7 +73,7 @@ pub fn reads(cmd: &str) -> bool {
     !writes(cmd) && (!super::command::runs_or_builds(cmd) || super::command::inline_script(cmd))
 }
 
-const HOW: &str = "(hurairah: much was read and nothing is written yet. What is only read is lost when this chat is compacted. If the request is to make or change something from this, go in batches from now on: print at most 100 items that are not done yet, write the finished result of exactly these into the file with your next call (write with append true, or add to a list in it with edit; do not write the file anew), then print the next 100. Do not list, count or sort everything again. If it is only a question, answer it as soon as you can.)";
+const HOW: &str = "(hurairah: much was read and nothing is written yet. What is only read is lost when this chat is compacted. If the request is to make or change something from this, go in batches from now on: print at most 100 items that are not done yet, write the finished result of exactly these into the file with your next call (write with append true, or add to a list in it with edit; do not write the file anew), then print the next 100. Do not list, count or sort everything again, and do not plan it anew: each batch is quick work. When many items are the same, save the different ones to a file once, and go through that; a short script puts the results in their places at the end. If it is only a question, answer it as soon as you can.)";
 
 pub fn full_note() -> String {
     format!("not run: the chat was compacted with nothing written, so what was read before is lost, and {} more reads have run since. Reading on would lose it again. Write now the finished result of the items you see above, also when they are only some of all (add them to the file: write with append true, or edit); after that, reading goes on with the next 100 items. If the request is only a question, answer it now.", MOST_AFTER_LOSS)
