@@ -1146,6 +1146,7 @@ pub struct Repl {
     look_known: Vec<String>, // the same, of steps passed over: they do not fail the steps after
     by_hand: Option<String>, // only the user's clicks and keys were not shown to work: said at the end of the request
     before_test: Option<std::collections::BTreeSet<String>>, // the project's files when the testing began: what comes after is a test's own unless the work names it
+    act_now: bool, // the next answer thinks at low: the one before was stopped for thinking too long
     batch: tools::batch::Batch, // what was read since something was written
     looks: Vec<(String, String)>, // the looks of this turn: what was opened, and the files as they were
     run_told: bool, // a new small program was written: told to run it
@@ -1377,6 +1378,8 @@ struct Answer {
     watch: String,                      // the answer's text and calls as they stream, looked at for a loop
     watched: usize,                     // how much of it was looked at last
     looped: Option<String>,             // the piece it kept writing again (the answer was stopped for it)
+    most_thinking: Option<usize>,       // bytes it may think before it writes or calls something
+    over_thought: bool,                 // it was stopped for that
     last_at: Instant,                   // the server's last sign (any piece, or prompt progress)
     stalled: Option<u64>,               // the answer was stopped after this many seconds with nothing from the server
     resume_id: Option<String>,          // BadPolyStrata: this request's id in its resume store (strata_resume_id)
@@ -1781,6 +1784,7 @@ impl Repl {
             ran_told: false,
             run_told: false,
             looks: vec![],
+            act_now: false,
             batch: tools::batch::Batch::default(),
             sized: false,
             text_code_asked: false,
@@ -2878,6 +2882,7 @@ impl Repl {
         self.ran_told = false;
         self.run_told = false;
         self.looks.clear();
+        self.act_now = false;
         self.batch = tools::batch::Batch::default();
         self.sized = false;
         self.text_code_asked = false;
@@ -4200,7 +4205,10 @@ impl Repl {
             None => Json::Arr(vec![]),
         };
         let sent_tools = defs.as_arr().map(|a| !a.is_empty()).unwrap_or(false);
-        let mut req = api::chat_request_tools(&self.model.id, &messages, self.effort_now().as_deref(), Some(&defs));
+        // the answer before this one was stopped for thinking too long: this one is to act
+        let act = std::mem::take(&mut self.act_now);
+        let effort = if act { Some("low".to_string()) } else { self.effort_now() };
+        let mut req = api::chat_request_tools(&self.model.id, &messages, effort.as_deref(), Some(&defs));
         let side = self.side_request();
         if side {
             if let Json::Obj(kv) = &mut req {
@@ -4226,6 +4234,7 @@ impl Repl {
         }
         let mut a = self.send(tx, req, sent_tools, mode);
         a.as_text = as_text;
+        a.most_thinking = self.most_thinking().filter(|_| !act);
         a
     }
 
@@ -4283,6 +4292,8 @@ impl Repl {
             watch: String::new(),
             watched: 0,
             looped: None,
+            most_thinking: None,
+            over_thought: false,
             last_at: Instant::now(),
             stalled: None,
             resume_id: None,
@@ -4420,6 +4431,7 @@ impl Repl {
                 a.think.push_str(&t);
                 a.think_chunks += 1;
                 a.hidden_thinking = true;
+                Self::watch_thinking(a);
                 self.draw_live(a);
             }
             Delta::Reasoning(t) => {
@@ -4434,6 +4446,7 @@ impl Repl {
                 hub::think(&t);
                 a.any_output = true;
                 a.ends_nl = t.ends_with('\n');
+                Self::watch_thinking(a);
             }
             Delta::Content(t) => {
                 self.end_thinking(a);
@@ -4545,6 +4558,21 @@ impl Repl {
             a.looped = Some(piece);
             a.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    // small work: thought about for long, with nothing written yet
+    fn watch_thinking(a: &mut Answer) {
+        if a.most_thinking.map(|m| a.think.len() > m && a.content.trim().is_empty() && a.view_at.is_none() && !a.over_thought).unwrap_or(false) && !a.cancel.load(Ordering::Relaxed) {
+            a.over_thought = true;
+            a.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // How much one answer may think: a limit only for work on a small project, outside of plans and steps, once it called a
+    // tool (a question that is only thought about keeps the user's level), and only where the model has a lower level
+    fn most_thinking(&self) -> Option<usize> {
+        let small = || self.index.iter().filter(|f| crate::review::diff::is_code(&f.path)).map(|f| f.lines).sum::<usize>() <= todo::SMALL_PROJECT;
+        (self.drive.is_none() && !self.listed && !self.planning() && self.sw.map_here && (self.testing || self.turn_calls > 0) && self.model.efforts.iter().any(|e| e == "low") && small()).then_some(todo::MOST_THINKING)
     }
 
     // the thinking is over and text follows: a line for hidden thinking, or a blank line after shown thinking
@@ -5009,6 +5037,17 @@ impl Repl {
                 // llama-server without --jinja takes no tools in the request: the model writes calls as text
                 self.mode = Mode::Text;
                 out(&format!("{}· the server takes no tools in the request ({}); the model writes tool calls as text instead{}\n", dim, cut(&e, 120), r));
+                self.request(tx)
+            }
+            // hurairah stopped the answer itself: small work was thought about for too long; asked again, to act
+            Err(StreamError::Cancelled) if a.over_thought => {
+                self.queue.clear();
+                let ck = self.clock(&a);
+                self.sum.add(&api::Stats::default(), &ck);
+                out(&format!("{}· thought about small work for long ({:.0} s) with nothing written: stopped, and asked to act on it{}\n", dim, ck.writing.unwrap_or(0.0), r));
+                crate::debuglog::log("thought long", vec![("chars", Json::Num(a.think.chars().count() as f64))]);
+                tools::tail_note(&mut self.messages, &todo::thought_note(&a.think));
+                self.act_now = true;
                 self.request(tx)
             }
             // hurairah stopped the answer itself: it kept writing the same piece again; dropped, asked again

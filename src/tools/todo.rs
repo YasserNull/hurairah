@@ -852,6 +852,19 @@ pub fn small_effort(user: Option<&str>, levels: &[String]) -> Option<String> {
 // after the write of a new small program: a real run went through some thirty inputs of its calculator in its head, for
 // nearly two minutes, before it ran it once
 pub const RUN_NOTE: &str = "(Run it now, in one command, on a few ordinary inputs, under `timeout 5` (a program that waits for more input, or never ends, is stopped then): what it prints shows a mistake sooner than reading the code again does. Do not go through inputs in your head.)";
+// Thinking in one answer of small work (a small project, no plan), in bytes, before anything is written: then it is stopped
+// and asked again at low, with the end of what it thought. Nineteen of twenty real answers think less. One thought 38,000
+// characters, over six minutes, before it changed a program of 16 lines; another 54,000 in the test of a page.
+pub const MOST_THINKING: usize = 14_000;
+pub const SMALL_PROJECT: usize = 800; // lines of code it has at most
+const THOUGHT_KEPT: usize = 2500; // characters of its end that go back
+
+pub fn thought_note(thinking: &str) -> String {
+    let n = thinking.chars().count().saturating_sub(THOUGHT_KEPT);
+    let end: String = thinking.chars().skip(n).collect();
+    format!("(hurairah: you thought about this for long without writing or running anything, so that was stopped. Do not think it all through again. The end of your thinking was:\n<thinking>\n{}\n</thinking>\nAct on it now, with your next call: make the change, in parts if it is long, or run what answers the question that is open. What comes out shows a mistake sooner. If all is done, give your answer.)", end.trim())
+}
+
 pub const ENOUGH_NOTE: &str = "(The work is small, and this is enough testing of it. If something above came out wrong, fix that and run it once more; else give your answer now with its result line, and try no more cases.)";
 
 pub fn small_test_prompt(changed: &[String], request: &str, look: &str) -> String {

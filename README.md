@@ -112,6 +112,8 @@ The list shows 6 at a time: Left and Right turn the page when it has more (on a 
   told that the test comes in a turn of its own (and after it wrote a new program, to run it), that test is one command with up to eight inputs and no test file,
   what the review found is fixed once and not reviewed again, and these turns think at `medium` when your level is
   higher, as does the first one once a new program is written. The program itself is written at your level.
+  In a project of up to 800 lines of code, with no plan, an answer that thinks for some 14,000 characters before it
+  writes or runs anything is stopped and asked, at `low`, to act on what it has.
 - `/tests on|off`: on by default. A request that changed project files (not notes or text) ends with one more turn
   (`· tests: 2 files changed, testing them`): the model runs the project's tests or writes one for what changed,
   reads the output and logs, adds logs where something fails, fixes it, takes the logs out and goes on until it

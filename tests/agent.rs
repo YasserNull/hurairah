@@ -1525,3 +1525,38 @@ fn a_new_shell_script_is_to_be_run_once_it_is_written() {
     let out = run(port, "/tests off\n/code-reviewer off\n/command auto\na small tool\n");
     assert!(got.lock().unwrap()[1].contains("Run it now, in one command"), "{}", out);
 }
+
+#[test]
+fn long_thinking_about_small_work_is_stopped_and_acted_on() {
+    let long = |n: usize| (0..n).map(|i| format!(r#"{{"choices":[{{"delta":{{"reasoning_content":"thought {} of many, and then some more of it. "}}}}]}}"#, i)).collect::<Vec<_>>();
+    let (port, got) = server(Box::new(move |path, _body, n| {
+        if path.starts_with("/v1/models") {
+            return http("200 OK", "application/json", r#"{"object":"list","data":[{"id":"m","object":"model","supported_reasoning_efforts":["none","low","medium","high"]}]}"#);
+        }
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            // before any call the thinking is the user's own matter
+            1 => {
+                let mut e = long(600);
+                e.push(format!("{}", r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"cmd\":\"echo hi\"}"}}]}}]}"#));
+                e.push(done("tool_calls"));
+                sse(&e)
+            }
+            2 => {
+                let mut e = long(600);
+                e.extend([content("too late"), done("stop")]);
+                sse(&e)
+            }
+            _ => sse(&[content("changed it"), done("stop")]),
+        }
+    }));
+    let out = run(port, "/effort high\n/tests off\n/code-reviewer off\n/command auto\nchange it\n");
+    let got = got.lock().unwrap();
+    assert_eq!(out.matches("thought about small work for long").count(), 1, "{}", out);
+    assert_eq!(got.len(), 3, "{}", out);
+    assert!(got[1].contains(r#""reasoning_effort":"high""#) && got[2].contains(r#""reasoning_effort":"low""#), "{}", out);
+    assert!(got[2].contains("Act on it now") && got[2].contains("thought 3") && !got[2].contains("thought 1 of"), "{}", got[2]);
+    assert!(out.contains("changed it"), "{}", out);
+}
