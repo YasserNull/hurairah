@@ -406,8 +406,8 @@ to turn it on, so `@search what is llm` with search off gets an answer saying so
 
 At most 24 tool calls per turn (`/calls N` sets it, 1 to 200). The same page or window is looked at 3 times in a turn at
 most while no file changes, whatever the seconds. When much is read and nothing written (a long file to translate), the
-model is told to go in batches of 100 items and write each before it reads the next, and thinks at `low` from there; once the chat was compacted with
-nothing written, only 6 more reads run until something is. Such work goes on past the limit for up to 8 more turns, while
+model is told to go in batches of 100 items and write each before it reads the next, and thinks at `low` from there; what it writes to a data file that
+was there goes to its end. Once the chat was compacted with nothing written, only 6 more reads run until something is. Such work goes on past the limit for up to 8 more turns, while
 each of them writes. A turn that reaches the limit says where it stopped and the work goes on in one new turn where the limit starts again (a step of `/steps` gets its own). When the context is over 80% full, older tool results are cut to a few lines.
 
 How the calls travel: when the model's chat template knows tools (read from `/props`), they go as OpenAI `tools`

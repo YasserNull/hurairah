@@ -291,7 +291,7 @@ pub fn auto(root: &Path, request: &str) -> std::io::Result<Auto> {
         return Ok(Auto::Empty);
     }
     // (the lines of a data file do not count: learning does not read it whole either)
-    let read = files.iter().filter(|f| !matches!(scan::lang_of(f), "" | "text" | "json"));
+    let read = files.iter().filter(|f| !scan::is_data(f));
     if files.len() <= SMALL_FILES && read.map(|f| std::fs::read(root.join(f)).map(|b| b.iter().filter(|c| **c == b'\n').count()).unwrap_or(0)).sum::<usize>() <= SMALL_LINES {
         scan::save_map(&map_file(root), &scan::scan(root, &[]).files)?;
         return Ok(Auto::Small(files.len()));

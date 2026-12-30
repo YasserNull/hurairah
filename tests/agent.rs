@@ -1560,3 +1560,21 @@ fn long_thinking_about_small_work_is_stopped_and_acted_on() {
     assert!(got[2].contains("Act on it now") && got[2].contains("thought 3") && !got[2].contains("thought 1 of"), "{}", got[2]);
     assert!(out.contains("changed it"), "{}", out);
 }
+
+#[test]
+fn a_batch_goes_to_the_end_of_a_file_that_was_there() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => one(n, "command", r#"{"cmd":"printf 'a=1\nb=2' > out.lang"}"#),
+            2..=6 => one(n, "command", &format!(r#"{{"cmd":"head -c 9000 /dev/zero | tr '\\0' {}"}}"#, n)),
+            7 | 8 => one(n, "write", &format!(r#"{{"path":"out.lang","content":"c{}=3"}}"#, n)),
+            9 => one(n, "command", r#"{"cmd":"tr '\\n' '+' < out.lang"}"#),
+            _ => sse(&[content("done"), done("stop")]),
+        }
+    }));
+    let out = run(port, "/tests off\n/code-reviewer off\n/steps off\n/command auto\ntranslate it all\n");
+    assert!(got.lock().unwrap().last().unwrap().contains("a=1+b=2+c7=3+c8=3+"), "{}", out);
+}

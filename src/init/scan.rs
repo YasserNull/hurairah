@@ -39,6 +39,11 @@ pub struct Scan {
     pub build_files: Vec<String>,   // Cargo.toml, package.json, Makefile...: where build and test commands come from
 }
 
+// a file of data and no program: no language that is known
+pub fn is_data(path: &str) -> bool {
+    matches!(lang_of(path), "" | "text" | "json")
+}
+
 pub fn lang_of(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name {

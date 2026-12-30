@@ -6213,6 +6213,26 @@ impl Repl {
         None
     }
 
+    // Work in batches: what is written to a data file that was there before goes to its end, also when the call does not
+    // say so. (A real run's first batch, a hundred seconds of translated lines, was refused because the file existed.)
+    fn batch_args(&self, call: &Call) -> (Json, bool) {
+        let mut args = call.json().unwrap_or(Json::Null);
+        let path = call.arg("path").unwrap_or_default();
+        let old = std::env::current_dir().ok().and_then(|cwd| tools::edit::resolve(&cwd, path.trim()).ok()).and_then(|p| std::fs::read(p).ok()).filter(|t| !t.is_empty());
+        let (Some(old), true) = (old, call.name == "write" && self.batch.on() && crate::init::scan::is_data(path.trim()) && !path.trim().ends_with(".json")) else { return (args, false) };
+        if let Json::Obj(kv) = &mut args {
+            kv.retain(|(k, _)| k != "append");
+            kv.push(("append".into(), Json::Bool(true)));
+            if let Some((_, Json::Str(t))) = kv.iter_mut().find(|(k, _)| k == "content").filter(|_| !old.ends_with(b"\n")) {
+                t.insert(0, '\n');
+            }
+            if let Some((_, Json::Str(t))) = kv.iter_mut().find(|(k, _)| k == "content").filter(|(_, t)| !t.as_str().unwrap_or("\n").ends_with('\n')) {
+                t.push('\n');
+            }
+        }
+        (args, true)
+    }
+
     // What a run in small work is told: in the turn that wrote it, that its test comes later (once); in the testing turn,
     // that it is enough
     fn small_note(&mut self, call: &Call, text: &str) -> Option<String> {
@@ -7192,12 +7212,12 @@ impl Repl {
     // the edit a file tool would make, as the diff it gives back, without writing anything (for the question)
     fn file_preview(&self, call: &Call) -> Result<String, String> {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-        let args = call.json().unwrap_or(Json::Null);
+        let (args, adds) = self.batch_args(call);
         if call.name == "write" {
             let p = call.arg("path").unwrap_or_default();
             let path = tools::edit::resolve(&cwd, &p)?;
             let append = matches!(args.get("append"), Some(Json::Bool(true))) || args.get("append").and_then(|x| x.as_str()) == Some("true");
-            tools::write::check(&path, &tools::edit::shown(&cwd, &path), append, call.arg("content").map(|t| t.lines().count()).unwrap_or(0), &self.written, self.sw.edit_only)?;
+            tools::write::check(&path, &tools::edit::shown(&cwd, &path), append, call.arg("content").map(|t| t.lines().count()).unwrap_or(0), &self.written, self.sw.edit_only && !adds)?;
             let content = args.get("content").and_then(|x| x.as_str()).ok_or("write needs \"content\"")?;
             let head: Vec<&str> = content.lines().take(12).collect();
             let more = content.lines().count().saturating_sub(12);
@@ -7252,10 +7272,10 @@ impl Repl {
     // (after what it wrote was looked up in the libraries it uses: Some(the step that waits for that))
     fn file_tool(&mut self, call: &Call, tx: &Sender<Ev>) -> Option<Step> {
         let cwd = std::env::current_dir().unwrap_or_default();
-        let args = call.json().unwrap_or(Json::Null);
+        let (args, adds) = self.batch_args(call);
         let path = call.arg("path").unwrap_or_default();
         if call.name == "write" {
-            match tools::write::run(&cwd, &args, &self.written, self.sw.edit_only) {
+            match tools::write::run(&cwd, &args, &self.written, self.sw.edit_only && !adds) {
                 Ok(w) => {
                     if w.started {
                         self.written.insert(w.path.clone());
