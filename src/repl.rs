@@ -7301,7 +7301,12 @@ impl Repl {
         let place = self.project_root().zip(path).and_then(|(r, p)| p.strip_prefix(&r).ok().map(|x| x.to_string_lossy().to_string()).map(|x| (r.clone(), x)));
         let Some((root, rel)) = place.filter(|(_, rel)| !tools::libs::family(rel).is_empty() && !new.trim().is_empty()) else {
             self.tool_line(line);
-            self.add_result(call, text);
+            // (a program in a language whose libraries are not looked up: a shell script)
+            let code = call.arg("path").map(|p| crate::review::diff::is_code(p.trim())).unwrap_or(false);
+            match code.then(|| self.small_note(call, text)).flatten() {
+                Some(n) => self.add_result(call, &format!("{}\n\n{}", text, n)),
+                None => self.add_result(call, text),
+            }
             return None;
         };
         let mut files: Vec<String> = self.index.iter().map(|f| f.path.clone()).collect();

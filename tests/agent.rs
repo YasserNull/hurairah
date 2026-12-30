@@ -1510,3 +1510,18 @@ fn much_that_is_read_is_done_in_batches_and_goes_on_past_the_limit() {
     let turns = out.matches("going on in a new turn").count();
     assert!((4..=6).contains(&turns), "{} turns: {}", turns, out);
 }
+
+#[test]
+fn a_new_shell_script_is_to_be_run_once_it_is_written() {
+    let (port, got) = server(Box::new(|path, _body, n| {
+        if let Some(r) = models_and_props(path, NATIVE) {
+            return r;
+        }
+        match n {
+            1 => one(n, "write", r##"{"path":"todo.sh","content":"#!/bin/sh\necho hi\n"}"##),
+            _ => sse(&[content("done"), done("stop")]),
+        }
+    }));
+    let out = run(port, "/tests off\n/code-reviewer off\n/command auto\na small tool\n");
+    assert!(got.lock().unwrap()[1].contains("Run it now, in one command"), "{}", out);
+}
