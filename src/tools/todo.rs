@@ -425,7 +425,7 @@ pub fn close(items: &mut [Item], text: &str) -> bool {
 // the message that gives the model one step (i counts from 0)
 pub fn step_prompt(i: usize, total: usize, text: &str) -> String {
     format!(
-        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part (this piece, not the next ones): a new file with the write tool, and a file that exists changed with the edit tool, only in the lines that need it. Where a line is there for a reason the code does not show (a version, a system, a compiler, a bug it works around, a fact you found by testing, something that must not change), put a short comment with that reason above it. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works; when the step is about the program starting, running or showing something, its check runs the program with a time limit and reads what it does, since a build, `ls` or `file` do not show that) and fix the part until the check passes; when the project has a way to build it (a build file, or a build command in AGENTS.md), the check builds the project, so a call or a name that does not exist fails here and not later, reading its output and logs (add logs where it fails, take them out once it passes). When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. A commit is not a check, and do not push or throw work away with git (reset, checkout, restore, stash, clean) unless the user asked for it. Do not start the next step: it comes after this one.",
+        "Step {} of {} on the to-do list: {}\nDo this step only. Think about this step alone and write its part (this piece, not the next ones): a new file with the write tool, and a file that exists changed with the edit tool, only in the lines that need it. Where a line is there for a reason the code does not show (a version, a system, a compiler, a bug it works around, a fact you found by testing, something that must not change), put a short comment with that reason above it. Then run its check with the command tool (a test you write for it, a build or a run that shows the part works; a part of logic, with no screen in it, is checked by a test that runs it on real cases without a screen; when the step is about the program starting, running or showing something, its check runs the program with a time limit and reads what it does, since a build, `ls` or `file` do not show that) and fix the part until the check passes; when the project has a way to build it (a build file, or a build command in AGENTS.md), the check builds the project, so a call or a name that does not exist fails here and not later, reading its output and logs (add logs where it fails, take them out once it passes). When you do not know how to do something, or meet an error you cannot explain, search before you guess. Then mark the step done with the to-do tool. A commit is not a check, and do not push or throw work away with git (reset, checkout, restore, stash, clean) unless the user asked for it. Do not start the next step: it comes after this one.",
         i + 1,
         total,
         text
@@ -510,6 +510,16 @@ pub fn finish_prompt(i: usize, total: usize, text: &str, check: &str) -> String 
 // goes one step at a time; what the answer already did is marked done
 pub fn plan_prompt() -> String {
     "The planner's instructions were followed for this request, but no to-do list was written, so the work is not split into steps. Write the plan into the to-do tool now: one item per step, as few as the work needs (each a piece of about 150 lines that can be run, not one function), in the order they depend on each other, each with the check that shows it works. Leave every step open: a step whose code was already written is checked, tested and fixed in its own turn. Only the to-do list in this turn: the steps come after it, one at a time.".to_string()
+}
+
+// the message for a step of logic whose only check was a look at the screen
+pub fn logic_prompt(i: usize, total: usize, text: &str) -> String {
+    format!(
+        "Step {} of {} ({}) was checked only by looking at the screen, and a picture says nothing of whether its logic is right. Write a test that runs this step's logic without a screen on real cases (the simplest one, a normal one, an edge such as a hit, a wall, a zero or an end) and checks the values it gives back, run it with the command tool (for a page's script, with node when `command -v node` finds it), fix the part until the test passes, and mark the step done with the to-do tool.",
+        i + 1,
+        total,
+        text
+    )
 }
 
 pub fn check_prompt(i: usize, total: usize, text: &str) -> String {
@@ -683,6 +693,18 @@ mod effort_tests {
         // given again without its level, the step keeps it
         let again = keep_context(&it, vec![Item { text: "a".into(), done: true, ..Item::default() }]);
         assert_eq!(again[0].effort, "low");
+    }
+}
+
+#[cfg(test)]
+mod logic_tests {
+    use super::*;
+
+    #[test]
+    fn a_logic_step_checked_by_a_look_is_asked_for_a_test_without_a_screen() {
+        let p = logic_prompt(2, 6, "the collision rules");
+        assert!(p.starts_with("Step 3 of 6 (the collision rules)") && p.contains("without a screen") && p.contains("node"), "{}", p);
+        assert!(step_prompt(0, 1, "x").contains("a part of logic, with no screen in it, is checked by a test that runs it on real cases without a screen"));
     }
 }
 
